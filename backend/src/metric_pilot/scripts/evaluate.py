@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import sys
 import time
 import uuid
 from datetime import date, datetime
@@ -135,6 +136,7 @@ async def run_evaluation(
     difficulty: str | None = None,
     limit: int | None = None,
     keep_sessions: bool = False,
+    concurrency: int = 1,
     embedding_provider: str | None = None,
 ) -> dict[str, Any]:
     """Execute benchmark cases and produce a structured evaluation report."""
@@ -262,29 +264,89 @@ async def run_evaluation(
                         pass
     else:
         target = (base_url or "http://127.0.0.1:8000").rstrip("/")
-        async with httpx.AsyncClient(timeout=180.0, trust_env=False) as client:
-            for case in cases:
-                session_id = f"eval_{run_tag}_{case['id']}"[:64]
+        worker_count = max(1, concurrency)
+        sem = asyncio.Semaphore(worker_count)
+        ordered_results: list[dict[str, Any] | None] = [None] * len(cases)
+        completed = 0
+
+        async def _cleanup_session(client: httpx.AsyncClient, sid: str) -> None:
+            if keep_sessions:
+                return
+            try:
+                await client.delete(f"{target}/api/sessions/{sid}")
+            except Exception:
+                pass
+
+        async def _run_one(
+            client: httpx.AsyncClient, idx: int, case: dict[str, Any]
+        ) -> None:
+            nonlocal completed
+            async with sem:
                 started = time.perf_counter()
-                lines: list[str] = []
-                async with client.stream(
-                    "POST",
-                    f"{target}/api/chat",
-                    json={
-                        "query": case["query"],
-                        "knowledge_base_id": kb_id,
-                        "session_id": session_id,
-                    },
-                ) as resp:
-                    async for line in resp.aiter_lines():
-                        lines.append(line)
-                elapsed_ms = (time.perf_counter() - started) * 1000
-                results.append(_evaluate_events(case, _parse_sse_lines(lines), elapsed_ms))
-                if not keep_sessions:
+                events: list[dict[str, Any]] = []
+                last_exc: Exception | None = None
+                for attempt in range(2):
+                    session_id = (
+                        f"eval_{run_tag}_{case['id']}"
+                        if attempt == 0
+                        else f"eval_{run_tag}_r{attempt}_{case['id']}"
+                    )[:64]
+                    lines: list[str] = []
                     try:
-                        await client.delete(f"{target}/api/sessions/{session_id}")
-                    except Exception:
-                        pass
+                        async with client.stream(
+                            "POST",
+                            f"{target}/api/chat",
+                            json={
+                                "query": case["query"],
+                                "knowledge_base_id": kb_id,
+                                "session_id": session_id,
+                            },
+                        ) as resp:
+                            resp.raise_for_status()
+                            async for line in resp.aiter_lines():
+                                lines.append(line)
+                        events = _parse_sse_lines(lines)
+                        last_exc = None
+                        await _cleanup_session(client, session_id)
+                        break
+                    except httpx.HTTPError as exc:
+                        last_exc = exc
+                        await _cleanup_session(client, session_id)
+                        if attempt == 0:
+                            await asyncio.sleep(1.0)
+                    except Exception as exc:
+                        last_exc = exc
+                        await _cleanup_session(client, session_id)
+                        break
+
+                elapsed_ms = (time.perf_counter() - started) * 1000
+                if last_exc is not None:
+                    res = _evaluate_events(case, [], elapsed_ms)
+                    res["passed"] = False
+                    res["errors"] = [str(last_exc)]
+                else:
+                    res = _evaluate_events(case, events, elapsed_ms)
+
+                ordered_results[idx] = res
+                completed += 1
+                status = "PASS" if res["passed"] else "FAIL"
+                print(
+                    f"[{completed}/{len(cases)}] {status} {case['id']} ({res['elapsed_ms'] / 1000:.1f}s)",
+                    file=sys.stderr,
+                    flush=True,
+                )
+
+        limits = httpx.Limits(
+            max_connections=max(20, worker_count * 4),
+            max_keepalive_connections=max(10, worker_count * 2),
+        )
+        async with httpx.AsyncClient(
+            timeout=240.0, limits=limits, trust_env=False
+        ) as client:
+            await asyncio.gather(
+                *(_run_one(client, idx, case) for idx, case in enumerate(cases))
+            )
+        results = [r for r in ordered_results if r is not None]
 
     sql_cases = [r for r in results if r["kind"] == "sql_qa"]
     chart_cases = [r for r, c in zip(results, cases, strict=True) if c.get("expect_chart")]
@@ -392,6 +454,7 @@ def main() -> None:
     parser.add_argument("--difficulty", choices=["L1", "L2", "L3"], default=None)
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--keep-sessions", action="store_true")
+    parser.add_argument("--concurrency", type=int, default=1)
     parser.add_argument(
         "--embedding-provider",
         choices=["tei", "openai_compatible", "deterministic"],
@@ -410,6 +473,7 @@ def main() -> None:
             difficulty=args.difficulty,
             limit=args.limit,
             keep_sessions=args.keep_sessions,
+            concurrency=args.concurrency,
             embedding_provider=args.embedding_provider,
         )
     )

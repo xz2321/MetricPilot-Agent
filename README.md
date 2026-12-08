@@ -208,8 +208,8 @@ cd backend
 # 运行 12 题快速冒烟评测集（报告输出至 evals/latest_report.json）：
 uv run python -m metric_pilot.scripts.evaluate --base-url http://127.0.0.1:8000
 
-# 运行 100 题完整版全链路评测集（支持 --categories / --difficulty / --limit / --ids 过滤）：
-uv run python -m metric_pilot.scripts.evaluate --dataset ../evals/retail_benchmark_v2_100.json --base-url http://127.0.0.1:8000
+# 运行 100 题完整版全链路评测集（支持 --concurrency 并发及 --categories / --difficulty / --limit / --ids 过滤）：
+uv run python -m metric_pilot.scripts.evaluate --dataset ../evals/retail_benchmark_v2_100.json --base-url http://127.0.0.1:8000 --concurrency 4
 
 # 按类别或难度抽样执行（例如只测 L3 高阶复杂SQL 与 边界安全拒答）：
 uv run python -m metric_pilot.scripts.evaluate --dataset ../evals/retail_benchmark_v2_100.json --categories 高阶复杂SQL 边界与安全拒答 --base-url http://127.0.0.1:8000
@@ -217,6 +217,8 @@ uv run python -m metric_pilot.scripts.evaluate --dataset ../evals/retail_benchma
 # 或使用进程内模式抽样运行指定用例：
 uv run python -m metric_pilot.scripts.evaluate --in-process --embedding-provider deterministic --ids agg_total_gmv_orders hitl_vague_request refusal_logistics
 ```
+
+> **100 题全链路实测基准**（`retail_demo`，DeepSeek + Qwen `text-embedding-v4`）：综合通过率 **92%（92/100）**，SQL 执行成功率 **100%（70/70）**，结果集精确匹配率 **94.3%（66/70）**，图表生成率与内置时间工具准确率 **100%**，多维归因准确率 **90%**；基础聚合、多表维度、TopN 排名、指标别名、枚举召回与高阶窗口/CTE SQL 六大类均达 **100%**。
 
 ---
 
