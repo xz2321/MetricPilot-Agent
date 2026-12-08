@@ -1,0 +1,366 @@
+"""Repositories for knowledge base metadata, sessions, and read-only SQL execution."""
+
+import uuid
+from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import delete, desc, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from metric_pilot.db.models import (
+    CheckpointModel,
+    CheckpointWriteModel,
+    KnowledgeBaseModel,
+    MessageModel,
+    MetricMetaModel,
+    SessionModel,
+    TableMetaModel,
+)
+from metric_pilot.security.sql_guard import validate_identifier
+
+
+@dataclass(frozen=True)
+class KnowledgeBaseScope:
+    """Resolved execution scope for a knowledge base."""
+
+    id: str
+    name: str
+    description: str
+    dialect: str
+    schema_name: str
+    allowed_tables: set[str]
+    datasource_id: str = "local_retail_dw"
+    datasource_kind: str = "local_dw"
+    connection_uri_encrypted: str | None = None
+
+
+def _serialize_value(value: Any) -> Any:
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    return value
+
+
+class MetadataRepository:
+    """Read/write queries against app-schema metadata and session tables."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def list_knowledge_bases(self) -> list[dict[str, Any]]:
+        """List all knowledge bases along with their table counts and datasource dialect."""
+        kbs = (
+            await self.session.execute(
+                select(KnowledgeBaseModel).order_by(KnowledgeBaseModel.created_at)
+            )
+        ).scalars().all()
+        tables = (await self.session.execute(select(TableMetaModel))).scalars().all()
+        tables_by_kb: dict[str, list[TableMetaModel]] = {}
+        for table in tables:
+            tables_by_kb.setdefault(table.knowledge_base_id, []).append(table)
+
+        items: list[dict[str, Any]] = []
+        for kb in kbs:
+            kb_tables = tables_by_kb.get(kb.id, [])
+            items.append(
+                {
+                    "id": kb.id,
+                    "name": kb.name,
+                    "description": kb.description,
+                    "dialect": kb.datasource.dialect,
+                    "table_count": len(kb_tables),
+                    "tables": [t.name for t in kb_tables],
+                    "datasource_id": kb.datasource_id,
+                    "datasource_kind": kb.datasource.kind,
+                }
+            )
+        return items
+
+    async def get_knowledge_base_scope(self, kb_id: str) -> KnowledgeBaseScope | None:
+        """Resolve dialect, schema, and allowed tables for a knowledge base."""
+        kb = (
+            await self.session.execute(
+                select(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_id)
+            )
+        ).scalar_one_or_none()
+        if kb is None:
+            return None
+
+        table_names = (
+            await self.session.execute(
+                select(TableMetaModel.name).where(TableMetaModel.knowledge_base_id == kb_id)
+            )
+        ).scalars().all()
+
+        return KnowledgeBaseScope(
+            id=kb.id,
+            name=kb.name,
+            description=kb.description,
+            dialect=kb.datasource.dialect,
+            schema_name=kb.datasource.schema_name,
+            allowed_tables=set(table_names),
+            datasource_id=kb.datasource_id,
+            datasource_kind=kb.datasource.kind,
+            connection_uri_encrypted=kb.datasource.connection_uri_encrypted,
+        )
+
+    async def knowledge_base_name_exists(
+        self, name: str, *, excluding_id: str | None = None
+    ) -> bool:
+        """Check whether a knowledge base name already exists."""
+        stmt = select(KnowledgeBaseModel.id).where(KnowledgeBaseModel.name == name)
+        if excluding_id is not None:
+            stmt = stmt.where(KnowledgeBaseModel.id != excluding_id)
+        return (await self.session.execute(stmt)).scalar_one_or_none() is not None
+
+    async def rename_knowledge_base(self, kb_id: str, new_name: str) -> bool:
+        """Rename an existing knowledge base inside a transaction."""
+        kb = (
+            await self.session.execute(
+                select(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_id)
+            )
+        ).scalar_one_or_none()
+        if kb is None:
+            return False
+        kb.name = new_name
+        await self.session.commit()
+        return True
+
+    async def get_knowledge_base_catalog(self, kb_id: str) -> dict[str, Any] | None:
+        """Return compact table and metric summary for a knowledge base."""
+        scope = await self.get_knowledge_base_scope(kb_id)
+        if scope is None:
+            return None
+
+        tables = (
+            await self.session.execute(
+                select(TableMetaModel)
+                .where(TableMetaModel.knowledge_base_id == kb_id)
+                .order_by(TableMetaModel.name)
+            )
+        ).scalars().all()
+        metrics = (
+            await self.session.execute(
+                select(MetricMetaModel)
+                .where(MetricMetaModel.knowledge_base_id == kb_id)
+                .order_by(MetricMetaModel.name)
+            )
+        ).scalars().all()
+
+        return {
+            "id": scope.id,
+            "name": scope.name,
+            "description": scope.description,
+            "dialect": scope.dialect,
+            "tables": [
+                {
+                    "id": t.id,
+                    "name": t.name,
+                    "role": t.role,
+                    "description": t.description,
+                    "row_count": t.row_count,
+                    "time_column": t.time_column,
+                    "min_date": t.min_date,
+                    "max_date": t.max_date,
+                }
+                for t in tables
+            ],
+            "metrics": [
+                {
+                    "id": m.id,
+                    "name": m.name,
+                    "aliases": m.aliases,
+                    "description": m.description,
+                    "formula_sql": m.formula_sql,
+                    "is_default": m.is_default,
+                }
+                for m in metrics
+            ],
+        }
+
+    async def ensure_session(
+        self, session_id: str | None, knowledge_base_id: str | None, title: str
+    ) -> str:
+        """Create a new session if absent or update its timestamp."""
+        sid = session_id or uuid.uuid4().hex
+        existing = (
+            await self.session.execute(select(SessionModel).where(SessionModel.id == sid))
+        ).scalar_one_or_none()
+        if existing is None:
+            self.session.add(
+                SessionModel(
+                    id=sid,
+                    title=title[:80] or "新会话",
+                    knowledge_base_id=knowledge_base_id,
+                )
+            )
+        else:
+            if knowledge_base_id:
+                existing.knowledge_base_id = knowledge_base_id
+        await self.session.commit()
+        return sid
+
+    async def append_message(
+        self,
+        session_id: str,
+        role: str,
+        content: str,
+        payload: dict[str, Any] | None = None,
+    ) -> str:
+        """Append a message record to a persisted session."""
+        msg_id = uuid.uuid4().hex
+        self.session.add(
+            MessageModel(
+                id=msg_id,
+                session_id=session_id,
+                role=role,
+                content=content,
+                payload_json=payload or {},
+            )
+        )
+        await self.session.commit()
+        return msg_id
+
+    async def list_sessions(self, limit: int = 50) -> list[dict[str, Any]]:
+        """List recent sessions ordered by latest update."""
+        rows = (
+            await self.session.execute(
+                select(SessionModel).order_by(desc(SessionModel.updated_at)).limit(limit)
+            )
+        ).scalars().all()
+        return [
+            {
+                "id": row.id,
+                "title": row.title,
+                "knowledge_base_id": row.knowledge_base_id,
+                "created_at": row.created_at.isoformat(),
+                "updated_at": row.updated_at.isoformat(),
+            }
+            for row in rows
+        ]
+
+    async def get_session_messages(self, session_id: str) -> dict[str, Any] | None:
+        """Fetch session metadata and ordered message turns."""
+        session_row = (
+            await self.session.execute(
+                select(SessionModel).where(SessionModel.id == session_id)
+            )
+        ).scalar_one_or_none()
+        if session_row is None:
+            return None
+
+        messages = (
+            await self.session.execute(
+                select(MessageModel)
+                .where(MessageModel.session_id == session_id)
+                .order_by(MessageModel.created_at)
+            )
+        ).scalars().all()
+        return {
+            "id": session_row.id,
+            "title": session_row.title,
+            "knowledge_base_id": session_row.knowledge_base_id,
+            "created_at": session_row.created_at.isoformat(),
+            "updated_at": session_row.updated_at.isoformat(),
+            "messages": [
+                {
+                    "id": msg.id,
+                    "role": msg.role,
+                    "content": msg.content,
+                    "payload": msg.payload_json,
+                    "created_at": msg.created_at.isoformat(),
+                }
+                for msg in messages
+            ],
+        }
+
+    async def get_recent_messages(
+        self, session_id: str, limit: int = 8
+    ) -> list[dict[str, str]]:
+        """Return the latest message turns in chronological order for multi-turn context."""
+        rows = (
+            await self.session.execute(
+                select(MessageModel)
+                .where(MessageModel.session_id == session_id)
+                .order_by(desc(MessageModel.created_at))
+                .limit(limit)
+            )
+        ).scalars().all()
+        return [{"role": row.role, "content": row.content} for row in reversed(rows)]
+
+    async def delete_session(self, session_id: str) -> bool:
+        """Delete a conversation session along with its messages and LangGraph checkpoints."""
+        session_row = (
+            await self.session.execute(
+                select(SessionModel).where(SessionModel.id == session_id)
+            )
+        ).scalar_one_or_none()
+        if session_row is None:
+            return False
+
+        await self.session.execute(
+            delete(CheckpointWriteModel).where(CheckpointWriteModel.thread_id == session_id)
+        )
+        await self.session.execute(
+            delete(CheckpointModel).where(CheckpointModel.thread_id == session_id)
+        )
+        await self.session.execute(
+            delete(MessageModel).where(MessageModel.session_id == session_id)
+        )
+        await self.session.delete(session_row)
+        await self.session.commit()
+        return True
+
+
+class QueryExecutor:
+    """Execute validated analytical SQL inside a read-only PostgreSQL transaction."""
+
+    def __init__(
+        self,
+        session: AsyncSession,
+        *,
+        schema_name: str = "dw",
+        timeout_ms: int = 15000,
+    ) -> None:
+        self.session = session
+        self.schema_name = validate_identifier(schema_name)
+        self.timeout_ms = int(timeout_ms)
+
+    async def _prepare_readonly_tx(self) -> None:
+        await self.session.execute(text(f"SET LOCAL search_path TO {self.schema_name}"))
+        await self.session.execute(text("SET LOCAL TRANSACTION READ ONLY"))
+        await self.session.execute(text(f"SET LOCAL statement_timeout = {self.timeout_ms}"))
+
+    async def explain(self, sql: str) -> None:
+        """Run EXPLAIN on the validated SQL inside a read-only transaction."""
+        async with self.session.begin():
+            await self._prepare_readonly_tx()
+            await self.session.execute(text(f"EXPLAIN {sql}"))
+
+    async def execute(
+        self, sql: str, *, effective_limit: int, check_truncation: bool
+    ) -> dict[str, Any]:
+        """Execute validated SQL and serialize rows with truncation detection."""
+        async with self.session.begin():
+            await self._prepare_readonly_tx()
+            result = await self.session.execute(text(sql))
+            columns = list(result.keys())
+            fetch_limit = effective_limit + 1 if check_truncation else effective_limit
+            raw_rows = result.mappings().fetchmany(fetch_limit)
+
+        has_more = check_truncation and len(raw_rows) > effective_limit
+        trimmed = raw_rows[:effective_limit]
+        serialized_rows = [
+            {key: _serialize_value(val) for key, val in dict(row).items()}
+            for row in trimmed
+        ]
+        return {
+            "columns": columns,
+            "rows": serialized_rows,
+            "row_count": len(serialized_rows),
+            "truncated": has_more,
+            "row_limit": effective_limit,
+        }

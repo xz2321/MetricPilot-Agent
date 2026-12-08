@@ -1,0 +1,225 @@
+<div align="center">
+
+# MetricPilot-Agent · 数航
+
+**基于 LangGraph Multi-Agent、双向 MCP 与 PostgreSQL 的全栈智能问数（ChatBI）与自动归因分析平台**
+
+![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
+![LangGraph](https://img.shields.io/badge/LangGraph-Multi--Agent-1C3C3C)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16%20%2B%20pgvector-336791?logo=postgresql&logoColor=white)
+![MCP](https://img.shields.io/badge/MCP-2.x-6E56CF)
+![License](https://img.shields.io/badge/License-MIT-green)
+
+</div>
+
+MetricPilot-Agent 是一套从零构建的企业级智能数据分析与问数引擎，打通「**多路元数据召回 → SQL 生成与自修正 → 确定性统计与归因 → 交互式图表 → HITL 歧义追问 → 自助数据接入与知识库在线治理**」完整闭环：
+
+- **Multi-Agent 混合编排**：Supervisor 总控（多轮上下文改写 + 二级歧义分级 + `fast_sql` / `complex_analysis` / `tool_only` / `chitchat` 分流）+ SQL Agent（三路元数据召回与 `EXPLAIN` 自修正）+ 确定性统计与 ECharts 绘图 Agent + 内置工具与受控 MCP ReAct Agent + 数字一致性防幻觉 Synthesizer。
+- **自动时间感知与内置时间工具**：每次对话自动向编排节点与 SQL Agent 注入当前系统日期/时间/星期，并内置 `get_current_time` 与 `resolve_relative_date_range` 工具，直接响应时间查询并精确锚定“上个月 / 本周 / 去年”等相对时间口径。
+- **人机协同追问（HITL）**：基于原生异步 `PostgresCheckpointSaver` 与 LangGraph `interrupt()` / `Command(resume=...)`，面对阻塞性歧义暂停并推送可点击选项卡片，用户确认后从断点续跑，且历史会话回放时自动标记已选择项。
+- **确定性分析与自动绘图**：Python 确定性函数完成缺失周期零填充、环比增速（MoM）、峰谷/异常拐点检测与跨期维度归因，自动生成 ECharts 配置（折线图 / 柱线双轴图 / 柱状图 / 分组柱图 / 环形饼图）与 PNG 导出。
+- **全屏数据中心与知识库在线编辑**：支持 **Excel（多 Sheet）/ CSV（UTF-8/GBK 自动探测）上传** 与 **外部 PostgreSQL / MySQL 只读直连**；支持**知识库在线编辑**（含内置数仓 `local_dw` 表字段物理类型校验与同步变更）、跨知识库字段主键隔离、以及失败上传任务保留目标知识库原子重试。
+- **多会话并发流式与完整轨迹持久化**：前端支持多会话互不阻塞的并发 SSE 流式输出与按会话独立终止；后端完整持久化 SQL、结果表（最多 200 行）、图表配置、工具执行轨迹（`agent` / 参数 / 返回值）、追问卡片、提示与错误信息，并支持会话删除。
+- **双向 MCP（`mcp 2.x`）**：内置 SSRF 防护的 MCP 客户端供智能体调用外部工具；同时通过 `MCPServer` 在 `/mcp` 暴露 `list_knowledge_bases`、`query_data`、`analyze_question` 工具与 `kb://{kb_id}/schema` 只读资源。
+- **多方言 SQL 安全护栏**：基于 `sqlglot` AST 校验（支持 `postgres` / `mysql`），仅允许单条只读 `SELECT` / CTE / 集合查询，拦截 DML/DDL/危险系统函数，强制 Schema 与知识库表白名单、行数 `LIMIT` 上限与只读事务超时保护。
+
+---
+
+## 系统效果展示
+
+### 1. 主工作台：自然语言问数与双轴趋势图
+![主工作台：自然语言问数与双轴趋势图](docs/screenshots/01-workbench-trend.png)
+
+### 2. 人机协同（HITL）：阻塞性歧义自动识别与可点击追问
+![人机协同（HITL）：歧义检测与可点击追问卡片](docs/screenshots/02-hitl-clarification.png)
+
+### 3. 内置时间工具与全链路执行轨迹可视化
+![内置时间工具与自动系统时间注入轨迹](docs/screenshots/03-builtin-time-tool.png)
+
+### 4. 全屏数据接入中心与知识库在线编辑器
+![全屏数据接入中心与知识库在线编辑器](docs/screenshots/04-data-hub-editor.png)
+
+---
+
+## 系统架构
+
+```mermaid
+flowchart TD
+    UI["React 19 + TypeScript + Tailwind + ECharts 工作台"]
+    ExtMCP["外部 Agent / IDE (Cursor / Claude)"]
+
+    subgraph API["FastAPI 应用层 (SSE + REST + MCPServer)"]
+        ChatAPI["POST /api/chat (SSE 流式 + HITL Resume)"]
+        IngestAPI["/api/ingestion/*, /api/datasources/*, /api/knowledge-bases/*/editor"]
+        MCPServer["MCPServer (/mcp: Tools + kb://{kb_id}/schema)"]
+    end
+
+    subgraph Engine["LangGraph Multi-Agent 编排引擎 (Postgres Checkpointer)"]
+        Router["Supervisor / Router<br/>系统时间注入 · 多轮改写 · 歧义分级 · 复杂度路由"]
+        Clarify["HITL interrupt()<br/>结构化选项追问 (上限 2 轮)"]
+        SQLAgent["SQL Agent<br/>表/列/指标/枚举四维混合检索 · sqlglot 护栏 · EXPLAIN 自修正"]
+        ToolAgent["Builtin & MCP Tool Agent<br/>内置时间工具 + SSRF 防护外部 MCP ReAct"]
+        VizAgent["Analysis & Viz Agent<br/>缺失周期补齐 · 环比/异常归因 · ECharts Spec"]
+        Synth["Synthesizer<br/>数字一致核验 · 洞察汇总"]
+    end
+
+    subgraph Storage["统一底座: PostgreSQL 16 (单容器)"]
+        AppSchema["app schema: 元数据 · 加密数据源 · 草稿/任务 · 会话与富轨迹 · Checkpointer"]
+        VecIndex["pgvector (HNSW) + pg_trgm (GIN)<br/>单事务原子同步"]
+        DWSchema["dw schema: 原创全渠道零售数仓 + 上传暂存表"]
+    end
+
+    ExtDB["外部只读数据库 (MySQL / PostgreSQL 直连)"]
+    ExtTools["外部 MCP Server (Streamable HTTP)"]
+
+    UI --> ChatAPI
+    UI --> IngestAPI
+    ExtMCP --> MCPServer
+    ChatAPI --> Router
+    MCPServer --> Router
+
+    Router -->|阻塞歧义| Clarify
+    Clarify -->|用户确认 resume| Router
+    Router -->|Fast Path 简单取数| SQLAgent
+    Router -->|复杂分析/归因 并行扇出| SQLAgent
+    Router -->|时间查询 / 外部工具| ToolAgent
+
+    SQLAgent --> VecIndex
+    SQLAgent --> DWSchema
+    SQLAgent --> ExtDB
+    ToolAgent --> ExtTools
+
+    SQLAgent --> VizAgent
+    ToolAgent --> Synth
+    VizAgent --> Synth
+    Synth --> UI
+```
+
+---
+
+## 目录结构
+
+```text
+metric-pilot/
+├── backend/
+│   ├── pyproject.toml
+│   ├── src/metric_pilot/
+│   │   ├── config/          # Pydantic Settings + structlog 请求日志
+│   │   ├── security/        # Fernet SecretBox + 多方言 sqlglot AST 护栏
+│   │   ├── db/              # PG 引擎、ORM 模型、异步 Checkpointer、仓储与只读执行器
+│   │   ├── retrieval/       # 可插拔 Embedding + PG 混合检索 (pgvector + pg_trgm)
+│   │   ├── datasources/     # CSV/XLSX 解析器 + 外部 MySQL/PG 连接与执行器
+│   │   ├── ingestion/       # Profiler 画像、LLM 增强、原子发布/编辑、异步任务队列
+│   │   ├── analytics/       # 确定性时序、跨期归因与 ECharts Spec 构建器
+│   │   ├── tools/           # 内置时间工具与系统时间 Prompt 注入
+│   │   ├── mcp/             # SSRF 防护、MCP Client、MCPServer (/mcp)
+│   │   ├── agents/          # SQL Agent、MCP ReAct Agent、Analysis Agent、Orchestrator
+│   │   ├── api/             # FastAPI 路由、SSE 流式与依赖注入
+│   │   └── scripts/         # 原创零售数据生成器 (seed_demo) 与评测器 (evaluate)
+│   └── tests/               # 单元测试与 API 冒烟测试 (84 cases)
+├── frontend/                # React 19 + TypeScript + Vite + Tailwind + ECharts
+├── docs/screenshots/        # README 系统效果展示截图
+├── docker/                  # 单容器 pgvector/pg16 Compose 与扩展初始化 SQL
+├── evals/                   # 12 题冒烟集 (v1) + 100 题完整评测集 (v2)
+├── .env.example
+├── LICENSE
+└── README.md
+```
+
+---
+
+## 快速开始
+
+### 1. 环境准备
+
+- Python `>= 3.12` + [uv](https://docs.astral.sh/uv/)
+- Docker Desktop / Docker Compose
+- Node.js `>= 18` + npm
+
+### 2. 配置环境变量
+
+```bash
+cp .env.example .env
+```
+
+在 `.env` 中填入：
+- `APP_SECRET_KEY`：Fernet 密钥（可用 `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` 生成）
+- `LLM_API_KEY`、`LLM_MODEL`、`LLM_BASE_URL`：OpenAI 兼容大模型接口（默认对接 DeepSeek）
+- `EMBEDDING_PROVIDER`：支持 `tei`、`openai_compatible`（如阿里云百炼 `text-embedding-v4`）或无外部模型依赖的 `deterministic`
+
+### 3. 启动 PostgreSQL（`pgvector` + `pg_trgm`）
+
+```bash
+docker compose -f docker/docker-compose.yaml up -d
+```
+
+### 4. 安装后端依赖并初始化全渠道零售演示库
+
+```bash
+cd backend
+uv sync
+# 使用配置的云端或本地 TEI Embedding：
+uv run python -m metric_pilot.scripts.seed_demo
+# 若暂未部署 Embedding 服务，可使用内置确定性本地向量模式：
+uv run python -m metric_pilot.scripts.seed_demo --embedding-provider deterministic
+```
+
+演示库包含 5 张关联表（`fact_orders`、`dim_channels`、`dim_products`、`dim_customers`、`dim_campaigns`，覆盖 2025 全年 2,460 笔订单及 3 月异动归因埋点）和 7 个标准业务指标。
+
+### 5. 启动后端与前端
+
+```bash
+# 终端 1：启动 FastAPI（含 /mcp 服务端）
+cd backend
+uv run uvicorn metric_pilot.api.main:app --host 127.0.0.1 --port 8000 --reload
+
+# 终端 2：启动 React 前端工作台
+cd frontend
+npm install
+npm run dev
+```
+
+- 前端工作台：`http://127.0.0.1:5173`
+- 后端 Swagger 文档：`http://127.0.0.1:8000/docs`
+- MCP Server（Streamable HTTP）：`http://127.0.0.1:8000/mcp`
+
+---
+
+## 测试与评测
+
+### 运行自动化测试与代码检查
+
+```bash
+cd backend
+uv run ruff check src tests
+uv run pytest -v
+
+cd ../frontend
+npm run build
+```
+
+### 运行评测基准
+
+项目提供 **12 题快速冒烟评测集**（`evals/retail_benchmark_v1.json`）与 **100 题全链路评测集**（`evals/retail_benchmark_v2_100.json`，覆盖 10 个类别 × 10 题，包含基础聚合、多表维度、TopN、指标别名、枚举召回、趋势图表、高阶窗口/CTE SQL、归因分析、HITL 追问与时间工具、边界与越权拒答）：
+
+```bash
+cd backend
+# 运行 12 题快速冒烟评测集（报告输出至 evals/latest_report.json）：
+uv run python -m metric_pilot.scripts.evaluate --base-url http://127.0.0.1:8000
+
+# 运行 100 题完整版全链路评测集（支持 --categories / --difficulty / --limit / --ids 过滤）：
+uv run python -m metric_pilot.scripts.evaluate --dataset ../evals/retail_benchmark_v2_100.json --base-url http://127.0.0.1:8000
+
+# 按类别或难度抽样执行（例如只测 L3 高阶复杂SQL 与 边界安全拒答）：
+uv run python -m metric_pilot.scripts.evaluate --dataset ../evals/retail_benchmark_v2_100.json --categories 高阶复杂SQL 边界与安全拒答 --base-url http://127.0.0.1:8000
+
+# 或使用进程内模式抽样运行指定用例：
+uv run python -m metric_pilot.scripts.evaluate --in-process --embedding-provider deterministic --ids agg_total_gmv_orders hitl_vague_request refusal_logistics
+```
+
+---
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源。

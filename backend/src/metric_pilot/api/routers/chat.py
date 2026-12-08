@@ -1,0 +1,265 @@
+"""SSE streaming Multi-Agent chat endpoint with HITL clarification resume and session history."""
+
+import json
+import time
+import uuid
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
+from langchain_core.language_models.chat_models import BaseChatModel
+from langgraph.types import Command
+
+from metric_pilot.agents.orchestrator import (
+    OrchestratorContext,
+    OrchestratorState,
+    SqlRunnerFn,
+)
+from metric_pilot.api.dependencies import (
+    get_llm,
+    get_mcp_client,
+    get_metadata_repository,
+    get_orchestrator_graph,
+    get_sql_runner,
+)
+from metric_pilot.api.schemas import ChatRequest, SessionSummary
+from metric_pilot.config.logging import get_logger
+from metric_pilot.db.repositories import MetadataRepository
+from metric_pilot.mcp.client import McpClientManager
+
+logger = get_logger(__name__)
+
+chat_router = APIRouter(prefix="/api", tags=["chat"])
+
+
+def _sse_frame(payload: dict[str, Any]) -> str:
+    return f"data: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
+
+
+@chat_router.post("/chat")
+async def chat_stream(
+    body: ChatRequest,
+    repo: Annotated[MetadataRepository, Depends(get_metadata_repository)],
+    orchestrator_graph: Annotated[Any, Depends(get_orchestrator_graph)],
+    sql_runner: Annotated[SqlRunnerFn, Depends(get_sql_runner)],
+    mcp_client: Annotated[McpClientManager, Depends(get_mcp_client)],
+    llm: Annotated[BaseChatModel, Depends(get_llm)],
+) -> StreamingResponse:
+    """Stream Multi-Agent steps, HITL clarifications, SQL, charts, and answers via SSE."""
+
+    async def event_generator():
+        started = time.perf_counter()
+        session_id = body.session_id or uuid.uuid4().hex
+        assistant_payload: dict[str, Any] = {"sqls": [], "results": [], "tool_calls": []}
+        assistant_summary = ""
+
+        try:
+            catalog = await repo.get_knowledge_base_catalog(body.knowledge_base_id)
+            if catalog is None:
+                yield _sse_frame({"type": "error", "message": "所选知识库不存在"})
+                yield _sse_frame(
+                    {
+                        "type": "done",
+                        "session_id": session_id,
+                        "elapsed_ms": int((time.perf_counter() - started) * 1000),
+                    }
+                )
+                return
+
+            user_text = (
+                body.resume_input.strip()
+                if body.resume_input and body.resume_input.strip()
+                else body.query.strip()
+            )
+            recent_history: list[dict[str, str]] = []
+            try:
+                if body.session_id:
+                    recent_history = await repo.get_recent_messages(session_id, limit=8)
+                session_id = await repo.ensure_session(
+                    session_id, body.knowledge_base_id, title=user_text
+                )
+                await repo.append_message(session_id, "user", user_text)
+            except Exception as persist_exc:
+                logger.warning("session_persist_skipped", error=str(persist_exc))
+
+            config = {"configurable": {"thread_id": session_id}}
+            ctx = OrchestratorContext(
+                llm=llm,
+                sql_runner=sql_runner,
+                mcp_client=mcp_client,
+                max_clarification_rounds=2,
+            )
+
+            if body.resume_input and body.resume_input.strip():
+                graph_input: Any = Command(resume=body.resume_input.strip())
+            else:
+                mcp_cfg_dict = body.mcp_server.model_dump() if body.mcp_server else None
+                enabled_tools = (
+                    list(body.mcp_server.enabled_tools) if body.mcp_server else []
+                )
+                graph_input = OrchestratorState(
+                    query=body.query.strip(),
+                    knowledge_base_id=catalog["id"],
+                    knowledge_base_name=catalog["name"],
+                    catalog_summary=json.dumps(catalog, ensure_ascii=False, default=str),
+                    conversation_history=recent_history,
+                    mcp_config=mcp_cfg_dict,
+                    enabled_mcp_tools=enabled_tools,
+                    allow_clarification=True,
+                    clarification_round=0,
+                    max_clarification_rounds=2,
+                )
+
+            async for chunk in orchestrator_graph.astream(
+                input=graph_input,
+                config=config,
+                context=ctx,
+                stream_mode="custom",
+            ):
+                if not isinstance(chunk, dict):
+                    continue
+                etype = chunk.get("type")
+                if etype == "sql" and chunk.get("sql"):
+                    assistant_payload["sqls"].append(chunk.get("sql"))
+                elif etype == "result":
+                    rows_data = chunk.get("rows") or []
+                    assistant_payload["row_count"] = chunk.get("row_count", len(rows_data))
+                    assistant_payload["columns"] = chunk.get("columns") or []
+                    assistant_payload["results"].append(
+                        {
+                            "columns": chunk.get("columns") or [],
+                            "rows": rows_data[:200],
+                            "row_count": chunk.get("row_count", len(rows_data)),
+                            "truncated": bool(chunk.get("truncated", False)),
+                            "row_limit": chunk.get("row_limit"),
+                            "sql": chunk.get("sql", ""),
+                            "sub_query": chunk.get("sub_query"),
+                        }
+                    )
+                elif etype == "chart":
+                    assistant_payload["chart"] = {
+                        "chart_type": chunk.get("chart_type"),
+                        "title": chunk.get("title"),
+                        "option": chunk.get("option"),
+                    }
+                elif etype == "tool_call":
+                    assistant_payload["tool_calls"].append(
+                        {
+                            "agent": chunk.get("agent"),
+                            "name": chunk.get("name"),
+                            "args": chunk.get("args"),
+                        }
+                    )
+                elif etype == "tool_result":
+                    matched = False
+                    for trace in reversed(assistant_payload["tool_calls"]):
+                        if trace.get("name") == chunk.get("name") and "result" not in trace:
+                            trace["result"] = chunk.get("result")
+                            trace["is_error"] = bool(chunk.get("is_error", False))
+                            matched = True
+                            break
+                    if not matched:
+                        assistant_payload["tool_calls"].append(
+                            {
+                                "agent": chunk.get("agent"),
+                                "name": chunk.get("name"),
+                                "result": chunk.get("result"),
+                                "is_error": bool(chunk.get("is_error", False)),
+                            }
+                        )
+                elif etype == "answer":
+                    assistant_summary = str(chunk.get("message", ""))
+                    if chunk.get("follow_up_suggestions"):
+                        assistant_payload["follow_up_suggestions"] = chunk.get(
+                            "follow_up_suggestions"
+                        )
+                elif etype == "notice":
+                    notice_msg = str(chunk.get("message", ""))
+                    assistant_payload["notice"] = notice_msg
+                    assistant_summary = notice_msg
+                elif etype == "error":
+                    error_msg = str(chunk.get("message", ""))
+                    assistant_payload["error"] = error_msg
+                    assistant_summary = error_msg
+                yield _sse_frame(chunk)
+
+            # Check if execution paused at a LangGraph interrupt() for HITL clarification
+            try:
+                snapshot = await orchestrator_graph.aget_state(config)
+                interrupts = getattr(snapshot, "interrupts", None) or ()
+                if interrupts:
+                    payload = getattr(interrupts[0], "value", {}) or {}
+                    clarify_evt = {
+                        "type": "clarification",
+                        "question": payload.get("question", "请确认您的查询口径："),
+                        "options": payload.get("options", []),
+                        "round": payload.get("round", 1),
+                        "session_id": session_id,
+                    }
+                    assistant_summary = str(clarify_evt["question"])
+                    assistant_payload["clarification"] = clarify_evt
+                    yield _sse_frame(clarify_evt)
+            except Exception as state_exc:
+                logger.warning("aget_state_skipped", error=str(state_exc))
+
+            has_rich_payload = any(
+                assistant_payload.get(k)
+                for k in ("sqls", "results", "chart", "tool_calls", "clarification", "notice", "error")
+            )
+            if session_id and (assistant_summary or has_rich_payload):
+                try:
+                    await repo.append_message(
+                        session_id,
+                        "assistant",
+                        assistant_summary or "处理完成",
+                        payload=assistant_payload,
+                    )
+                except Exception as persist_exc:
+                    logger.warning("assistant_message_persist_skipped", error=str(persist_exc))
+
+        except Exception as exc:
+            logger.error("chat_stream_error", error=str(exc))
+            yield _sse_frame({"type": "error", "message": str(exc)})
+
+        yield _sse_frame(
+            {
+                "type": "done",
+                "session_id": session_id,
+                "elapsed_ms": int((time.perf_counter() - started) * 1000),
+            }
+        )
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+
+@chat_router.get("/sessions", response_model=list[SessionSummary])
+async def list_sessions(
+    repo: Annotated[MetadataRepository, Depends(get_metadata_repository)],
+) -> list[SessionSummary]:
+    """List persisted conversation sessions."""
+    rows = await repo.list_sessions()
+    return [SessionSummary(**row) for row in rows]
+
+
+@chat_router.get("/sessions/{session_id}", response_model=SessionSummary)
+async def get_session_detail(
+    session_id: str,
+    repo: Annotated[MetadataRepository, Depends(get_metadata_repository)],
+) -> SessionSummary:
+    """Return a single persisted session with its message history."""
+    detail = await repo.get_session_messages(session_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    return SessionSummary(**detail)
+
+
+@chat_router.delete("/sessions/{session_id}")
+async def remove_session(
+    session_id: str,
+    repo: Annotated[MetadataRepository, Depends(get_metadata_repository)],
+) -> dict[str, str]:
+    """Delete a persisted session, its messages, and its LangGraph checkpoints."""
+    deleted = await repo.delete_session(session_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    return {"status": "ok"}

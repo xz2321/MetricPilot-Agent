@@ -1,0 +1,672 @@
+"""Multi-Agent LangGraph Orchestrator with HITL clarification, Fast Path, and parallel specialists."""
+
+import asyncio
+import json
+from collections.abc import Awaitable, Callable
+from typing import Any, TypedDict
+
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import HumanMessage, SystemMessage
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.constants import END, START
+from langgraph.graph import StateGraph
+from langgraph.runtime import Runtime
+from langgraph.types import interrupt
+
+from metric_pilot.agents.analysis_agent import run_analysis_and_viz
+from metric_pilot.agents.mcp_agent import run_mcp_react_agent
+from metric_pilot.agents.orchestrator_prompts import (
+    SUPERVISOR_SYSTEM,
+    SYNTHESIZER_SYSTEM,
+    SupervisorDecision,
+    SynthesizerOutput,
+    build_supervisor_human,
+    build_synthesizer_human,
+)
+from metric_pilot.agents.sql_agent import _extract_text, _parse_json_object, sql_agent_graph
+from metric_pilot.agents.state import SqlAgentContext, SqlAgentState
+from metric_pilot.config.logging import get_logger
+from metric_pilot.config.settings import Settings
+from metric_pilot.datasources.external_db import resolve_query_executor
+from metric_pilot.db.engine import DatabaseManager
+from metric_pilot.db.repositories import MetadataRepository
+from metric_pilot.mcp.client import McpClientManager, McpServerConfig
+from metric_pilot.retrieval.embeddings import EmbeddingProvider
+from metric_pilot.retrieval.retriever import PgHybridRetriever
+from metric_pilot.tools.time_tools import execute_builtin_tool
+
+logger = get_logger(__name__)
+
+SqlRunnerFn = Callable[
+    [str, "OrchestratorState", Callable[[dict[str, Any]], None]],
+    Awaitable[dict[str, Any]],
+]
+
+
+class OrchestratorState(TypedDict, total=False):
+    """Persisted multi-agent orchestrator state across turns and HITL interrupts."""
+
+    query: str
+    knowledge_base_id: str
+    knowledge_base_name: str
+    catalog_summary: str
+    conversation_history: list[dict[str, str]]
+
+    mcp_config: dict[str, Any] | None
+    enabled_mcp_tools: list[str]
+
+    allow_clarification: bool
+    clarification_round: int
+    max_clarification_rounds: int
+
+    intent: str
+    rewritten_query: str
+    ambiguity_level: str
+    assumption_note: str
+    clarification_question: str
+    clarification_options: list[str]
+    sub_queries: list[str]
+    builtin_tool_calls: list[dict[str, Any]]
+    use_mcp: bool
+    direct_reply: str
+
+    sql_results: list[dict[str, Any]]
+    mcp_result: dict[str, Any]
+    analytics_summary: dict[str, Any]
+    chart_spec: dict[str, Any]
+    final_answer: str
+    follow_up_suggestions: list[str]
+
+
+class OrchestratorContext(TypedDict):
+    """Per-run runtime dependencies injected into orchestrator nodes."""
+
+    llm: BaseChatModel
+    sql_runner: SqlRunnerFn
+    mcp_client: McpClientManager
+    max_clarification_rounds: int
+
+
+def make_sql_runner(
+    db_manager: DatabaseManager,
+    embedding_provider: EmbeddingProvider,
+    llm: BaseChatModel,
+    settings: Settings,
+) -> SqlRunnerFn:
+    """Build an isolated per-subquery SQL Agent runner safe for asyncio.gather concurrency."""
+
+    async def _run_sub_query(
+        sub_query: str,
+        state: OrchestratorState,
+        stream_writer: Callable[[dict[str, Any]], None],
+    ) -> dict[str, Any]:
+        kb_id = state["knowledge_base_id"]
+        async with db_manager.session() as meta_session, db_manager.session() as dw_session:
+            repo = MetadataRepository(meta_session)
+            scope = await repo.get_knowledge_base_scope(kb_id)
+            if scope is None:
+                return {"sub_query": sub_query, "error": f"知识库 {kb_id!r} 不存在"}
+
+            retriever = PgHybridRetriever(meta_session, embedding_provider)
+            executor = resolve_query_executor(scope, dw_session, settings)
+            sql_state = SqlAgentState(
+                query=sub_query,
+                knowledge_base_id=scope.id,
+                knowledge_base_name=scope.name,
+                dialect="mysql" if scope.dialect == "mysql" else "postgres",
+                allowed_tables=sorted(scope.allowed_tables),
+                allowed_schema=scope.schema_name,
+                max_retries=settings.max_sql_retries,
+                retry_count=0,
+            )
+            sql_ctx = SqlAgentContext(
+                llm=llm,
+                retriever=retriever,
+                query_executor=executor,
+                max_retries=settings.max_sql_retries,
+                max_rows=settings.sql_max_rows,
+            )
+
+            collected: dict[str, Any] = {
+                "sub_query": sub_query,
+                "columns": [],
+                "rows": [],
+                "row_count": 0,
+                "truncated": False,
+                "sql": "",
+            }
+            async for evt in sql_agent_graph.astream(
+                input=sql_state, context=sql_ctx, stream_mode="custom"
+            ):
+                if not isinstance(evt, dict):
+                    continue
+                etype = evt.get("type")
+                if etype == "step":
+                    stream_writer(
+                        {
+                            "type": "agent_step",
+                            "agent": "sql_agent",
+                            "sub_query": sub_query,
+                            "step": evt.get("step"),
+                            "status": evt.get("status"),
+                        }
+                    )
+                elif etype == "sql":
+                    collected["sql"] = evt.get("sql", "")
+                    collected["explanation"] = evt.get("explanation", "")
+                    stream_writer({**evt, "agent": "sql_agent", "sub_query": sub_query})
+                elif etype == "result":
+                    collected["columns"] = evt.get("columns", [])
+                    collected["rows"] = evt.get("rows", [])
+                    collected["row_count"] = evt.get("row_count", 0)
+                    collected["truncated"] = evt.get("truncated", False)
+                    collected["sql"] = evt.get("sql", collected["sql"])
+                    stream_writer({**evt, "agent": "sql_agent", "sub_query": sub_query})
+                elif etype in {"notice", "error"}:
+                    collected[etype] = evt.get("message", "")
+                    stream_writer({**evt, "agent": "sql_agent", "sub_query": sub_query})
+            return collected
+
+    return _run_sub_query
+
+
+async def supervisor_route(
+    state: OrchestratorState, runtime: Runtime[OrchestratorContext]
+) -> dict[str, Any]:
+    """Rewrite query, grade ambiguity, and choose Fast Path, Multi-Agent, or HITL clarify."""
+    writer = runtime.stream_writer
+    writer(
+        {
+            "type": "agent_step",
+            "agent": "supervisor",
+            "step": "意图识别与任务规划",
+            "status": "running",
+        }
+    )
+
+    query = state["query"].strip()
+    kb_name = state.get("knowledge_base_name") or state["knowledge_base_id"]
+    allow_clarification = state.get("allow_clarification", True)
+    clarification_round = state.get("clarification_round", 0)
+    max_rounds = state.get(
+        "max_clarification_rounds", runtime.context.get("max_clarification_rounds", 2)
+    )
+    enabled_mcp = list(state.get("enabled_mcp_tools") or [])
+
+    llm = runtime.context["llm"]
+    try:
+        response = await llm.ainvoke(
+            [
+                SystemMessage(content=SUPERVISOR_SYSTEM),
+                HumanMessage(
+                    content=build_supervisor_human(
+                        query=query,
+                        kb_name=kb_name,
+                        catalog_summary=state.get("catalog_summary", ""),
+                        history=list(state.get("conversation_history") or []),
+                        enabled_mcp_tools=enabled_mcp,
+                        allow_clarification=allow_clarification,
+                        clarification_round=clarification_round,
+                    )
+                ),
+            ]
+        )
+        decision = SupervisorDecision.model_validate(
+            _parse_json_object(_extract_text(response.content))
+        )
+    except Exception as exc:
+        logger.warning("supervisor_route_fallback", error=str(exc))
+        decision = SupervisorDecision(
+            intent="data_query",
+            rewritten_query=query,
+            ambiguity_level="clear",
+            sub_queries=[query],
+        )
+
+    intent = decision.intent
+    rewritten = decision.rewritten_query.strip() or query
+    assumption_note = decision.assumption_note.strip()
+
+    # Enforce hard cap on clarification rounds or headless mode (e.g., MCP Server calls)
+    if intent == "clarify" and (not allow_clarification or clarification_round >= max_rounds):
+        intent = "data_analysis"
+        if not assumption_note:
+            assumption_note = "已达到追问上限，默认按全渠道整体成交总额(GMV)与可用周期进行分析。"
+
+    if intent == "mcp_only" and not enabled_mcp:
+        intent = "data_query"
+
+    sub_queries = [q.strip() for q in decision.sub_queries if q.strip()][:3]
+    if intent in {"data_query", "data_analysis"} and not sub_queries:
+        sub_queries = [rewritten]
+
+    builtin_calls = [
+        {
+            "name": str(item.get("name", "")).strip(),
+            "args": item.get("args") if isinstance(item.get("args"), dict) else {},
+        }
+        for item in decision.builtin_tool_calls[:4]
+        if isinstance(item, dict) and str(item.get("name", "")).strip()
+    ]
+    if intent == "tool_only" and not builtin_calls:
+        builtin_calls = [{"name": "get_current_time", "args": {}}]
+
+    writer(
+        {
+            "type": "agent_step",
+            "agent": "supervisor",
+            "step": "意图识别与任务规划",
+            "status": "done",
+            "intent": intent,
+            "ambiguity_level": decision.ambiguity_level,
+        }
+    )
+
+    return {
+        "intent": intent,
+        "rewritten_query": rewritten,
+        "ambiguity_level": decision.ambiguity_level,
+        "assumption_note": assumption_note,
+        "clarification_question": decision.clarification_question.strip(),
+        "clarification_options": decision.clarification_options[:4],
+        "sub_queries": sub_queries,
+        "builtin_tool_calls": builtin_calls,
+        "use_mcp": bool(decision.use_mcp and enabled_mcp),
+        "direct_reply": decision.direct_reply.strip(),
+        "max_clarification_rounds": max_rounds,
+    }
+
+
+async def clarify_node(
+    state: OrchestratorState, runtime: Runtime[OrchestratorContext]
+) -> dict[str, Any]:
+    """Pause graph via LangGraph interrupt() so the user can disambiguate via UI options."""
+    next_round = state.get("clarification_round", 0) + 1
+    question = state.get("clarification_question") or "请进一步明确您想分析的业务指标或维度范围："
+    options = list(state.get("clarification_options") or [])
+
+    user_reply = interrupt(
+        {
+            "question": question,
+            "options": options,
+            "round": next_round,
+        }
+    )
+    reply_text = str(user_reply).strip()
+    updated_query = f"{state['query']}（补充确认：{reply_text}）" if reply_text else state["query"]
+    history = list(state.get("conversation_history") or [])
+    history.append({"role": "assistant", "content": question})
+    history.append({"role": "user", "content": reply_text})
+
+    return {
+        "query": updated_query,
+        "conversation_history": history,
+        "clarification_round": next_round,
+    }
+
+
+async def direct_reply_node(
+    state: OrchestratorState, runtime: Runtime[OrchestratorContext]
+) -> dict[str, Any]:
+    """Emit immediate response for chitchat or schema meta-inquiries."""
+    reply = state.get("direct_reply") or "您好，我可以帮您查询并分析当前知识库中的业务数据。"
+    runtime.stream_writer(
+        {
+            "type": "answer",
+            "message": reply,
+            "follow_up_suggestions": [],
+        }
+    )
+    return {"final_answer": reply, "follow_up_suggestions": []}
+
+
+def _format_builtin_tool_answer(traces: list[dict[str, Any]]) -> str:
+    lines: list[str] = []
+    for item in traces:
+        name = item["name"]
+        try:
+            data = json.loads(item["result"])
+        except Exception:
+            data = {}
+        if item["is_error"] or not isinstance(data, dict) or data.get("error"):
+            err = data.get("error") if isinstance(data, dict) else item["result"]
+            lines.append(f"- `{name}` 调用失败：{err}")
+            continue
+        if name == "get_current_time":
+            lines.append(
+                f"当前时间：**{data.get('date')} {data.get('time')}**"
+                f"（{data.get('weekday')}，时区 `{data.get('timezone')}`）"
+            )
+        elif name == "resolve_relative_date_range":
+            lines.append(
+                f"- **{data.get('expression')}**（参考日期 {data.get('reference_date')}）："
+                f"`{data.get('start_date')}` 至 `{data.get('end_date')}`（共 {data.get('days')} 天）"
+            )
+        else:
+            lines.append(f"- `{name}`：{json.dumps(data, ensure_ascii=False)}")
+    return "\n\n".join(lines) if lines else "内置工具执行完成。"
+
+
+async def builtin_tool_node(
+    state: OrchestratorState, runtime: Runtime[OrchestratorContext]
+) -> dict[str, Any]:
+    """Execute built-in local tools (e.g. current time, relative date ranges) and reply."""
+    writer = runtime.stream_writer
+    step = "调用内置时间工具"
+    writer(
+        {
+            "type": "agent_step",
+            "agent": "builtin_tool",
+            "step": step,
+            "status": "running",
+        }
+    )
+
+    calls = list(state.get("builtin_tool_calls") or [])
+    if not calls:
+        calls = [{"name": "get_current_time", "args": {}}]
+
+    traces: list[dict[str, Any]] = []
+    for call in calls[:4]:
+        name = str(call.get("name") or "get_current_time")
+        args = call.get("args") if isinstance(call.get("args"), dict) else {}
+        writer({"type": "tool_call", "agent": "builtin_tool", "name": name, "args": args})
+        output, is_err = execute_builtin_tool(name, args)
+        writer(
+            {
+                "type": "tool_result",
+                "agent": "builtin_tool",
+                "name": name,
+                "result": output,
+                "is_error": is_err,
+            }
+        )
+        traces.append({"name": name, "args": args, "result": output, "is_error": is_err})
+
+    answer = _format_builtin_tool_answer(traces)
+    writer(
+        {
+            "type": "agent_step",
+            "agent": "builtin_tool",
+            "step": step,
+            "status": "done",
+        }
+    )
+    writer(
+        {
+            "type": "answer",
+            "message": answer,
+            "follow_up_suggestions": [],
+        }
+    )
+    return {"final_answer": answer, "follow_up_suggestions": []}
+
+
+def _format_fast_value(value: Any) -> str:
+    if value is None:
+        return "-"
+    if isinstance(value, bool):
+        return str(value)
+    if isinstance(value, int):
+        return f"{value:,}"
+    if isinstance(value, float):
+        return f"{int(value):,}" if value.is_integer() else f"{value:,.2f}"
+    return str(value)
+
+
+def _format_fast_rows_markdown(columns: list[str], rows: list[dict[str, Any]]) -> str:
+    if not rows:
+        return ""
+    cols = columns or list(rows[0].keys())
+    if not cols:
+        return ""
+    if len(rows) == 1:
+        row = rows[0]
+        return "\n".join(f"- **{col}**：{_format_fast_value(row.get(col))}" for col in cols)
+    if len(rows) <= 5:
+        header = "| " + " | ".join(cols) + " |"
+        sep = "| " + " | ".join("---" for _ in cols) + " |"
+        body = [
+            "| " + " | ".join(_format_fast_value(row.get(col)) for col in cols) + " |"
+            for row in rows
+        ]
+        return "\n".join([header, sep, *body])
+    return ""
+
+
+async def fast_sql_node(
+    state: OrchestratorState, runtime: Runtime[OrchestratorContext]
+) -> dict[str, Any]:
+    """Fast Path: execute a single SQL Agent query and optionally attach a deterministic chart."""
+    writer = runtime.stream_writer
+    sql_runner = runtime.context["sql_runner"]
+    query = state.get("rewritten_query") or state["query"]
+
+    res = await sql_runner(query, state, writer)
+    results = [res]
+
+    if res.get("error") or res.get("notice"):
+        return {"sql_results": results}
+
+    rows = res.get("rows") or []
+    analysis_out: dict[str, Any] = {}
+    if len(rows) >= 2:
+        analysis_out = run_analysis_and_viz(query, results, stream_writer=writer)
+
+    parts: list[str] = []
+    if state.get("assumption_note"):
+        parts.append(f"> 口径说明：{state['assumption_note']}")
+    if res.get("explanation"):
+        parts.append(str(res["explanation"]))
+    data_markdown = _format_fast_rows_markdown(list(res.get("columns") or []), rows)
+    if data_markdown:
+        parts.append(data_markdown)
+    parts.append(f"共返回 **{len(rows)}** 行数据。")
+    answer = "\n\n".join(parts)
+
+    writer(
+        {
+            "type": "answer",
+            "message": answer,
+            "follow_up_suggestions": [],
+        }
+    )
+    return {
+        "sql_results": results,
+        "analytics_summary": analysis_out.get("analytics_summary", {}),
+        "chart_spec": analysis_out.get("chart_spec", {}),
+        "final_answer": answer,
+        "follow_up_suggestions": [],
+    }
+
+
+async def run_specialists_node(
+    state: OrchestratorState, runtime: Runtime[OrchestratorContext]
+) -> dict[str, Any]:
+    """Fan out concurrently to SQL Agent sub-queries and optional MCP ReAct Agent."""
+    writer = runtime.stream_writer
+    sql_runner = runtime.context["sql_runner"]
+    llm = runtime.context["llm"]
+    mcp_client = runtime.context["mcp_client"]
+
+    intent = state.get("intent", "data_analysis")
+    sub_queries = list(state.get("sub_queries") or [])
+    tasks: list[Awaitable[Any]] = []
+
+    run_sql = intent != "mcp_only"
+    if run_sql:
+        if not sub_queries:
+            sub_queries = [state.get("rewritten_query") or state["query"]]
+        for sq in sub_queries[:3]:
+            tasks.append(sql_runner(sq, state, writer))
+
+    run_mcp = (intent == "mcp_only" or state.get("use_mcp", False)) and state.get(
+        "mcp_config"
+    )
+    if run_mcp:
+        mcp_cfg = McpServerConfig.model_validate(state["mcp_config"])
+        tasks.append(
+            run_mcp_react_agent(
+                state.get("rewritten_query") or state["query"],
+                mcp_cfg,
+                llm,
+                mcp_client,
+                stream_writer=writer,
+            )
+        )
+
+    outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+
+    sql_count = len(sub_queries[:3]) if run_sql else 0
+    sql_results: list[dict[str, Any]] = []
+    for idx in range(sql_count):
+        out = outcomes[idx]
+        if isinstance(out, Exception):
+            sql_results.append({"sub_query": sub_queries[idx], "error": str(out)})
+        else:
+            sql_results.append(out)
+
+    mcp_result: dict[str, Any] = {}
+    if run_mcp:
+        mcp_out = outcomes[-1]
+        if isinstance(mcp_out, Exception):
+            mcp_result = {"error": str(mcp_out)}
+        else:
+            mcp_result = mcp_out
+
+    return {"sql_results": sql_results, "mcp_result": mcp_result}
+
+
+async def analyze_and_viz_node(
+    state: OrchestratorState, runtime: Runtime[OrchestratorContext]
+) -> dict[str, Any]:
+    """Run deterministic statistical & ECharts analysis over collected SQL results."""
+    sql_results = list(state.get("sql_results") or [])
+    if not sql_results:
+        return {"analytics_summary": {}, "chart_spec": {}}
+    query = state.get("rewritten_query") or state["query"]
+    return run_analysis_and_viz(
+        query, sql_results, stream_writer=runtime.stream_writer
+    )
+
+
+async def synthesize_node(
+    state: OrchestratorState, runtime: Runtime[OrchestratorContext]
+) -> dict[str, Any]:
+    """Synthesize grounded business insights and follow-up suggestions."""
+    writer = runtime.stream_writer
+    writer(
+        {
+            "type": "agent_step",
+            "agent": "synthesizer",
+            "step": "汇总结论与核验数字",
+            "status": "running",
+        }
+    )
+
+    llm = runtime.context["llm"]
+    query = state.get("rewritten_query") or state["query"]
+    sql_results = list(state.get("sql_results") or [])
+    analytics_summary = dict(state.get("analytics_summary") or {})
+    mcp_result = dict(state.get("mcp_result") or {})
+    assumption_note = state.get("assumption_note", "")
+
+    try:
+        response = await llm.ainvoke(
+            [
+                SystemMessage(content=SYNTHESIZER_SYSTEM),
+                HumanMessage(
+                    content=build_synthesizer_human(
+                        query=query,
+                        assumption_note=assumption_note,
+                        sql_results=sql_results,
+                        analytics_summary=analytics_summary,
+                        mcp_result=mcp_result,
+                    )
+                ),
+            ]
+        )
+        parsed = SynthesizerOutput.model_validate(
+            _parse_json_object(_extract_text(response.content))
+        )
+        answer = parsed.answer_markdown.strip()
+        suggestions = parsed.follow_up_suggestions[:3]
+    except Exception as exc:
+        logger.warning("synthesizer_fallback", error=str(exc))
+        answer = (
+            json.dumps(analytics_summary, ensure_ascii=False, indent=2)
+            if analytics_summary
+            else mcp_result.get("summary", "分析已完成。")
+        )
+        suggestions = []
+
+    writer(
+        {
+            "type": "agent_step",
+            "agent": "synthesizer",
+            "step": "汇总结论与核验数字",
+            "status": "done",
+        }
+    )
+    writer(
+        {
+            "type": "answer",
+            "message": answer,
+            "follow_up_suggestions": suggestions,
+        }
+    )
+    return {
+        "final_answer": answer,
+        "follow_up_suggestions": suggestions,
+    }
+
+
+def _route_after_supervisor(state: OrchestratorState) -> str:
+    intent = state.get("intent", "data_query")
+    if intent == "clarify":
+        return "clarify_node"
+    if intent in {"chitchat", "meta_inquiry"}:
+        return "direct_reply_node"
+    if intent == "tool_only":
+        return "builtin_tool_node"
+    if intent == "data_query":
+        return "fast_sql_node"
+    return "run_specialists_node"
+
+
+def build_orchestrator_graph(checkpointer: BaseCheckpointSaver[Any] | None = None):
+    """Compile and return the Multi-Agent Orchestrator StateGraph."""
+    builder = StateGraph(
+        state_schema=OrchestratorState,
+        context_schema=OrchestratorContext,
+    )
+    builder.add_node("supervisor_route", supervisor_route)
+    builder.add_node("clarify_node", clarify_node)
+    builder.add_node("direct_reply_node", direct_reply_node)
+    builder.add_node("builtin_tool_node", builtin_tool_node)
+    builder.add_node("fast_sql_node", fast_sql_node)
+    builder.add_node("run_specialists_node", run_specialists_node)
+    builder.add_node("analyze_and_viz_node", analyze_and_viz_node)
+    builder.add_node("synthesize_node", synthesize_node)
+
+    builder.add_edge(START, "supervisor_route")
+    builder.add_conditional_edges(
+        "supervisor_route",
+        _route_after_supervisor,
+        {
+            "clarify_node": "clarify_node",
+            "direct_reply_node": "direct_reply_node",
+            "builtin_tool_node": "builtin_tool_node",
+            "fast_sql_node": "fast_sql_node",
+            "run_specialists_node": "run_specialists_node",
+        },
+    )
+    builder.add_edge("clarify_node", "supervisor_route")
+    builder.add_edge("direct_reply_node", END)
+    builder.add_edge("builtin_tool_node", END)
+    builder.add_edge("fast_sql_node", END)
+    builder.add_edge("run_specialists_node", "analyze_and_viz_node")
+    builder.add_edge("analyze_and_viz_node", "synthesize_node")
+    builder.add_edge("synthesize_node", END)
+
+    return builder.compile(checkpointer=checkpointer)

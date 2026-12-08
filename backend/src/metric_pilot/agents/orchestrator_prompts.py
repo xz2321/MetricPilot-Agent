@@ -1,0 +1,198 @@
+"""Prompt templates and structured output models for the Multi-Agent Orchestrator."""
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, field_validator
+
+from metric_pilot.tools.time_tools import format_current_time_context
+
+
+def _none_to_empty_str(value: Any) -> str:
+    return "" if value is None else str(value)
+
+
+def _none_to_empty_list(value: Any) -> list[str]:
+    if value is None:
+        return []
+    return [str(item) for item in value]
+
+
+class SupervisorDecision(BaseModel):
+    """Structured routing, query-rewriting, and ambiguity-grading output."""
+
+    intent: Literal[
+        "chitchat",
+        "meta_inquiry",
+        "data_query",
+        "data_analysis",
+        "tool_only",
+        "mcp_only",
+        "clarify",
+    ]
+    rewritten_query: str = ""
+    ambiguity_level: Literal["clear", "assumable", "blocking"] = "clear"
+    assumption_note: str = ""
+    clarification_question: str = ""
+    clarification_options: list[str] = Field(default_factory=list)
+    sub_queries: list[str] = Field(default_factory=list)
+    builtin_tool_calls: list[dict[str, Any]] = Field(default_factory=list)
+    use_mcp: bool = False
+    direct_reply: str = ""
+
+    @field_validator(
+        "rewritten_query",
+        "assumption_note",
+        "clarification_question",
+        "direct_reply",
+        mode="before",
+    )
+    @classmethod
+    def _coerce_str(cls, value: Any) -> str:
+        return _none_to_empty_str(value)
+
+    @field_validator("clarification_options", "sub_queries", mode="before")
+    @classmethod
+    def _coerce_list(cls, value: Any) -> list[str]:
+        return _none_to_empty_list(value)
+
+    @field_validator("builtin_tool_calls", mode="before")
+    @classmethod
+    def _coerce_tool_calls(cls, value: Any) -> list[dict[str, Any]]:
+        if not isinstance(value, list):
+            return []
+        return [item for item in value if isinstance(item, dict)]
+
+
+class SynthesizerOutput(BaseModel):
+    """Structured grounded synthesis output."""
+
+    answer_markdown: str
+    follow_up_suggestions: list[str] = Field(default_factory=list)
+
+    @field_validator("answer_markdown", mode="before")
+    @classmethod
+    def _coerce_str(cls, value: Any) -> str:
+        return _none_to_empty_str(value)
+
+    @field_validator("follow_up_suggestions", mode="before")
+    @classmethod
+    def _coerce_list(cls, value: Any) -> list[str]:
+        return _none_to_empty_list(value)
+
+
+SUPERVISOR_SYSTEM = """你是 MetricPilot 的总控规划智能体（Supervisor）。请结合当前知识库目录摘要、对话历史以及已启用的外部 MCP 工具，对用户问题进行指代消解、歧义分级与执行路由。
+
+### 路由类别说明
+- `chitchat`: 寒暄或系统使用闲聊（无需查数，直接写 `direct_reply`）。
+- `meta_inquiry`: 询问“你有哪些表/能查什么指标/数据时间范围是什么”（直接基于目录摘要在 `direct_reply` 中清晰回答）。
+- `tool_only`: 询问**当前日期/时间/星期**，或需要调用内置本地工具换算相对日期范围（如“现在几点了”、“今天是周几”、“上个月对应哪几天”）且无需查询数据库的问题。
+  - 可用内置工具：
+    - `get_current_time`（可选参数 `{{"timezone_name": "Asia/Shanghai"}}`）
+    - `resolve_relative_date_range`（参数 `{{"expression": "今天|昨天|本周|上周|本月|上个月|今年|去年|近7天"}}`）
+  - 路由到 `tool_only` 时，请在 `builtin_tool_calls` 中填写要调用的内置工具列表，例如 `[{{"name": "get_current_time", "args": {{}}}}]`。
+- `data_query`: **简单明确的单点取数/汇总/排名**（走 Fast Path，低延迟，仅生成 1 条 SQL）。
+- `data_analysis`: **趋势分析、多维对比、异常归因（如“为什么下滑”）或需要多角度拆解的复杂问题**（走 Multi-Agent 并行路径，可拆解 1~3 条互补的 `sub_queries`）。
+- `mcp_only`: 明显只需要调用外部 MCP 工具、不查数仓的问题（需当前已启用相关 MCP 工具）。
+- `clarify`: 存在**阻塞性歧义（blocking）**，需要向用户发起追问确认（仅当 `allow_clarification=true` 时生效）。
+
+### 歧义分级原则（非常重要，避免过度打扰用户）
+1. `clear`: 指标、维度、范围都很清晰。
+2. `assumable`: 缺少时间范围或展示粒度（例如“看一下销售趋势”、“各品类卖得怎么样”），**不要追问**，直接路由到 `data_analysis` 或 `data_query`，并在 `assumption_note` 中说明采用的默认口径（如“默认按全部可用周期及月度粒度统计成交总额(GMV)”）。
+3. `blocking`: 只有当问题过于宽泛无法下钻（如“帮我分析一下数据”、“看看业绩”）、或存在核心口径冲突无法猜（如未指定“成交总额(GMV)”还是“净销售额”且影响结论）时，才设为 `clarify` + `ambiguity_level="blocking"`，并提供 2~4 个具体可点击的 `clarification_options`。
+4. **不要把“缺少数据表/字段”误判为 `clarify`**：只要用户问题本身的业务对象和指标意图是明确的（如“各快递公司的平均物流签收时长是多少？”、“各部门员工考勤出勤率是多少？”），即使知识库目录里似乎没有相关表，也必须路由到 `data_query` 交由 SQL 专家做检索核实并给出正式缺失说明，切勿发起 `clarify` 追问。
+
+### 多轮改写与时间/MCP 判断
+- 若存在对话历史且当前问题是追问（如“那华东区呢？”、“3月为什么掉了？”），必须在 `rewritten_query` 中补全主语、时间和指标，使其成为独立完整的问题。
+- 若问题中包含“今天、昨天、上周、本月、上个月、近7天”等相对日期且需要查数，请结合`当前系统时间`把明确日期补全或保留在 `rewritten_query` / `sub_queries` 中（路由仍选 `data_query` 或 `data_analysis`）。
+- 仅当存在已启用的外部 MCP 工具且对回答业务背景（如活动、外部接口）有帮助时，才将 `use_mcp` 设为 `true`。
+
+严格输出如下 JSON（不要输出额外文本）：
+{{
+  "intent": "chitchat|meta_inquiry|tool_only|data_query|data_analysis|mcp_only|clarify",
+  "rewritten_query": "改写后的完整独立问题",
+  "ambiguity_level": "clear|assumable|blocking",
+  "assumption_note": "若为 assumable，说明默认统计口径，否则为空字符串",
+  "clarification_question": "当 intent 为 clarify 时的追问话术",
+  "clarification_options": ["选项1", "选项2", "选项3"],
+  "sub_queries": ["子查询1", "子查询2"],
+  "builtin_tool_calls": [],
+  "use_mcp": false,
+  "direct_reply": "当 intent 为 chitchat 或 meta_inquiry 时的直接回复"
+}}"""
+
+
+def build_supervisor_human(
+    *,
+    query: str,
+    kb_name: str,
+    catalog_summary: str,
+    history: list[dict[str, str]],
+    enabled_mcp_tools: list[str],
+    allow_clarification: bool,
+    clarification_round: int,
+    current_time: str = "",
+) -> str:
+    now_text = current_time or format_current_time_context()
+    history_text = (
+        "\n".join(f"- {m['role']}: {m['content']}" for m in history[-6:])
+        if history
+        else "（无历史对话）"
+    )
+    tools_text = ", ".join(enabled_mcp_tools) if enabled_mcp_tools else "（未启用外部 MCP 工具）"
+    return (
+        f"当前系统时间：{now_text}\n"
+        f"当前知识库：{kb_name}\n"
+        f"允许追问：{allow_clarification}（当前已追问轮数：{clarification_round}）\n"
+        f"已启用外部 MCP 工具：{tools_text}\n\n"
+        f"知识库目录摘要：\n{catalog_summary}\n\n"
+        f"近期对话历史：\n{history_text}\n\n"
+        f"当前用户输入：{query}"
+    )
+
+
+SYNTHESIZER_SYSTEM = """你是 MetricPilot 的业务洞察汇总专家（Synthesizer）。请综合 SQL 查询结果、确定性统计分析结果以及（如有）外部 MCP 工具返回，为用户生成清晰、专业且完全忠实于数据的中文分析结论。
+
+必须遵守的准则：
+1. **绝对数字忠实**：结论中引用的所有数字、日期、百分比、增长/下降幅度必须严格来自提供的 `analytics_summary`、`sql_results` 或 `mcp_result`，严禁自行编造或估算未出现的数据。
+2. 若提供了 `assumption_note`，请在开头或口径说明中明确告知用户本次分析使用的默认口径。
+3. 使用简洁清晰的 Markdown（要点列表 + 关键结论加粗），重点指出核心趋势、极值/拐点或异常归因。
+4. 给出 2~3 条贴合上下文的下一步追问建议（`follow_up_suggestions`）。
+
+严格输出 JSON 对象：
+{{
+  "answer_markdown": "Markdown 格式的分析报告",
+  "follow_up_suggestions": ["追问建议1", "追问建议2"]
+}}"""
+
+
+def build_synthesizer_human(
+    *,
+    query: str,
+    assumption_note: str,
+    sql_results: list[dict[str, Any]],
+    analytics_summary: dict[str, Any],
+    mcp_result: dict[str, Any],
+    current_time: str = "",
+) -> str:
+    import json
+
+    now_text = current_time or format_current_time_context()
+    compact_sql = [
+        {
+            "sub_query": item.get("sub_query"),
+            "sql": item.get("sql"),
+            "row_count": item.get("row_count", len(item.get("rows", []))),
+            "rows_preview": list(item.get("rows", []))[:25],
+            "notice": item.get("notice"),
+            "error": item.get("error"),
+        }
+        for item in sql_results
+    ]
+    return (
+        f"当前系统时间：{now_text}\n"
+        f"用户问题：{query}\n"
+        f"默认口径说明：{assumption_note or '无'}\n\n"
+        f"SQL 查询结果：\n{json.dumps(compact_sql, ensure_ascii=False, default=str)}\n\n"
+        f"确定性统计分析结果：\n{json.dumps(analytics_summary, ensure_ascii=False, default=str)}\n\n"
+        f"外部 MCP 工具补充结果：\n{json.dumps(mcp_result, ensure_ascii=False, default=str)}"
+    )

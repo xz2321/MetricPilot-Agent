@@ -1,0 +1,314 @@
+"""Async background job runner for file parsing, DW staging, profiling, and draft generation."""
+
+import asyncio
+import uuid
+from pathlib import Path
+from typing import Any
+
+from langchain_core.language_models.chat_models import BaseChatModel
+from sqlalchemy import desc, select, update
+
+from metric_pilot.config.logging import get_logger
+from metric_pilot.datasources.file_parser import parse_uploaded_file, slugify_identifier
+from metric_pilot.db.engine import DatabaseManager
+from metric_pilot.db.models import IngestionDraftModel, IngestionJobModel, KnowledgeBaseModel
+from metric_pilot.ingestion.enricher import enrich_profiles_with_llm
+from metric_pilot.ingestion.profiler import TableProfile, profile_parsed_sheet, recommend_joins
+from metric_pilot.ingestion.publisher import (
+    LOCAL_DATASOURCE_ID,
+    get_knowledge_base_editor_payload,
+    stage_sheets_to_dw,
+)
+
+logger = get_logger(__name__)
+
+
+class IngestionJobRunner:
+    """Manage background file ingestion tasks with PostgreSQL persistence and retry support."""
+
+    def __init__(
+        self,
+        db_manager: DatabaseManager,
+        llm: BaseChatModel | None,
+        *,
+        uploads_dir: Path | None = None,
+    ) -> None:
+        self.db_manager = db_manager
+        self.llm = llm
+        default_dir = Path(__file__).resolve().parents[4] / "data" / "uploads"
+        self.uploads_dir = uploads_dir or default_dir
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+
+    async def start(self) -> None:
+        """Mark any interrupted queued/running jobs from prior restarts as failed."""
+        self.uploads_dir.mkdir(parents=True, exist_ok=True)
+        async with self.db_manager.session() as session:
+            async with session.begin():
+                await session.execute(
+                    update(IngestionJobModel)
+                    .where(IngestionJobModel.status.in_(["queued", "running"]))
+                    .values(
+                        status="failed",
+                        stage="服务重启中断",
+                        error_message="服务在任务执行期间重启，请点击重试继续导入。",
+                    )
+                )
+
+    async def stop(self) -> None:
+        """Cancel and await active background ingestion tasks on shutdown."""
+        pending = list(self._tasks.values())
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        self._tasks.clear()
+
+    async def submit_file_job(
+        self,
+        filename: str,
+        content: bytes,
+        *,
+        knowledge_base_id: str | None = None,
+        knowledge_base_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Persist upload bytes, create job record, and schedule async ingestion."""
+        if not content:
+            raise ValueError("上传文件内容为空")
+        ext = Path(filename).suffix.lower()
+        if ext not in {".xlsx", ".csv"}:
+            raise ValueError("仅支持 .xlsx 或 .csv 格式的数据文件")
+
+        clean_kb_id = (knowledge_base_id or "").strip() or None
+        if clean_kb_id is not None:
+            async with self.db_manager.session() as session:
+                kb = await session.get(KnowledgeBaseModel, clean_kb_id)
+                if kb is None:
+                    raise ValueError("目标知识库不存在")
+                if kb.datasource_id != LOCAL_DATASOURCE_ID:
+                    raise ValueError("外部数据库知识库不支持直接追加上传文件")
+
+        self.uploads_dir.mkdir(parents=True, exist_ok=True)
+        job_id = uuid.uuid4().hex
+        file_path = self.uploads_dir / f"{job_id}{ext}"
+        await asyncio.to_thread(file_path.write_bytes, content)
+
+        async with self.db_manager.session() as session:
+            async with session.begin():
+                job = IngestionJobModel(
+                    id=job_id,
+                    source_kind="file_upload",
+                    filename=filename,
+                    file_path=str(file_path),
+                    knowledge_base_id=clean_kb_id,
+                    knowledge_base_name=(knowledge_base_name or "").strip() or None,
+                    status="queued",
+                    stage="已接收文件",
+                    progress=5,
+                )
+                session.add(job)
+
+            self._spawn(
+                job_id,
+                filename=filename,
+                file_path=file_path,
+                knowledge_base_id=clean_kb_id,
+                knowledge_base_name=knowledge_base_name,
+            )
+        return await self.get_job(job_id) or {"id": job_id, "status": "queued"}
+
+    async def retry_job(self, job_id: str) -> dict[str, Any]:
+        """Re-enqueue a failed ingestion job from its saved upload file."""
+        async with self.db_manager.session() as session:
+            async with session.begin():
+                job = await session.get(IngestionJobModel, job_id)
+                if job is None:
+                    raise ValueError("导入任务不存在")
+                if job.status != "failed":
+                    raise ValueError("仅支持重试失败的导入任务")
+                if not job.file_path or not Path(job.file_path).exists():
+                    raise ValueError("原始上传文件已丢失，请重新上传")
+
+                job.status = "queued"
+                job.stage = "重新排队"
+                job.progress = 5
+                job.error_message = None
+                filename = job.filename
+                file_path = Path(job.file_path)
+                knowledge_base_id = job.knowledge_base_id
+                knowledge_base_name = job.knowledge_base_name
+
+        self._spawn(
+            job_id,
+            filename=filename,
+            file_path=file_path,
+            knowledge_base_id=knowledge_base_id,
+            knowledge_base_name=knowledge_base_name,
+        )
+        return await self.get_job(job_id) or {"id": job_id, "status": "queued"}
+
+    async def list_jobs(self, limit: int = 30) -> list[dict[str, Any]]:
+        """List recent file ingestion jobs."""
+        async with self.db_manager.session() as session:
+            rows = (
+                await session.execute(
+                    select(IngestionJobModel)
+                    .order_by(desc(IngestionJobModel.created_at))
+                    .limit(limit)
+                )
+            ).scalars().all()
+            return [self._serialize_job(row) for row in rows]
+
+    async def get_job(self, job_id: str) -> dict[str, Any] | None:
+        """Fetch a single ingestion job status payload."""
+        async with self.db_manager.session() as session:
+            row = await session.get(IngestionJobModel, job_id)
+            return self._serialize_job(row) if row else None
+
+    def _serialize_job(self, row: IngestionJobModel) -> dict[str, Any]:
+        return {
+            "id": row.id,
+            "source_kind": row.source_kind,
+            "filename": row.filename,
+            "knowledge_base_id": row.knowledge_base_id,
+            "knowledge_base_name": row.knowledge_base_name,
+            "status": row.status,
+            "stage": row.stage,
+            "progress": row.progress,
+            "draft_id": row.draft_id,
+            "error_message": row.error_message,
+            "created_at": row.created_at.isoformat(),
+            "updated_at": row.updated_at.isoformat(),
+        }
+
+    def _spawn(
+        self,
+        job_id: str,
+        *,
+        filename: str,
+        file_path: Path,
+        knowledge_base_id: str | None = None,
+        knowledge_base_name: str | None = None,
+    ) -> None:
+        task = asyncio.create_task(
+            self._run_job(
+                job_id,
+                filename=filename,
+                file_path=file_path,
+                knowledge_base_id=knowledge_base_id,
+                knowledge_base_name=knowledge_base_name,
+            )
+        )
+        self._tasks[job_id] = task
+        task.add_done_callback(lambda _t: self._tasks.pop(job_id, None))
+
+    async def _update_job(self, job_id: str, **fields: Any) -> None:
+        async with self.db_manager.session() as session:
+            async with session.begin():
+                await session.execute(
+                    update(IngestionJobModel)
+                    .where(IngestionJobModel.id == job_id)
+                    .values(**fields)
+                )
+
+    async def _run_job(
+        self,
+        job_id: str,
+        *,
+        filename: str,
+        file_path: Path,
+        knowledge_base_id: str | None,
+        knowledge_base_name: str | None,
+    ) -> None:
+        try:
+            await self._update_job(job_id, status="running", stage="解析文件结构", progress=15)
+            content = await asyncio.to_thread(file_path.read_bytes)
+            sheets = await asyncio.to_thread(parse_uploaded_file, filename, content)
+
+            await self._update_job(job_id, stage="统计字段画像", progress=35)
+            profiles = []
+            short_tag = job_id[:6]
+            for idx, sheet in enumerate(sheets):
+                slug = slugify_identifier(sheet.suggested_table_name, prefix=f"tbl{idx + 1}")
+                physical_name = f"up_{slug[:32]}_{short_tag}"
+                prof = profile_parsed_sheet(sheet, physical_name)
+                prof.managed_upload = True
+                profiles.append(prof)
+
+            await self._update_job(job_id, stage="写入数仓暂存表", progress=60)
+            staged_tables = await stage_sheets_to_dw(self.db_manager, sheets, profiles)
+
+            await self._update_job(job_id, stage="LLM 语义与指标增强", progress=80)
+            publish_mode = "create"
+            target_kb_name = knowledge_base_name
+            if knowledge_base_id:
+                editor_payload = await get_knowledge_base_editor_payload(
+                    self.db_manager, knowledge_base_id
+                )
+                if editor_payload is None:
+                    raise ValueError("目标知识库不存在")
+                if editor_payload["datasource_id"] != LOCAL_DATASOURCE_ID:
+                    raise ValueError("外部数据库知识库不支持直接追加上传文件")
+                publish_mode = "append"
+                target_kb_name = editor_payload["knowledge_base_name"]
+                existing_tables = [
+                    TableProfile.model_validate(t) for t in editor_payload["tables"]
+                ]
+                new_names = {p.name for p in profiles}
+                all_joins = recommend_joins([*existing_tables, *profiles])
+                joins = [
+                    j
+                    for j in all_joins
+                    if j.from_column.split(".", 1)[0] in new_names
+                    or j.to_column.split(".", 1)[0] in new_names
+                ]
+            else:
+                joins = recommend_joins(profiles)
+
+            review = await enrich_profiles_with_llm(
+                profiles,
+                joins,
+                self.llm,
+                source_name=filename,
+                knowledge_base_id=knowledge_base_id,
+                knowledge_base_name=target_kb_name,
+                publish_mode=publish_mode,  # type: ignore[arg-type]
+            )
+
+            draft_id = job_id
+            async with self.db_manager.session() as session:
+                async with session.begin():
+                    existing = await session.get(IngestionDraftModel, draft_id)
+                    if existing is None:
+                        session.add(
+                            IngestionDraftModel(
+                                id=draft_id,
+                                source_kind="file_upload",
+                                source_name=filename,
+                                datasource_id=LOCAL_DATASOURCE_ID,
+                                knowledge_base_id=review.knowledge_base_id,
+                                knowledge_base_name=review.knowledge_base_name,
+                                status="pending_review",
+                                draft_json=review.model_dump(),
+                                staging_tables_json=staged_tables,
+                            )
+                        )
+                    else:
+                        existing.status = "pending_review"
+                        existing.draft_json = review.model_dump()
+                        existing.staging_tables_json = staged_tables
+
+            await self._update_job(
+                job_id,
+                status="succeeded",
+                stage="等待人工审核",
+                progress=100,
+                draft_id=draft_id,
+            )
+        except Exception as exc:
+            logger.error("ingestion_job_failed", job_id=job_id, error=str(exc))
+            await self._update_job(
+                job_id,
+                status="failed",
+                stage="导入失败",
+                error_message=str(exc)[:2000],
+            )

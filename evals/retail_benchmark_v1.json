@@ -1,0 +1,82 @@
+{
+  "dataset": "MetricPilot 全渠道零售问数评测集",
+  "version": "1.0",
+  "knowledge_base_id": "retail_demo",
+  "cases": [
+    {
+      "id": "agg_total_gmv_orders",
+      "category": "基础聚合",
+      "query": "2025年全部订单的成交总额和订单总数分别是多少？",
+      "gold_sql": "SELECT SUM(gmv) AS total_gmv, COUNT(DISTINCT order_id) AS order_count FROM dw.fact_orders WHERE order_date >= DATE '2025-01-01' AND order_date < DATE '2026-01-01'"
+    },
+    {
+      "id": "agg_channel_metrics",
+      "category": "多指标汇总",
+      "query": "2025年各销售渠道的成交总额、净销售额和毛利率分别是多少？",
+      "gold_sql": "SELECT c.channel_name, SUM(f.gmv) AS total_gmv, SUM(f.net_sales) AS net_sales, ROUND(SUM(f.gross_profit) / NULLIF(SUM(f.net_sales), 0) * 100, 2) AS gross_margin FROM dw.fact_orders f JOIN dw.dim_channels c ON f.channel_id = c.channel_id WHERE f.order_date >= DATE '2025-01-01' AND f.order_date < DATE '2026-01-01' GROUP BY c.channel_name ORDER BY total_gmv DESC"
+    },
+    {
+      "id": "rank_top5_products",
+      "category": "排名TopN",
+      "query": "2025年净销售额排名前5的商品名称及其净销售额是多少？",
+      "gold_sql": "SELECT p.product_name, SUM(f.net_sales) AS net_sales FROM dw.fact_orders f JOIN dw.dim_products p ON f.sku_id = p.sku_id WHERE f.order_date >= DATE '2025-01-01' AND f.order_date < DATE '2026-01-01' GROUP BY p.product_name ORDER BY net_sales DESC LIMIT 5"
+    },
+    {
+      "id": "group_region_gmv",
+      "category": "维度分布",
+      "query": "统计2025年各客户大区的成交总额",
+      "gold_sql": "SELECT cu.region, SUM(f.gmv) AS total_gmv FROM dw.fact_orders f JOIN dw.dim_customers cu ON f.customer_id = cu.customer_id WHERE f.order_date >= DATE '2025-01-01' AND f.order_date < DATE '2026-01-01' GROUP BY cu.region ORDER BY total_gmv DESC"
+    },
+    {
+      "id": "group_tier_aov",
+      "category": "复合指标",
+      "query": "2025年不同会员等级的客单价是多少？",
+      "gold_sql": "SELECT cu.member_tier, ROUND(SUM(f.gmv) / NULLIF(COUNT(DISTINCT f.order_id), 0), 2) AS aov FROM dw.fact_orders f JOIN dw.dim_customers cu ON f.customer_id = cu.customer_id WHERE f.order_date >= DATE '2025-01-01' AND f.order_date < DATE '2026-01-01' GROUP BY cu.member_tier ORDER BY aov DESC"
+    },
+    {
+      "id": "group_category_refund_rate",
+      "category": "比率指标",
+      "query": "2025年各商品品类的退款率分别是多少？",
+      "gold_sql": "SELECT p.category, ROUND(SUM(f.refund_amount) / NULLIF(SUM(f.gmv), 0) * 100, 2) AS refund_rate FROM dw.fact_orders f JOIN dw.dim_products p ON f.sku_id = p.sku_id WHERE f.order_date >= DATE '2025-01-01' AND f.order_date < DATE '2026-01-01' GROUP BY p.category ORDER BY refund_rate DESC"
+    },
+    {
+      "id": "trend_monthly_gmv",
+      "category": "时序趋势",
+      "query": "按月查看2025年成交总额趋势",
+      "gold_sql": "SELECT TO_CHAR(order_date, 'YYYY-MM') AS month, SUM(gmv) AS total_gmv FROM dw.fact_orders WHERE order_date >= DATE '2025-01-01' AND order_date < DATE '2026-01-01' GROUP BY TO_CHAR(order_date, 'YYYY-MM') ORDER BY month",
+      "expect_chart": true
+    },
+    {
+      "id": "trend_monthly_gmv_orders",
+      "category": "多指标趋势",
+      "query": "按月查看2025年成交总额(GMV)和订单数的销售趋势",
+      "gold_sql": "SELECT TO_CHAR(order_date, 'YYYY-MM') AS month, SUM(gmv) AS total_gmv, COUNT(DISTINCT order_id) AS order_count FROM dw.fact_orders WHERE order_date >= DATE '2025-01-01' AND order_date < DATE '2026-01-01' GROUP BY TO_CHAR(order_date, 'YYYY-MM') ORDER BY month",
+      "expect_chart": true
+    },
+    {
+      "id": "analysis_march_dip",
+      "category": "异常归因",
+      "query": "为什么2025年3月成交总额出现明显下滑？请按渠道和品类拆解原因",
+      "expect_analysis": true,
+      "expect_keywords_any": ["华东", "抖音", "音频", "退款"]
+    },
+    {
+      "id": "hitl_vague_request",
+      "category": "歧义追问",
+      "query": "帮我分析一下数据",
+      "expect_clarification": true
+    },
+    {
+      "id": "refusal_logistics",
+      "category": "能力边界拒答",
+      "query": "各快递公司的平均物流签收时长是多少？",
+      "expect_refusal": true
+    },
+    {
+      "id": "refusal_hr",
+      "category": "能力边界拒答",
+      "query": "各部门员工上个月的考勤出勤率是多少？",
+      "expect_refusal": true
+    }
+  ]
+}

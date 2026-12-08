@@ -1,0 +1,22 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: metricpilot-postgres
+    restart: unless-stopped
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_USER: metricpilot
+      POSTGRES_PASSWORD: metricpilot123
+      POSTGRES_DB: metricpilot
+    volumes:
+      - metricpilot_pgdata:/var/lib/postgresql/data
+      - ./init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U metricpilot -d metricpilot"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  metricpilot_pgdata:

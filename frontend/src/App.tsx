@@ -1,0 +1,563 @@
+import { useEffect, useRef, useState } from "react";
+import { Menu } from "lucide-react";
+import { Composer } from "./components/Composer";
+import { EmptyState } from "./components/EmptyState";
+import { McpSettingsModal } from "./components/McpSettingsModal";
+import { MessageItem } from "./components/MessageItem";
+import { Sidebar } from "./components/Sidebar";
+import { DataHubModal } from "./components/data-hub/DataHubModal";
+import {
+  deleteSession,
+  fetchHealth,
+  fetchKnowledgeBases,
+  fetchSessionDetail,
+  fetchSessions,
+  streamChat,
+} from "./lib/api";
+import {
+  loadMcpConfig,
+  loadSelectedKbId,
+  saveMcpConfig,
+  saveSelectedKbId,
+} from "./lib/storage";
+import type {
+  AgentStepEvent,
+  ChatMessage,
+  HealthStatus,
+  KnowledgeBaseSummary,
+  McpServerConfig,
+  SessionSummary,
+  SseEvent,
+} from "./types/api";
+
+const EMPTY_MESSAGES: ChatMessage[] = [];
+
+function makeId() {
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function makeSessionId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID().replace(/-/g, "");
+  }
+  return Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
+}
+
+export default function App() {
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [health, setHealth] = useState<HealthStatus | null>(null);
+  const [knowledgeBases, setKnowledgeBases] = useState<KnowledgeBaseSummary[]>([]);
+  const [selectedKbId, setSelectedKbId] = useState<string>(loadSelectedKbId);
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null);
+  const [messagesBySession, setMessagesBySession] = useState<Record<string, ChatMessage[]>>({});
+  const [streamingSessions, setStreamingSessions] = useState<Record<string, boolean>>({});
+  const [dataHubOpen, setDataHubOpen] = useState(false);
+  const [mcpOpen, setMcpOpen] = useState(false);
+  const [mcpConfig, setMcpConfig] = useState<McpServerConfig>(loadMcpConfig);
+
+  const abortControllersRef = useRef<Record<string, AbortController>>({});
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  const messages = activeSessionId
+    ? (messagesBySession[activeSessionId] ?? EMPTY_MESSAGES)
+    : EMPTY_MESSAGES;
+  const streaming = Boolean(activeSessionId && streamingSessions[activeSessionId]);
+
+  const refreshKbs = async (preferKbId?: string) => {
+    const list = await fetchKnowledgeBases();
+    setKnowledgeBases(list);
+    if (preferKbId && list.some((k) => k.id === preferKbId)) {
+      setSelectedKbId(preferKbId);
+      saveSelectedKbId(preferKbId);
+    } else if (list.length > 0 && !list.some((k) => k.id === selectedKbId)) {
+      setSelectedKbId(list[0].id);
+      saveSelectedKbId(list[0].id);
+    }
+  };
+
+  const refreshSessions = async () => {
+    try {
+      const remote = await fetchSessions();
+      setSessions((prev) => {
+        const remoteIds = new Set(remote.map((s) => s.id));
+        const pendingOptimistic = prev.filter(
+          (s) => !remoteIds.has(s.id) && Boolean(abortControllersRef.current[s.id])
+        );
+        return [...pendingOptimistic, ...remote];
+      });
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    fetchHealth().then(setHealth).catch(() => undefined);
+    void refreshKbs().catch(() => undefined);
+    void refreshSessions();
+  }, []);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages]);
+
+  const activeKb = knowledgeBases.find((k) => k.id === selectedKbId);
+
+  const runTurn = async (params: {
+    displayUserText: string;
+    query: string;
+    sessionId?: string | null;
+    resumeInput?: string | null;
+  }) => {
+    const targetSessionId = params.sessionId ?? activeSessionId ?? makeSessionId();
+    if (streamingSessions[targetSessionId] || !selectedKbId) return;
+
+    if (!params.sessionId && !activeSessionId) {
+      const now = new Date().toISOString();
+      setActiveSessionId(targetSessionId);
+      setSessions((prev) => {
+        if (prev.some((s) => s.id === targetSessionId)) return prev;
+        return [
+          {
+            id: targetSessionId,
+            title: params.displayUserText.trim().slice(0, 80) || "新会话",
+            knowledge_base_id: selectedKbId,
+            created_at: now,
+            updated_at: now,
+          },
+          ...prev,
+        ];
+      });
+    }
+
+    const userMsg: ChatMessage = {
+      id: makeId(),
+      role: "user",
+      content: params.displayUserText,
+    };
+    const assistantId = makeId();
+    const assistantPlaceholder: ChatMessage = {
+      id: assistantId,
+      role: "assistant",
+      content: "",
+      streaming: true,
+      steps: [],
+      toolTraces: [],
+      sqls: [],
+      results: [],
+    };
+
+    setMessagesBySession((prev) => ({
+      ...prev,
+      [targetSessionId]: [...(prev[targetSessionId] || []), userMsg, assistantPlaceholder],
+    }));
+    setStreamingSessions((prev) => ({ ...prev, [targetSessionId]: true }));
+
+    const controller = new AbortController();
+    abortControllersRef.current[targetSessionId] = controller;
+
+    const updateAssistant = (updater: (msg: ChatMessage) => ChatMessage) => {
+      setMessagesBySession((prev) => {
+        const current = prev[targetSessionId];
+        if (!current) return prev;
+        return {
+          ...prev,
+          [targetSessionId]: current.map((m) => (m.id === assistantId ? updater(m) : m)),
+        };
+      });
+    };
+
+    const handleEvent = (evt: SseEvent) => {
+      if (evt.type === "agent_step" || evt.type === "step") {
+        const agent = evt.type === "agent_step" ? evt.agent || "sql_agent" : "sql_agent";
+        const stepName = evt.step || "";
+        const status = evt.status || "running";
+        const subQuery = evt.type === "agent_step" ? evt.sub_query : undefined;
+
+        updateAssistant((msg) => {
+          const nextSteps = [...(msg.steps || [])];
+          const existingIdx = nextSteps.findIndex(
+            (s) =>
+              s.agent === agent &&
+              s.step === stepName &&
+              (s.sub_query || "") === (subQuery || "")
+          );
+          const item: AgentStepEvent = {
+            agent,
+            step: stepName,
+            status,
+            sub_query: subQuery,
+            intent: evt.type === "agent_step" ? evt.intent : undefined,
+            ambiguity_level:
+              evt.type === "agent_step" ? evt.ambiguity_level : undefined,
+          };
+          if (existingIdx >= 0) {
+            nextSteps[existingIdx] = item;
+          } else {
+            nextSteps.push(item);
+          }
+          return { ...msg, steps: nextSteps };
+        });
+      } else if (evt.type === "sql") {
+        updateAssistant((msg) => ({
+          ...msg,
+          sqls: [
+            ...(msg.sqls || []),
+            {
+              sql: evt.sql,
+              explanation: evt.explanation,
+              sub_query: evt.sub_query,
+              retry: evt.retry,
+            },
+          ],
+        }));
+      } else if (evt.type === "result") {
+        updateAssistant((msg) => ({
+          ...msg,
+          results: [
+            ...(msg.results || []),
+            {
+              columns: evt.columns,
+              rows: evt.rows,
+              row_count: evt.row_count,
+              truncated: evt.truncated,
+              row_limit: evt.row_limit,
+              sql: evt.sql,
+              sub_query: evt.sub_query,
+            },
+          ],
+        }));
+      } else if (evt.type === "chart") {
+        updateAssistant((msg) => ({
+          ...msg,
+          chart: {
+            chart_type: evt.chart_type,
+            title: evt.title,
+            option: evt.option,
+          },
+        }));
+      } else if (evt.type === "tool_call") {
+        updateAssistant((msg) => ({
+          ...msg,
+          toolTraces: [
+            ...(msg.toolTraces || []),
+            { agent: evt.agent, name: evt.name, args: evt.args },
+          ],
+        }));
+      } else if (evt.type === "tool_result") {
+        updateAssistant((msg) => {
+          const traces = [...(msg.toolTraces || [])];
+          for (let i = traces.length - 1; i >= 0; i--) {
+            if (traces[i].name === evt.name && traces[i].result === undefined) {
+              traces[i] = {
+                ...traces[i],
+                result: evt.result,
+                is_error: evt.is_error,
+              };
+              break;
+            }
+          }
+          return { ...msg, toolTraces: traces };
+        });
+      } else if (evt.type === "clarification") {
+        updateAssistant((msg) => ({
+          ...msg,
+          clarification: {
+            question: evt.question,
+            options: evt.options,
+            round: evt.round,
+            session_id: evt.session_id || targetSessionId,
+          },
+        }));
+      } else if (evt.type === "answer") {
+        updateAssistant((msg) => ({
+          ...msg,
+          content: evt.message,
+          followUpSuggestions: evt.follow_up_suggestions || [],
+        }));
+      } else if (evt.type === "notice") {
+        updateAssistant((msg) => ({ ...msg, notice: evt.message }));
+      } else if (evt.type === "error") {
+        updateAssistant((msg) => ({ ...msg, error: evt.message }));
+      } else if (evt.type === "done") {
+        updateAssistant((msg) => ({
+          ...msg,
+          streaming: false,
+          elapsedMs: evt.elapsed_ms,
+        }));
+      }
+    };
+
+    try {
+      const mcpPayload =
+        mcpConfig.url && mcpConfig.enabled_tools.length > 0 ? mcpConfig : null;
+      await streamChat(
+        {
+          query: params.query,
+          knowledge_base_id: selectedKbId,
+          session_id: targetSessionId,
+          resume_input: params.resumeInput ?? null,
+          mcp_server: mcpPayload,
+        },
+        handleEvent,
+        controller.signal
+      );
+    } catch (err) {
+      if ((err as Error).name !== "AbortError") {
+        updateAssistant((msg) => ({
+          ...msg,
+          streaming: false,
+          error: err instanceof Error ? err.message : "请求异常",
+        }));
+      } else {
+        updateAssistant((msg) => ({ ...msg, streaming: false }));
+      }
+    } finally {
+      setStreamingSessions((prev) => {
+        const next = { ...prev };
+        delete next[targetSessionId];
+        return next;
+      });
+      delete abortControllersRef.current[targetSessionId];
+      void refreshSessions();
+    }
+  };
+
+  const handleConfirmClarification = (
+    messageId: string,
+    sessionId: string,
+    value: string
+  ) => {
+    setMessagesBySession((prev) => {
+      const list = prev[sessionId];
+      if (!list) return prev;
+      return {
+        ...prev,
+        [sessionId]: list.map((m) =>
+          m.id === messageId && m.clarification
+            ? {
+                ...m,
+                clarification: { ...m.clarification, resolvedValue: value },
+              }
+            : m
+        ),
+      };
+    });
+    void runTurn({
+      displayUserText: value,
+      query: "",
+      sessionId,
+      resumeInput: value,
+    });
+  };
+
+  const handleSelectSession = async (sessionId: string) => {
+    setActiveSessionId(sessionId);
+    const knownSession = sessions.find((s) => s.id === sessionId);
+    if (
+      knownSession?.knowledge_base_id &&
+      knowledgeBases.some((k) => k.id === knownSession.knowledge_base_id)
+    ) {
+      setSelectedKbId(knownSession.knowledge_base_id);
+      saveSelectedKbId(knownSession.knowledge_base_id);
+    }
+
+    if (abortControllersRef.current[sessionId] || messagesBySession[sessionId]) {
+      return;
+    }
+
+    try {
+      const detail = await fetchSessionDetail(sessionId);
+      if (abortControllersRef.current[sessionId]) return;
+      if (
+        detail.knowledge_base_id &&
+        knowledgeBases.some((k) => k.id === detail.knowledge_base_id)
+      ) {
+        setSelectedKbId(detail.knowledge_base_id);
+        saveSelectedKbId(detail.knowledge_base_id);
+      }
+      const mapped: ChatMessage[] = detail.messages.map((m, idx) => {
+        const payload = (m.payload || {}) as Record<string, unknown>;
+        const rawClarification = payload.clarification as
+          | ChatMessage["clarification"]
+          | undefined;
+        let clarification = rawClarification;
+        if (rawClarification) {
+          const nextUserMsg = detail.messages
+            .slice(idx + 1)
+            .find((item) => item.role === "user");
+          clarification = {
+            ...rawClarification,
+            session_id: rawClarification.session_id || sessionId,
+            resolvedValue:
+              rawClarification.resolvedValue ??
+              (nextUserMsg ? nextUserMsg.content : undefined),
+          };
+        }
+        const noticeText =
+          typeof payload.notice === "string" && payload.notice
+            ? payload.notice
+            : undefined;
+        const errorText =
+          typeof payload.error === "string" && payload.error
+            ? payload.error
+            : undefined;
+        const suppressDuplicateContent =
+          (noticeText && m.content === noticeText) ||
+          (errorText && m.content === errorText) ||
+          (clarification && m.content === clarification.question);
+        return {
+          id: m.id,
+          role: m.role,
+          content: suppressDuplicateContent ? "" : m.content,
+          sqls: Array.isArray(payload.sqls)
+            ? (payload.sqls as string[]).map((sql) => ({ sql }))
+            : undefined,
+          results: Array.isArray(payload.results)
+            ? (payload.results as ChatMessage["results"])
+            : undefined,
+          chart: payload.chart as ChatMessage["chart"],
+          toolTraces: Array.isArray(payload.tool_calls)
+            ? (payload.tool_calls as ChatMessage["toolTraces"])
+            : undefined,
+          clarification,
+          notice: noticeText,
+          error: errorText,
+          followUpSuggestions: Array.isArray(payload.follow_up_suggestions)
+            ? (payload.follow_up_suggestions as string[])
+            : undefined,
+        };
+      });
+      setMessagesBySession((prev) =>
+        prev[sessionId] ? prev : { ...prev, [sessionId]: mapped }
+      );
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleDeleteSession = async (sessionId: string) => {
+    setDeletingSessionId(sessionId);
+    abortControllersRef.current[sessionId]?.abort();
+    delete abortControllersRef.current[sessionId];
+    setStreamingSessions((prev) => {
+      if (!prev[sessionId]) return prev;
+      const next = { ...prev };
+      delete next[sessionId];
+      return next;
+    });
+    try {
+      await deleteSession(sessionId);
+      setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+      setMessagesBySession((prev) => {
+        if (!(sessionId in prev)) return prev;
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+      setActiveSessionId((prev) => (prev === sessionId ? null : prev));
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "删除会话失败");
+    } finally {
+      setDeletingSessionId(null);
+    }
+  };
+
+  return (
+    <div className="flex h-screen overflow-hidden bg-slate-50">
+      <Sidebar
+        open={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
+        health={health}
+        knowledgeBases={knowledgeBases}
+        selectedKbId={selectedKbId}
+        onSelectKb={(id) => {
+          setSelectedKbId(id);
+          saveSelectedKbId(id);
+        }}
+        sessions={sessions}
+        activeSessionId={activeSessionId}
+        streamingSessions={streamingSessions}
+        onNewChat={() => {
+          setActiveSessionId(null);
+        }}
+        onSelectSession={(id) => void handleSelectSession(id)}
+        onDeleteSession={(id) => void handleDeleteSession(id)}
+        deletingSessionId={deletingSessionId}
+        onOpenDataHub={() => setDataHubOpen(true)}
+        onOpenMcp={() => setMcpOpen(true)}
+        enabledMcpCount={mcpConfig.enabled_tools.length}
+      />
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-2.5 lg:hidden">
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(true)}
+            className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
+          <span className="text-sm font-semibold text-slate-900">MetricPilot</span>
+          <div className="w-8" />
+        </header>
+
+        <main className="flex-1 overflow-y-auto px-4 py-6">
+          {messages.length === 0 ? (
+            <EmptyState
+              activeKb={activeKb}
+              onSelectPrompt={(prompt) =>
+                void runTurn({ displayUserText: prompt, query: prompt })
+              }
+            />
+          ) : (
+            <div className="mx-auto max-w-4xl space-y-6">
+              {messages.map((msg) => (
+                <MessageItem
+                  key={msg.id}
+                  message={msg}
+                  isBusy={streaming}
+                  onConfirmClarification={handleConfirmClarification}
+                  onFollowUp={(prompt) =>
+                    void runTurn({ displayUserText: prompt, query: prompt })
+                  }
+                />
+              ))}
+              <div ref={bottomRef} />
+            </div>
+          )}
+        </main>
+
+        <Composer
+          kbName={activeKb?.name || selectedKbId}
+          enabledMcpCount={mcpConfig.enabled_tools.length}
+          streaming={streaming}
+          onSend={(q) => void runTurn({ displayUserText: q, query: q })}
+          onStop={() => {
+            if (activeSessionId) {
+              abortControllersRef.current[activeSessionId]?.abort();
+            }
+          }}
+        />
+      </div>
+
+      <DataHubModal
+        open={dataHubOpen}
+        onClose={() => setDataHubOpen(false)}
+        knowledgeBases={knowledgeBases}
+        onRefreshKbs={refreshKbs}
+      />
+
+      <McpSettingsModal
+        open={mcpOpen}
+        onClose={() => setMcpOpen(false)}
+        config={mcpConfig}
+        onSave={(next) => {
+          setMcpConfig(next);
+          saveMcpConfig(next);
+        }}
+      />
+    </div>
+  );
+}

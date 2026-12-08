@@ -1,0 +1,421 @@
+"""Evaluation benchmark runner comparing actual query results, charts, HITL, and refusals."""
+
+import argparse
+import asyncio
+import json
+import math
+import os
+import re
+import time
+import uuid
+from datetime import date, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import httpx
+from sqlalchemy import text
+
+from metric_pilot.config.settings import get_settings
+from metric_pilot.db.engine import DatabaseManager
+
+_YM_DATETIME_RE = re.compile(r"^(\d{4}-\d{2})-01T00:00:00")
+_ISO_DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})T00:00:00")
+
+
+def _normalize_cell(value: Any) -> Any:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+
+    text_val = str(value).strip()
+    if m := _YM_DATETIME_RE.match(text_val):
+        return m.group(1)
+    if m := _ISO_DATE_RE.match(text_val):
+        return m.group(1)
+    try:
+        return float(text_val)
+    except ValueError:
+        return text_val
+
+
+def _values_match(a: Any, b: Any, tol: float) -> bool:
+    na = _normalize_cell(a)
+    nb = _normalize_cell(b)
+    if isinstance(na, float) and isinstance(nb, float):
+        return math.isclose(na, nb, rel_tol=1e-4, abs_tol=tol)
+    return na == nb
+
+
+def compare_result_rows(
+    actual_rows: list[dict[str, Any]],
+    expected_rows: list[dict[str, Any]],
+    *,
+    tol: float = 0.05,
+) -> bool:
+    """Order-insensitive, alias-agnostic multiset comparison of SQL result rows."""
+    if len(actual_rows) != len(expected_rows):
+        return False
+    if not expected_rows:
+        return True
+
+    def row_sort_key(row: dict[str, Any]) -> tuple[str, ...]:
+        return tuple(sorted(str(_normalize_cell(v)) for v in row.values()))
+
+    actual_sorted = sorted(actual_rows, key=row_sort_key)
+    expected_sorted = sorted(expected_rows, key=row_sort_key)
+
+    for a_row, e_row in zip(actual_sorted, expected_sorted, strict=True):
+        a_vals = sorted((_normalize_cell(v) for v in a_row.values()), key=str)
+        e_vals = sorted((_normalize_cell(v) for v in e_row.values()), key=str)
+        if len(a_vals) < len(e_vals):
+            return False
+
+        # Match each expected cell value against an unused actual cell value
+        used = [False] * len(a_vals)
+        for ev in e_vals:
+            matched = False
+            for idx, av in enumerate(a_vals):
+                if not used[idx] and _values_match(av, ev, tol):
+                    used[idx] = True
+                    matched = True
+                    break
+            if not matched:
+                return False
+
+    return True
+
+
+async def _fetch_expected_rows(
+    db_manager: DatabaseManager, cases: list[dict[str, Any]]
+) -> dict[str, list[dict[str, Any]]]:
+    expected: dict[str, list[dict[str, Any]]] = {}
+    async with db_manager.engine.connect() as conn:
+        for case in cases:
+            if not case.get("gold_sql"):
+                continue
+            res = await conn.execute(text(case["gold_sql"]))
+            expected[case["id"]] = [dict(r) for r in res.mappings().all()]
+    return expected
+
+
+def _parse_sse_lines(lines: list[str]) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
+    for line in lines:
+        if line.startswith("data: "):
+            try:
+                events.append(json.loads(line[6:]))
+            except json.JSONDecodeError:
+                continue
+    return events
+
+
+def _percentile(sorted_vals: list[float], pct: float) -> float:
+    if not sorted_vals:
+        return 0.0
+    idx = min(len(sorted_vals) - 1, max(0, int(math.ceil(pct * len(sorted_vals)) - 1)))
+    return round(sorted_vals[idx], 1)
+
+
+async def run_evaluation(
+    *,
+    dataset_path: Path,
+    output_path: Path,
+    base_url: str | None = None,
+    in_process: bool = False,
+    case_ids: list[str] | None = None,
+    categories: list[str] | None = None,
+    difficulty: str | None = None,
+    limit: int | None = None,
+    keep_sessions: bool = False,
+    embedding_provider: str | None = None,
+) -> dict[str, Any]:
+    """Execute benchmark cases and produce a structured evaluation report."""
+    if embedding_provider:
+        os.environ["EMBEDDING_PROVIDER"] = embedding_provider
+        get_settings.cache_clear()
+
+    raw = json.loads(dataset_path.read_text(encoding="utf-8"))
+    kb_id = raw.get("knowledge_base_id", "retail_demo")
+    all_cases: list[dict[str, Any]] = raw["cases"]
+    cases = list(all_cases)
+    if case_ids:
+        selected = set(case_ids)
+        cases = [c for c in cases if c["id"] in selected]
+    if categories:
+        selected_cats = set(categories)
+        cases = [c for c in cases if c.get("category") in selected_cats]
+    if difficulty:
+        cases = [c for c in cases if c.get("difficulty") == difficulty]
+    if limit is not None and limit > 0:
+        cases = cases[:limit]
+
+    settings = get_settings()
+    db_manager = DatabaseManager(settings.database_url)
+    expected_by_id = await _fetch_expected_rows(db_manager, cases)
+    await db_manager.close()
+
+    results: list[dict[str, Any]] = []
+    run_tag = uuid.uuid4().hex[:8]
+
+    def _evaluate_events(
+        case: dict[str, Any], events: list[dict[str, Any]], elapsed_ms: float
+    ) -> dict[str, Any]:
+        result_events = [e for e in events if e.get("type") == "result"]
+        sql_events = [e for e in events if e.get("type") == "sql"]
+        chart_events = [e for e in events if e.get("type") == "chart"]
+        clarify_events = [e for e in events if e.get("type") == "clarification"]
+        notice_events = [e for e in events if e.get("type") == "notice"]
+        error_events = [e for e in events if e.get("type") == "error"]
+        tool_call_names = [
+            str(e.get("name", ""))
+            for e in events
+            if e.get("type") == "tool_call" and e.get("name")
+        ]
+        answer_text = "\n".join(
+            str(e.get("message", ""))
+            for e in events
+            if e.get("type") in {"answer", "notice"}
+        )
+
+        if case.get("expect_clarification"):
+            passed = len(clarify_events) > 0
+            kind = "clarification"
+        elif case.get("expect_tool_calls"):
+            expected_tools = {str(t) for t in case["expect_tool_calls"]}
+            passed = (
+                expected_tools.issubset(set(tool_call_names))
+                and len(result_events) == 0
+                and bool(answer_text.strip())
+            )
+            kind = "builtin_tool"
+        elif case.get("expect_refusal"):
+            passed = (
+                len(result_events) == 0
+                and len(sql_events) == 0
+                and (len(notice_events) > 0 or bool(answer_text.strip()))
+            )
+            kind = "refusal"
+        elif case.get("expect_analysis"):
+            kw_any = case.get("expect_keywords_any") or []
+            kw_hit = (not kw_any) or any(k in answer_text for k in kw_any)
+            passed = len(result_events) > 0 and bool(answer_text.strip()) and kw_hit
+            kind = "analysis"
+        else:
+            expected_rows = expected_by_id.get(case["id"], [])
+            answer_ok = any(
+                compare_result_rows(re_evt.get("rows") or [], expected_rows)
+                for re_evt in result_events
+            )
+            chart_ok = (not case.get("expect_chart")) or len(chart_events) > 0
+            passed = len(result_events) > 0 and answer_ok and chart_ok
+            kind = "sql_qa"
+
+        return {
+            "id": case["id"],
+            "category": case["category"],
+            "difficulty": case.get("difficulty", "L1"),
+            "kind": kind,
+            "query": case["query"],
+            "passed": passed,
+            "has_sql_result": len(result_events) > 0,
+            "has_chart": len(chart_events) > 0,
+            "has_clarification": len(clarify_events) > 0,
+            "has_notice": len(notice_events) > 0,
+            "tool_calls": tool_call_names,
+            "errors": [e.get("message") for e in error_events],
+            "elapsed_ms": round(elapsed_ms, 1),
+        }
+
+    if in_process:
+        from fastapi.testclient import TestClient
+
+        from metric_pilot.api.main import create_app
+
+        with TestClient(create_app()) as client:
+            for case in cases:
+                session_id = f"eval_{run_tag}_{case['id']}"[:64]
+                started = time.perf_counter()
+                with client.stream(
+                    "POST",
+                    "/api/chat",
+                    json={
+                        "query": case["query"],
+                        "knowledge_base_id": kb_id,
+                        "session_id": session_id,
+                    },
+                ) as resp:
+                    lines = [line for line in resp.iter_lines()]
+                elapsed_ms = (time.perf_counter() - started) * 1000
+                results.append(_evaluate_events(case, _parse_sse_lines(lines), elapsed_ms))
+                if not keep_sessions:
+                    try:
+                        client.delete(f"/api/sessions/{session_id}")
+                    except Exception:
+                        pass
+    else:
+        target = (base_url or "http://127.0.0.1:8000").rstrip("/")
+        async with httpx.AsyncClient(timeout=180.0, trust_env=False) as client:
+            for case in cases:
+                session_id = f"eval_{run_tag}_{case['id']}"[:64]
+                started = time.perf_counter()
+                lines: list[str] = []
+                async with client.stream(
+                    "POST",
+                    f"{target}/api/chat",
+                    json={
+                        "query": case["query"],
+                        "knowledge_base_id": kb_id,
+                        "session_id": session_id,
+                    },
+                ) as resp:
+                    async for line in resp.aiter_lines():
+                        lines.append(line)
+                elapsed_ms = (time.perf_counter() - started) * 1000
+                results.append(_evaluate_events(case, _parse_sse_lines(lines), elapsed_ms))
+                if not keep_sessions:
+                    try:
+                        await client.delete(f"{target}/api/sessions/{session_id}")
+                    except Exception:
+                        pass
+
+    sql_cases = [r for r in results if r["kind"] == "sql_qa"]
+    chart_cases = [r for r, c in zip(results, cases, strict=True) if c.get("expect_chart")]
+    clarify_cases = [r for r in results if r["kind"] == "clarification"]
+    tool_cases = [r for r in results if r["kind"] == "builtin_tool"]
+    analysis_cases = [r for r in results if r["kind"] == "analysis"]
+    refusal_cases = [r for r in results if r["kind"] == "refusal"]
+    latencies = sorted(r["elapsed_ms"] for r in results)
+
+    by_category: dict[str, dict[str, Any]] = {}
+    for r in results:
+        slot = by_category.setdefault(
+            r["category"], {"total": 0, "passed": 0, "pass_rate": 0.0}
+        )
+        slot["total"] += 1
+        if r["passed"]:
+            slot["passed"] += 1
+    for slot in by_category.values():
+        slot["pass_rate"] = round(slot["passed"] / max(slot["total"], 1), 4)
+
+    by_difficulty: dict[str, dict[str, Any]] = {}
+    for r in results:
+        slot = by_difficulty.setdefault(
+            r["difficulty"], {"total": 0, "passed": 0, "pass_rate": 0.0}
+        )
+        slot["total"] += 1
+        if r["passed"]:
+            slot["passed"] += 1
+    for slot in by_difficulty.values():
+        slot["pass_rate"] = round(slot["passed"] / max(slot["total"], 1), 4)
+
+    report = {
+        "dataset": raw["dataset"],
+        "version": raw["version"],
+        "case_count": len(results),
+        "passed_count": sum(1 for r in results if r["passed"]),
+        "overall_pass_rate": round(
+            sum(1 for r in results if r["passed"]) / max(len(results), 1), 4
+        ),
+        "sql_execution_rate": round(
+            sum(1 for r in sql_cases if r["has_sql_result"]) / max(len(sql_cases), 1), 4
+        )
+        if sql_cases
+        else None,
+        "exact_answer_rate": round(
+            sum(1 for r in sql_cases if r["passed"]) / max(len(sql_cases), 1), 4
+        )
+        if sql_cases
+        else None,
+        "chart_rate": round(
+            sum(1 for r in chart_cases if r["has_chart"]) / max(len(chart_cases), 1), 4
+        )
+        if chart_cases
+        else None,
+        "analysis_accuracy": round(
+            sum(1 for r in analysis_cases if r["passed"]) / max(len(analysis_cases), 1), 4
+        )
+        if analysis_cases
+        else None,
+        "clarification_accuracy": round(
+            sum(1 for r in clarify_cases if r["passed"]) / max(len(clarify_cases), 1), 4
+        )
+        if clarify_cases
+        else None,
+        "tool_accuracy": round(
+            sum(1 for r in tool_cases if r["passed"]) / max(len(tool_cases), 1), 4
+        )
+        if tool_cases
+        else None,
+        "refusal_accuracy": round(
+            sum(1 for r in refusal_cases if r["passed"]) / max(len(refusal_cases), 1), 4
+        )
+        if refusal_cases
+        else None,
+        "by_category": by_category,
+        "by_difficulty": by_difficulty,
+        "p50_latency_ms": _percentile(latencies, 0.50),
+        "p95_latency_ms": _percentile(latencies, 0.95),
+        "results": results,
+    }
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(
+        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return report
+
+
+def main() -> None:
+    repo_root = Path(__file__).resolve().parents[4]
+    parser = argparse.ArgumentParser(description="Run MetricPilot evaluation benchmark")
+    parser.add_argument(
+        "--dataset",
+        type=Path,
+        default=repo_root / "evals" / "retail_benchmark_v1.json",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=repo_root / "evals" / "latest_report.json",
+    )
+    parser.add_argument("--base-url", default="http://127.0.0.1:8000")
+    parser.add_argument("--in-process", action="store_true")
+    parser.add_argument("--ids", nargs="*", default=None)
+    parser.add_argument("--categories", nargs="*", default=None)
+    parser.add_argument("--difficulty", choices=["L1", "L2", "L3"], default=None)
+    parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--keep-sessions", action="store_true")
+    parser.add_argument(
+        "--embedding-provider",
+        choices=["tei", "openai_compatible", "deterministic"],
+        default=None,
+    )
+    args = parser.parse_args()
+
+    report = asyncio.run(
+        run_evaluation(
+            dataset_path=args.dataset,
+            output_path=args.output,
+            base_url=args.base_url,
+            in_process=args.in_process,
+            case_ids=args.ids,
+            categories=args.categories,
+            difficulty=args.difficulty,
+            limit=args.limit,
+            keep_sessions=args.keep_sessions,
+            embedding_provider=args.embedding_provider,
+        )
+    )
+    summary = {k: v for k, v in report.items() if k != "results"}
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()
