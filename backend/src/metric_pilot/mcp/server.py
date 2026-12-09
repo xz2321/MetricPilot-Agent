@@ -27,6 +27,7 @@ class _McpRuntime:
     embedding_provider: EmbeddingProvider
     llm: BaseChatModel
     settings: Settings
+    fast_llm: BaseChatModel | None = None
 
 
 _runtime: _McpRuntime | None = None
@@ -37,6 +38,8 @@ def configure_mcp_runtime(
     embedding_provider: EmbeddingProvider,
     llm: BaseChatModel,
     settings: Settings,
+    *,
+    fast_llm: BaseChatModel | None = None,
 ) -> None:
     """Bind application-level resources for MCPServer tool and resource handlers."""
     global _runtime
@@ -45,6 +48,7 @@ def configure_mcp_runtime(
         embedding_provider=embedding_provider,
         llm=llm,
         settings=settings,
+        fast_llm=fast_llm or llm,
     )
 
 
@@ -94,6 +98,7 @@ def create_mcp_server() -> MCPServer:
             )
             ctx = SqlAgentContext(
                 llm=rt.llm,
+                fast_llm=rt.fast_llm or rt.llm,
                 retriever=retriever,
                 query_executor=executor,
                 max_retries=rt.settings.max_sql_retries,
@@ -138,7 +143,11 @@ def create_mcp_server() -> MCPServer:
 
         graph = build_orchestrator_graph(checkpointer=None)
         sql_runner = make_sql_runner(
-            rt.db_manager, rt.embedding_provider, rt.llm, rt.settings
+            rt.db_manager,
+            rt.embedding_provider,
+            rt.llm,
+            rt.settings,
+            fast_llm=rt.fast_llm or rt.llm,
         )
         state = OrchestratorState(
             query=question,
@@ -150,6 +159,7 @@ def create_mcp_server() -> MCPServer:
         )
         ctx = OrchestratorContext(
             llm=rt.llm,
+            fast_llm=rt.fast_llm or rt.llm,
             sql_runner=sql_runner,
             mcp_client=McpClientManager(),
             max_clarification_rounds=0,

@@ -1,15 +1,19 @@
 import { useEffect, useRef, useState } from "react";
-import { Menu } from "lucide-react";
+import { ArrowLeft, BookmarkCheck, Menu } from "lucide-react";
 import { Composer } from "./components/Composer";
 import { EmptyState } from "./components/EmptyState";
 import { McpSettingsModal } from "./components/McpSettingsModal";
 import { MessageItem } from "./components/MessageItem";
+import { ReportDashboard } from "./components/ReportDashboard";
 import { Sidebar } from "./components/Sidebar";
 import { DataHubModal } from "./components/data-hub/DataHubModal";
 import {
+  deleteSavedReport,
   deleteSession,
   fetchHealth,
   fetchKnowledgeBases,
+  fetchSavedReportDetail,
+  fetchSavedReports,
   fetchSessionDetail,
   fetchSessions,
   streamChat,
@@ -26,6 +30,8 @@ import type {
   HealthStatus,
   KnowledgeBaseSummary,
   McpServerConfig,
+  SavedReportDetail,
+  SavedReportSummary,
   SessionSummary,
   SseEvent,
 } from "./types/api";
@@ -56,6 +62,9 @@ export default function App() {
   const [dataHubOpen, setDataHubOpen] = useState(false);
   const [mcpOpen, setMcpOpen] = useState(false);
   const [mcpConfig, setMcpConfig] = useState<McpServerConfig>(loadMcpConfig);
+  const [reportMode, setReportMode] = useState(false);
+  const [savedReports, setSavedReports] = useState<SavedReportSummary[]>([]);
+  const [activeSavedReport, setActiveSavedReport] = useState<SavedReportDetail | null>(null);
 
   const abortControllersRef = useRef<Record<string, AbortController>>({});
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -92,10 +101,20 @@ export default function App() {
     }
   };
 
+  const refreshSavedReportsList = async () => {
+    try {
+      const remote = await fetchSavedReports();
+      setSavedReports(remote);
+    } catch {
+      // ignore
+    }
+  };
+
   useEffect(() => {
     fetchHealth().then(setHealth).catch(() => undefined);
     void refreshKbs().catch(() => undefined);
     void refreshSessions();
+    void refreshSavedReportsList();
   }, []);
 
   useEffect(() => {
@@ -109,9 +128,11 @@ export default function App() {
     query: string;
     sessionId?: string | null;
     resumeInput?: string | null;
+    mode?: "auto" | "report";
   }) => {
     const targetSessionId = params.sessionId ?? activeSessionId ?? makeSessionId();
     if (streamingSessions[targetSessionId] || !selectedKbId) return;
+    setActiveSavedReport(null);
 
     if (!params.sessionId && !activeSessionId) {
       const now = new Date().toISOString();
@@ -191,6 +212,7 @@ export default function App() {
             intent: evt.type === "agent_step" ? evt.intent : undefined,
             ambiguity_level:
               evt.type === "agent_step" ? evt.ambiguity_level : undefined,
+            model_tier: evt.model_tier,
           };
           if (existingIdx >= 0) {
             nextSteps[existingIdx] = item;
@@ -270,6 +292,49 @@ export default function App() {
             session_id: evt.session_id || targetSessionId,
           },
         }));
+      } else if (evt.type === "report_blueprint") {
+        updateAssistant((msg) => ({
+          ...msg,
+          report: {
+            report_id: evt.report_id,
+            title: evt.title,
+            subtitle: evt.subtitle,
+            scope_note: evt.scope_note,
+            kb_name: evt.kb_name,
+            generated_at: evt.generated_at,
+            sections: evt.sections,
+          },
+        }));
+      } else if (evt.type === "report_section") {
+        updateAssistant((msg) => {
+          const prevReport = msg.report;
+          if (!prevReport) return msg;
+          const nextSections = [...prevReport.sections];
+          const idx = nextSections.findIndex((s) => s.id === evt.section.id);
+          if (idx >= 0) {
+            nextSections[idx] = evt.section;
+          } else {
+            nextSections.push(evt.section);
+          }
+          return {
+            ...msg,
+            report: { ...prevReport, sections: nextSections },
+          };
+        });
+      } else if (evt.type === "report_complete") {
+        updateAssistant((msg) => ({
+          ...msg,
+          followUpSuggestions: evt.follow_up_suggestions || msg.followUpSuggestions,
+          report: msg.report
+            ? {
+                ...msg.report,
+                executive_summary: evt.executive_summary,
+                key_findings: evt.key_findings || [],
+                recommendations: evt.recommendations || [],
+                follow_up_suggestions: evt.follow_up_suggestions || [],
+              }
+            : msg.report,
+        }));
       } else if (evt.type === "answer") {
         updateAssistant((msg) => ({
           ...msg,
@@ -298,6 +363,7 @@ export default function App() {
           knowledge_base_id: selectedKbId,
           session_id: targetSessionId,
           resume_input: params.resumeInput ?? null,
+          mode: params.mode ?? (reportMode ? "report" : "auto"),
           mcp_server: mcpPayload,
         },
         handleEvent,
@@ -353,6 +419,7 @@ export default function App() {
   };
 
   const handleSelectSession = async (sessionId: string) => {
+    setActiveSavedReport(null);
     setActiveSessionId(sessionId);
     const knownSession = sessions.find((s) => s.id === sessionId);
     if (
@@ -418,6 +485,7 @@ export default function App() {
             ? (payload.results as ChatMessage["results"])
             : undefined,
           chart: payload.chart as ChatMessage["chart"],
+          report: payload.report as ChatMessage["report"],
           toolTraces: Array.isArray(payload.tool_calls)
             ? (payload.tool_calls as ChatMessage["toolTraces"])
             : undefined,
@@ -464,6 +532,64 @@ export default function App() {
     }
   };
 
+  const handleSelectSavedReport = async (reportId: string) => {
+    try {
+      const detail = await fetchSavedReportDetail(reportId);
+      setActiveSavedReport(detail);
+      if (
+        detail.knowledge_base_id &&
+        knowledgeBases.some((k) => k.id === detail.knowledge_base_id)
+      ) {
+        setSelectedKbId(detail.knowledge_base_id);
+        saveSelectedKbId(detail.knowledge_base_id);
+      }
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "加载常用报表失败");
+    }
+  };
+
+  const handleDeleteSavedReport = async (reportId: string) => {
+    try {
+      await deleteSavedReport(reportId);
+      setSavedReports((prev) => prev.filter((r) => r.id !== reportId));
+      setActiveSavedReport((prev) => (prev?.id === reportId ? null : prev));
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "删除常用报表失败");
+    }
+  };
+
+  const patchChatMessageReport = (
+    sessionId: string,
+    messageId: string,
+    detail: SavedReportDetail
+  ) => {
+    setMessagesBySession((prev) => {
+      const list = prev[sessionId];
+      if (!list) return prev;
+      return {
+        ...prev,
+        [sessionId]: list.map((msg) =>
+          msg.id === messageId
+            ? {
+                ...msg,
+                report: {
+                  ...detail.report,
+                  knowledge_base_id: detail.knowledge_base_id,
+                  saved_report_id: detail.id,
+                  last_refreshed_at: detail.last_refreshed_at,
+                  refresh_elapsed_ms:
+                    detail.report.refresh_elapsed_ms ??
+                    detail.refresh_elapsed_ms ??
+                    undefined,
+                },
+              }
+            : msg
+        ),
+      };
+    });
+    void refreshSavedReportsList();
+  };
+
   return (
     <div className="flex h-screen overflow-hidden bg-slate-50">
       <Sidebar
@@ -476,10 +602,15 @@ export default function App() {
           setSelectedKbId(id);
           saveSelectedKbId(id);
         }}
+        savedReports={savedReports}
+        activeSavedReportId={activeSavedReport?.id ?? null}
+        onSelectSavedReport={(id) => void handleSelectSavedReport(id)}
+        onDeleteSavedReport={(id) => void handleDeleteSavedReport(id)}
         sessions={sessions}
-        activeSessionId={activeSessionId}
+        activeSessionId={activeSavedReport ? null : activeSessionId}
         streamingSessions={streamingSessions}
         onNewChat={() => {
+          setActiveSavedReport(null);
           setActiveSessionId(null);
         }}
         onSelectSession={(id) => void handleSelectSession(id)}
@@ -504,23 +635,94 @@ export default function App() {
         </header>
 
         <main className="flex-1 overflow-y-auto px-4 py-6">
-          {messages.length === 0 ? (
+          {activeSavedReport ? (
+            <div className="mx-auto max-w-6xl space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200/80 bg-indigo-50/70 px-4 py-2.5">
+                <div className="flex items-center gap-2 text-xs font-medium text-indigo-800">
+                  <BookmarkCheck className="h-4 w-4 text-indigo-600" />
+                  <span>我的常用报表</span>
+                  <span className="text-indigo-300">·</span>
+                  <span>
+                    {activeSavedReport.report.kb_name ||
+                      activeSavedReport.knowledge_base_id}
+                  </span>
+                  {activeSavedReport.last_refreshed_at && (
+                    <>
+                      <span className="text-indigo-300">·</span>
+                      <span className="text-indigo-600">
+                        最近刷新{" "}
+                        {new Date(activeSavedReport.last_refreshed_at).toLocaleString()}
+                      </span>
+                    </>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveSavedReport(null)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  <span>返回对话</span>
+                </button>
+              </div>
+              <ReportDashboard
+                report={{
+                  ...activeSavedReport.report,
+                  knowledge_base_id: activeSavedReport.knowledge_base_id,
+                  saved_report_id: activeSavedReport.id,
+                  last_refreshed_at: activeSavedReport.last_refreshed_at,
+                }}
+                isBusy={false}
+                knowledgeBaseId={activeSavedReport.knowledge_base_id}
+                onSaved={(detail) => {
+                  setActiveSavedReport(detail);
+                  void refreshSavedReportsList();
+                }}
+                onRefreshed={(detail) => {
+                  setActiveSavedReport(detail);
+                  void refreshSavedReportsList();
+                }}
+                onFollowUp={(prompt) => {
+                  setActiveSavedReport(null);
+                  setActiveSessionId(null);
+                  void runTurn({ displayUserText: prompt, query: prompt });
+                }}
+              />
+            </div>
+          ) : messages.length === 0 ? (
             <EmptyState
               activeKb={activeKb}
-              onSelectPrompt={(prompt) =>
-                void runTurn({ displayUserText: prompt, query: prompt })
+              onSelectPrompt={(prompt, mode) =>
+                void runTurn({ displayUserText: prompt, query: prompt, mode })
               }
             />
           ) : (
-            <div className="mx-auto max-w-4xl space-y-6">
+            <div
+              className={`mx-auto space-y-6 ${
+                messages.some((m) => m.report) ? "max-w-6xl" : "max-w-4xl"
+              }`}
+            >
               {messages.map((msg) => (
                 <MessageItem
                   key={msg.id}
                   message={msg}
                   isBusy={streaming}
+                  knowledgeBaseId={selectedKbId}
                   onConfirmClarification={handleConfirmClarification}
                   onFollowUp={(prompt) =>
                     void runTurn({ displayUserText: prompt, query: prompt })
+                  }
+                  onReportSaved={
+                    activeSessionId
+                      ? (messageId, detail) =>
+                          patchChatMessageReport(activeSessionId, messageId, detail)
+                      : undefined
+                  }
+                  onReportRefreshed={
+                    activeSessionId
+                      ? (messageId, detail) =>
+                          patchChatMessageReport(activeSessionId, messageId, detail)
+                      : undefined
                   }
                 />
               ))}
@@ -533,6 +735,8 @@ export default function App() {
           kbName={activeKb?.name || selectedKbId}
           enabledMcpCount={mcpConfig.enabled_tools.length}
           streaming={streaming}
+          reportMode={reportMode}
+          onToggleReportMode={() => setReportMode((v) => !v)}
           onSend={(q) => void runTurn({ displayUserText: q, query: q })}
           onStop={() => {
             if (activeSessionId) {

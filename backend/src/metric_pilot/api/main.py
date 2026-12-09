@@ -6,13 +6,14 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
-from metric_pilot.agents.llm import create_chat_model
+from metric_pilot.agents.llm import create_chat_model, create_fast_chat_model
 from metric_pilot.agents.orchestrator import build_orchestrator_graph, make_sql_runner
 from metric_pilot.api.routers.chat import chat_router
 from metric_pilot.api.routers.health import health_router
 from metric_pilot.api.routers.ingestion import datasource_router, ingestion_router
 from metric_pilot.api.routers.knowledge_bases import kb_router
 from metric_pilot.api.routers.mcp import mcp_router
+from metric_pilot.api.routers.reports import reports_router
 from metric_pilot.config.logging import configure_logging, request_id_var
 from metric_pilot.config.settings import get_settings
 from metric_pilot.datasources.external_db import ExternalDbConnector
@@ -36,26 +37,37 @@ def create_app() -> FastAPI:
 
         db_manager = DatabaseManager(settings.database_url)
         db_manager.init()
+        try:
+            await db_manager.init_schema()
+        except Exception:
+            # Allow test environments without live PostgreSQL to still boot FastAPI TestClient
+            pass
         embedding_provider = create_embedding_provider(settings)
         llm = create_chat_model(settings)
+        fast_llm = create_fast_chat_model(settings)
         checkpointer = PostgresCheckpointSaver(db_manager)
         orchestrator_graph = build_orchestrator_graph(checkpointer=checkpointer)
         mcp_client = McpClientManager()
-        sql_runner = make_sql_runner(db_manager, embedding_provider, llm, settings)
+        sql_runner = make_sql_runner(
+            db_manager, embedding_provider, llm, settings, fast_llm=fast_llm
+        )
         external_db_connector = ExternalDbConnector()
-        job_runner = IngestionJobRunner(db_manager, llm)
+        job_runner = IngestionJobRunner(db_manager, fast_llm)
         try:
             await job_runner.start()
         except Exception:
             # Allow test environments without live PostgreSQL to still boot FastAPI TestClient
             pass
 
-        configure_mcp_runtime(db_manager, embedding_provider, llm, settings)
+        configure_mcp_runtime(
+            db_manager, embedding_provider, llm, settings, fast_llm=fast_llm
+        )
 
         app.state.settings = settings
         app.state.db_manager = db_manager
         app.state.embedding_provider = embedding_provider
         app.state.llm = llm
+        app.state.fast_llm = fast_llm
         app.state.checkpointer = checkpointer
         app.state.orchestrator_graph = orchestrator_graph
         app.state.mcp_client = mcp_client
@@ -103,6 +115,7 @@ def create_app() -> FastAPI:
     application.include_router(mcp_router)
     application.include_router(ingestion_router)
     application.include_router(datasource_router)
+    application.include_router(reports_router)
     application.mount("/", local_mcp_app)
     return application
 

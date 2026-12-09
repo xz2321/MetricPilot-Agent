@@ -3,7 +3,7 @@
 import asyncio
 import json
 from collections.abc import Awaitable, Callable
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -23,6 +23,7 @@ from metric_pilot.agents.orchestrator_prompts import (
     build_supervisor_human,
     build_synthesizer_human,
 )
+from metric_pilot.agents.report_agent import run_report_pipeline
 from metric_pilot.agents.sql_agent import _extract_text, _parse_json_object, sql_agent_graph
 from metric_pilot.agents.state import SqlAgentContext, SqlAgentState
 from metric_pilot.config.logging import get_logger
@@ -58,6 +59,7 @@ class OrchestratorState(TypedDict, total=False):
     allow_clarification: bool
     clarification_round: int
     max_clarification_rounds: int
+    report_mode: bool
 
     intent: str
     rewritten_query: str
@@ -74,6 +76,7 @@ class OrchestratorState(TypedDict, total=False):
     mcp_result: dict[str, Any]
     analytics_summary: dict[str, Any]
     chart_spec: dict[str, Any]
+    report_payload: dict[str, Any]
     final_answer: str
     follow_up_suggestions: list[str]
 
@@ -82,6 +85,7 @@ class OrchestratorContext(TypedDict):
     """Per-run runtime dependencies injected into orchestrator nodes."""
 
     llm: BaseChatModel
+    fast_llm: NotRequired[BaseChatModel]
     sql_runner: SqlRunnerFn
     mcp_client: McpClientManager
     max_clarification_rounds: int
@@ -92,6 +96,8 @@ def make_sql_runner(
     embedding_provider: EmbeddingProvider,
     llm: BaseChatModel,
     settings: Settings,
+    *,
+    fast_llm: BaseChatModel | None = None,
 ) -> SqlRunnerFn:
     """Build an isolated per-subquery SQL Agent runner safe for asyncio.gather concurrency."""
 
@@ -121,6 +127,7 @@ def make_sql_runner(
             )
             sql_ctx = SqlAgentContext(
                 llm=llm,
+                fast_llm=fast_llm or llm,
                 retriever=retriever,
                 query_executor=executor,
                 max_retries=settings.max_sql_retries,
@@ -142,15 +149,16 @@ def make_sql_runner(
                     continue
                 etype = evt.get("type")
                 if etype == "step":
-                    stream_writer(
-                        {
-                            "type": "agent_step",
-                            "agent": "sql_agent",
-                            "sub_query": sub_query,
-                            "step": evt.get("step"),
-                            "status": evt.get("status"),
-                        }
-                    )
+                    step_evt: dict[str, Any] = {
+                        "type": "agent_step",
+                        "agent": "sql_agent",
+                        "sub_query": sub_query,
+                        "step": evt.get("step"),
+                        "status": evt.get("status"),
+                    }
+                    if evt.get("model_tier"):
+                        step_evt["model_tier"] = evt["model_tier"]
+                    stream_writer(step_evt)
                 elif etype == "sql":
                     collected["sql"] = evt.get("sql", "")
                     collected["explanation"] = evt.get("explanation", "")
@@ -181,6 +189,7 @@ async def supervisor_route(
             "agent": "supervisor",
             "step": "意图识别与任务规划",
             "status": "running",
+            "model_tier": "fast",
         }
     )
 
@@ -192,8 +201,9 @@ async def supervisor_route(
         "max_clarification_rounds", runtime.context.get("max_clarification_rounds", 2)
     )
     enabled_mcp = list(state.get("enabled_mcp_tools") or [])
+    report_mode = bool(state.get("report_mode", False))
 
-    llm = runtime.context["llm"]
+    llm = runtime.context.get("fast_llm") or runtime.context["llm"]
     try:
         response = await llm.ainvoke(
             [
@@ -207,6 +217,7 @@ async def supervisor_route(
                         enabled_mcp_tools=enabled_mcp,
                         allow_clarification=allow_clarification,
                         clarification_round=clarification_round,
+                        report_mode=report_mode,
                     )
                 ),
             ]
@@ -217,7 +228,7 @@ async def supervisor_route(
     except Exception as exc:
         logger.warning("supervisor_route_fallback", error=str(exc))
         decision = SupervisorDecision(
-            intent="data_query",
+            intent="report_generation" if report_mode else "data_query",
             rewritten_query=query,
             ambiguity_level="clear",
             sub_queries=[query],
@@ -226,6 +237,9 @@ async def supervisor_route(
     intent = decision.intent
     rewritten = decision.rewritten_query.strip() or query
     assumption_note = decision.assumption_note.strip()
+
+    if report_mode and intent not in {"chitchat", "tool_only"}:
+        intent = "report_generation"
 
     # Enforce hard cap on clarification rounds or headless mode (e.g., MCP Server calls)
     if intent == "clarify" and (not allow_clarification or clarification_round >= max_rounds):
@@ -259,6 +273,7 @@ async def supervisor_route(
             "status": "done",
             "intent": intent,
             "ambiguity_level": decision.ambiguity_level,
+            "model_tier": "fast",
         }
     )
 
@@ -486,7 +501,7 @@ async def run_specialists_node(
     """Fan out concurrently to SQL Agent sub-queries and optional MCP ReAct Agent."""
     writer = runtime.stream_writer
     sql_runner = runtime.context["sql_runner"]
-    llm = runtime.context["llm"]
+    llm = runtime.context.get("fast_llm") or runtime.context["llm"]
     mcp_client = runtime.context["mcp_client"]
 
     intent = state.get("intent", "data_analysis")
@@ -561,6 +576,7 @@ async def synthesize_node(
             "agent": "synthesizer",
             "step": "汇总结论与核验数字",
             "status": "running",
+            "model_tier": "strong",
         }
     )
 
@@ -606,6 +622,7 @@ async def synthesize_node(
             "agent": "synthesizer",
             "step": "汇总结论与核验数字",
             "status": "done",
+            "model_tier": "strong",
         }
     )
     writer(
@@ -621,6 +638,13 @@ async def synthesize_node(
     }
 
 
+async def report_node(
+    state: OrchestratorState, runtime: Runtime[OrchestratorContext]
+) -> dict[str, Any]:
+    """Generate a multi-card executive report dashboard with parallel SQL & deterministic viz."""
+    return await run_report_pipeline(state, runtime)
+
+
 def _route_after_supervisor(state: OrchestratorState) -> str:
     intent = state.get("intent", "data_query")
     if intent == "clarify":
@@ -629,6 +653,8 @@ def _route_after_supervisor(state: OrchestratorState) -> str:
         return "direct_reply_node"
     if intent == "tool_only":
         return "builtin_tool_node"
+    if intent == "report_generation":
+        return "report_node"
     if intent == "data_query":
         return "fast_sql_node"
     return "run_specialists_node"
@@ -645,6 +671,7 @@ def build_orchestrator_graph(checkpointer: BaseCheckpointSaver[Any] | None = Non
     builder.add_node("direct_reply_node", direct_reply_node)
     builder.add_node("builtin_tool_node", builtin_tool_node)
     builder.add_node("fast_sql_node", fast_sql_node)
+    builder.add_node("report_node", report_node)
     builder.add_node("run_specialists_node", run_specialists_node)
     builder.add_node("analyze_and_viz_node", analyze_and_viz_node)
     builder.add_node("synthesize_node", synthesize_node)
@@ -658,6 +685,7 @@ def build_orchestrator_graph(checkpointer: BaseCheckpointSaver[Any] | None = Non
             "direct_reply_node": "direct_reply_node",
             "builtin_tool_node": "builtin_tool_node",
             "fast_sql_node": "fast_sql_node",
+            "report_node": "report_node",
             "run_specialists_node": "run_specialists_node",
         },
     )
@@ -665,6 +693,7 @@ def build_orchestrator_graph(checkpointer: BaseCheckpointSaver[Any] | None = Non
     builder.add_edge("direct_reply_node", END)
     builder.add_edge("builtin_tool_node", END)
     builder.add_edge("fast_sql_node", END)
+    builder.add_edge("report_node", END)
     builder.add_edge("run_specialists_node", "analyze_and_viz_node")
     builder.add_edge("analyze_and_viz_node", "synthesize_node")
     builder.add_edge("synthesize_node", END)

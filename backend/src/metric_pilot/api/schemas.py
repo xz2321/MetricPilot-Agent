@@ -1,6 +1,6 @@
 """Pydantic API request and response schemas."""
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -13,6 +13,8 @@ class HealthResponse(BaseModel):
     status: str
     database: str
     embedding_provider: str
+    llm_model: str | None = None
+    llm_fast_model: str | None = None
 
 
 class KnowledgeBaseSummary(BaseModel):
@@ -35,6 +37,7 @@ class ChatRequest(BaseModel):
     knowledge_base_id: str = Field(..., min_length=1, max_length=64)
     session_id: str | None = Field(default=None, max_length=64)
     resume_input: str | None = Field(default=None, max_length=2000)
+    mode: Literal["auto", "report"] = "auto"
     mcp_server: McpServerConfig | None = None
 
     @model_validator(mode="after")

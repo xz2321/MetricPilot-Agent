@@ -10,6 +10,9 @@ import type {
   KnowledgeBaseSummary,
   McpServerConfig,
   McpToolDef,
+  ReportPayload,
+  SavedReportDetail,
+  SavedReportSummary,
   SessionDetail,
   SessionSummary,
   SseEvent,
@@ -102,6 +105,7 @@ export async function streamChat(
     knowledge_base_id: string;
     session_id?: string | null;
     resume_input?: string | null;
+    mode?: "auto" | "report";
     mcp_server?: McpServerConfig | null;
   },
   onEvent: (evt: SseEvent) => void,
@@ -287,5 +291,63 @@ export function createExternalDraft(
       knowledge_base_id: kbId || null,
       knowledge_base_name: kbName || null,
     }),
+  });
+}
+
+export async function exportReportXlsx(report: ReportPayload): Promise<Blob> {
+  const resp = await fetch("/api/reports/export-xlsx", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(report),
+  });
+  if (!resp.ok) {
+    throw new Error(`导出报表失败 (${resp.status})`);
+  }
+  return await resp.blob();
+}
+
+export function fetchSavedReports(): Promise<SavedReportSummary[]> {
+  return jsonRequest<SavedReportSummary[]>("/api/reports");
+}
+
+export function saveReport(
+  report: ReportPayload,
+  knowledgeBaseId: string
+): Promise<SavedReportDetail> {
+  return jsonRequest<SavedReportDetail>("/api/reports", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      id: report.saved_report_id || null,
+      report_id: report.report_id,
+      knowledge_base_id: report.knowledge_base_id || knowledgeBaseId,
+      title: report.title,
+      subtitle: report.subtitle || "",
+      scope_note: report.scope_note || "",
+      kb_name: report.kb_name || "",
+      generated_at: report.generated_at || "",
+      executive_summary: report.executive_summary || "",
+      key_findings: report.key_findings || [],
+      recommendations: report.recommendations || [],
+      follow_up_suggestions: report.follow_up_suggestions || [],
+      sections: report.sections,
+    }),
+  });
+}
+
+export function fetchSavedReportDetail(reportId: string): Promise<SavedReportDetail> {
+  return jsonRequest<SavedReportDetail>(`/api/reports/${encodeURIComponent(reportId)}`);
+}
+
+export function refreshSavedReport(reportId: string): Promise<SavedReportDetail> {
+  return jsonRequest<SavedReportDetail>(
+    `/api/reports/${encodeURIComponent(reportId)}/refresh`,
+    { method: "POST" }
+  );
+}
+
+export function deleteSavedReport(reportId: string): Promise<{ status: string }> {
+  return jsonRequest(`/api/reports/${encodeURIComponent(reportId)}`, {
+    method: "DELETE",
   });
 }

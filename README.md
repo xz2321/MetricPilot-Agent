@@ -15,7 +15,9 @@
 
 MetricPilot-Agent 是一套从零构建的企业级智能数据分析与问数引擎，打通「**多路元数据召回 → SQL 生成与自修正 → 确定性统计与归因 → 交互式图表 → HITL 歧义追问 → 自助数据接入与知识库在线治理**」完整闭环：
 
-- **Multi-Agent 混合编排**：Supervisor 总控（多轮上下文改写 + 二级歧义分级 + `fast_sql` / `complex_analysis` / `tool_only` / `chitchat` 分流）+ SQL Agent（三路元数据召回与 `EXPLAIN` 自修正）+ 确定性统计与 ECharts 绘图 Agent + 内置工具与受控 MCP ReAct Agent + 数字一致性防幻觉 Synthesizer。
+- **Multi-Agent 混合编排与快慢模型分层提速**：Supervisor 总控（多轮上下文改写 + 二级歧义分级 + `fast_sql` / `complex_analysis` / `report` / `tool_only` / `chitchat` 分流）+ SQL Agent（三路元数据召回与 `EXPLAIN` 自修正）+ 确定性统计与 ECharts 绘图 Agent + 内置工具与受控 MCP ReAct Agent + 数字一致性防幻觉 Synthesizer；通过 `LLM_FAST_MODEL`（如 `deepseek-chat`）承担路由、蓝图规划与首轮 SQL 生成，强模型（`LLM_MODEL`）专注 SQL 修复与深度综合洞察，实测 4 卡经营报表生成从 `164.3s` 降至 `39.9s`（提速约 `4.1×`）。
+- **一句话智能报表（Report Mode）**：「一句话报表」模式下自动规划 3~4 张互补分析卡片（顶部核心 KPI + 趋势走势 + 结构对比 + 排行明细），跨卡片统一口径与时间范围，并发执行 SQL 并流式渐进渲染看板，支持单卡下钻追问、多 Sheet 美化 Excel（`.xlsx`）导出、PDF 打印与全屏演示。
+- **我的常用报表与秒级零模型刷新**：支持将任意已生成的分析报表收藏至侧边栏「我的常用报表」持久化保存；点击「刷新数据」直接跳过大模型与向量检索，经 `sqlglot` 二次安全校验后并发重跑全部卡片 SQL 并重算 KPI 与 ECharts 配置，**0 次 LLM 调用**、实测 4 卡全量刷新耗时仅 `0.07s ~ 0.14s`；同时支持纯前端零请求一键切换图表视图（自动 / 柱状 / 折线 / 环形）。
 - **自动时间感知与内置时间工具**：每次对话自动向编排节点与 SQL Agent 注入当前系统日期/时间/星期，并内置 `get_current_time` 与 `resolve_relative_date_range` 工具，直接响应时间查询并精确锚定“上个月 / 本周 / 去年”等相对时间口径。
 - **人机协同追问（HITL）**：基于原生异步 `PostgresCheckpointSaver` 与 LangGraph `interrupt()` / `Command(resume=...)`，面对阻塞性歧义暂停并推送可点击选项卡片，用户确认后从断点续跑，且历史会话回放时自动标记已选择项。
 - **确定性分析与自动绘图**：Python 确定性函数完成缺失周期零填充、环比增速（MoM）、峰谷/异常拐点检测与跨期维度归因，自动生成 ECharts 配置（折线图 / 柱线双轴图 / 柱状图 / 分组柱图 / 环形饼图）与 PNG 导出。
@@ -40,6 +42,12 @@ MetricPilot-Agent 是一套从零构建的企业级智能数据分析与问数�
 ### 4. 全屏数据接入中心与知识库在线编辑器
 ![全屏数据接入中心与知识库在线编辑器](docs/screenshots/04-data-hub-editor.png)
 
+### 5. 一句话智能报表：多卡经营复盘看板与 Excel/PDF 导出
+![一句话智能报表：多卡经营复盘看板与 Excel/PDF 导出](docs/screenshots/05-one-sentence-report.png)
+
+### 6. 我的常用报表：0.07s 零模型并发刷新与一键切图
+![我的常用报表：0.07s 零模型并发刷新与一键切图](docs/screenshots/06-saved-report-fast-refresh.png)
+
 ---
 
 ## 系统架构
@@ -50,22 +58,24 @@ flowchart TD
     ExtMCP["外部 Agent / IDE (Cursor / Claude)"]
 
     subgraph API["FastAPI 应用层 (SSE + REST + MCPServer)"]
-        ChatAPI["POST /api/chat (SSE 流式 + HITL Resume)"]
+        ChatAPI["POST /api/chat (SSE 流式 + HITL Resume + 一句话报表)"]
+        ReportsAPI["/api/reports/* (常用报表 CRUD · 零模型并发刷新 · 多Sheet XLSX 导出)"]
         IngestAPI["/api/ingestion/*, /api/datasources/*, /api/knowledge-bases/*/editor"]
         MCPServer["MCPServer (/mcp: Tools + kb://{kb_id}/schema)"]
     end
 
-    subgraph Engine["LangGraph Multi-Agent 编排引擎 (Postgres Checkpointer)"]
-        Router["Supervisor / Router<br/>系统时间注入 · 多轮改写 · 歧义分级 · 复杂度路由"]
+    subgraph Engine["LangGraph Multi-Agent 编排引擎 (Postgres Checkpointer + 快慢模型分层)"]
+        Router["Supervisor / Router (Fast LLM)<br/>系统时间注入 · 多轮改写 · 歧义分级 · 复杂度/报表路由"]
         Clarify["HITL interrupt()<br/>结构化选项追问 (上限 2 轮)"]
-        SQLAgent["SQL Agent<br/>表/列/指标/枚举四维混合检索 · sqlglot 护栏 · EXPLAIN 自修正"]
+        ReportAgent["Report Agent<br/>蓝图规划(Fast) → 并发多卡 SQL+Viz → 摘要合成(Strong)"]
+        SQLAgent["SQL Agent (快写强修)<br/>表/列/指标/枚举四维混合检索 · sqlglot 护栏 · EXPLAIN 自修正"]
         ToolAgent["Builtin & MCP Tool Agent<br/>内置时间工具 + SSRF 防护外部 MCP ReAct"]
         VizAgent["Analysis & Viz Agent<br/>缺失周期补齐 · 环比/异常归因 · ECharts Spec"]
-        Synth["Synthesizer<br/>数字一致核验 · 洞察汇总"]
+        Synth["Synthesizer (Strong LLM)<br/>数字一致核验 · 洞察汇总"]
     end
 
     subgraph Storage["统一底座: PostgreSQL 16 (单容器)"]
-        AppSchema["app schema: 元数据 · 加密数据源 · 草稿/任务 · 会话与富轨迹 · Checkpointer"]
+        AppSchema["app schema: 元数据 · 加密数据源 · 常用报表(saved_reports) · 会话轨迹 · Checkpointer"]
         VecIndex["pgvector (HNSW) + pg_trgm (GIN)<br/>单事务原子同步"]
         DWSchema["dw schema: 原创全渠道零售数仓 + 上传暂存表"]
     end
@@ -74,6 +84,7 @@ flowchart TD
     ExtTools["外部 MCP Server (Streamable HTTP)"]
 
     UI --> ChatAPI
+    UI --> ReportsAPI
     UI --> IngestAPI
     ExtMCP --> MCPServer
     ChatAPI --> Router
@@ -81,9 +92,14 @@ flowchart TD
 
     Router -->|阻塞歧义| Clarify
     Clarify -->|用户确认 resume| Router
+    Router -->|一句话报表| ReportAgent
     Router -->|Fast Path 简单取数| SQLAgent
     Router -->|复杂分析/归因 并行扇出| SQLAgent
     Router -->|时间查询 / 外部工具| ToolAgent
+    ReportAgent -->|并发多卡子查询| SQLAgent
+    ReportsAPI -->|零模型并发 SQL 刷新| DWSchema
+    ReportsAPI -->|零模型并发 SQL 刷新| ExtDB
+    ReportsAPI <--> AppSchema
 
     SQLAgent --> VecIndex
     SQLAgent --> DWSchema
@@ -114,11 +130,11 @@ metric-pilot/
 │   │   ├── analytics/       # 确定性时序、跨期归因与 ECharts Spec 构建器
 │   │   ├── tools/           # 内置时间工具与系统时间 Prompt 注入
 │   │   ├── mcp/             # SSRF 防护、MCP Client、MCPServer (/mcp)
-│   │   ├── agents/          # SQL Agent、MCP ReAct Agent、Analysis Agent、Orchestrator
-│   │   ├── api/             # FastAPI 路由、SSE 流式与依赖注入
+│   │   ├── agents/          # SQL Agent、Report Agent、MCP ReAct Agent、Analysis Agent、Orchestrator
+│   │   ├── api/             # FastAPI 路由（含 /api/reports 常用报表与零模型刷新）、SSE 与依赖注入
 │   │   └── scripts/         # 原创零售数据生成器 (seed_demo) 与评测器 (evaluate)
-│   └── tests/               # 单元测试与 API 冒烟测试 (84 cases)
-├── frontend/                # React 19 + TypeScript + Vite + Tailwind + ECharts
+│   └── tests/               # 单元测试与 API 冒烟测试 (91 cases)
+├── frontend/                # React 19 + TypeScript + Vite + Tailwind + ECharts（含 ReportDashboard 看板）
 ├── docs/screenshots/        # README 系统效果展示截图
 ├── docker/                  # 单容器 pgvector/pg16 Compose 与扩展初始化 SQL
 ├── evals/                   # 12 题冒烟集 (v1) + 100 题完整评测集 (v2)
@@ -145,7 +161,8 @@ cp .env.example .env
 
 在 `.env` 中填入：
 - `APP_SECRET_KEY`：Fernet 密钥（可用 `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` 生成）
-- `LLM_API_KEY`、`LLM_MODEL`、`LLM_BASE_URL`：OpenAI 兼容大模型接口（默认对接 DeepSeek）
+- `LLM_API_KEY`、`LLM_MODEL`、`LLM_BASE_URL`：OpenAI 兼容强模型接口（默认 `deepseek-v4-pro`）
+- `LLM_FAST_MODEL`（可选，建议 `deepseek-chat`）：低延迟快模型，启用“快写强修 + 规划/摘要分层”提速；留空则自动复用 `LLM_MODEL`
 - `EMBEDDING_PROVIDER`：支持 `tei`、`openai_compatible`（如阿里云百炼 `text-embedding-v4`）或无外部模型依赖的 `deterministic`
 
 ### 3. 启动 PostgreSQL（`pgvector` + `pg_trgm`）

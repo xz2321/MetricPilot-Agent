@@ -1,10 +1,12 @@
 import { useState } from "react";
-import { ArrowUp, Database, Plug, Square } from "lucide-react";
+import { ArrowUp, Database, LayoutDashboard, Plug, Square } from "lucide-react";
 
 interface ComposerProps {
   kbName: string;
   enabledMcpCount: number;
   streaming: boolean;
+  reportMode: boolean;
+  onToggleReportMode: () => void;
   onSend: (query: string) => void;
   onStop: () => void;
 }
@@ -13,6 +15,8 @@ export function Composer({
   kbName,
   enabledMcpCount,
   streaming,
+  reportMode,
+  onToggleReportMode,
   onSend,
   onStop,
 }: ComposerProps) {
@@ -33,13 +37,26 @@ export function Composer({
   };
 
   return (
-    <div className="border-t border-slate-200 bg-white/95 px-4 py-3 backdrop-blur-xs">
+    <div className="print:hidden border-t border-slate-200 bg-white/95 px-4 py-3 backdrop-blur-xs">
       <div className="mx-auto max-w-4xl">
         <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
           <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 font-medium text-slate-700">
             <Database className="h-3 w-3 text-indigo-600" />
             {kbName || "未选择知识库"}
           </span>
+          <button
+            type="button"
+            onClick={onToggleReportMode}
+            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-medium transition ${
+              reportMode
+                ? "border-indigo-500 bg-indigo-600 text-white shadow-2xs"
+                : "border-slate-200 bg-white text-slate-600 hover:border-indigo-300 hover:text-indigo-700"
+            }`}
+            title="开启后将一句话需求自动规划为多卡片可视化经营报表（支持导出 Excel / PDF）"
+          >
+            <LayoutDashboard className="h-3 w-3" />
+            一句话报表{reportMode ? "：已开启" : ""}
+          </button>
           {enabledMcpCount > 0 && (
             <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 font-medium text-emerald-700">
               <Plug className="h-3 w-3" />
@@ -54,7 +71,11 @@ export function Composer({
             value={text}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="输入业务问题（支持趋势分析、原因拆解、多轮追问）... Enter 发送，Shift+Enter 换行"
+            placeholder={
+              reportMode
+                ? "输入一句话报表需求（例如：生成2025年全渠道零售经营复盘报表）... Enter 生成"
+                : "输入业务问题（支持趋势分析、原因拆解、多轮追问）... Enter 发送，Shift+Enter 换行"
+            }
             className="max-h-40 flex-1 resize-none bg-transparent px-2 py-1 text-sm text-slate-900 outline-none placeholder:text-slate-400"
           />
 

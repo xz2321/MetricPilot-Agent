@@ -69,11 +69,11 @@ async def plan_retrieval(state: SqlAgentState, runtime: Runtime[SqlAgentContext]
     """Use one structured LLM call to plan column, metric, and enum value retrieval."""
     writer = runtime.stream_writer
     step = "规划检索"
-    writer({"type": "step", "step": step, "status": "running"})
+    writer({"type": "step", "step": step, "status": "running", "model_tier": "fast"})
 
     query = state["query"].strip()
     kb_name = state.get("knowledge_base_name") or state["knowledge_base_id"]
-    llm = runtime.context["llm"]
+    llm = runtime.context.get("fast_llm") or runtime.context["llm"]
 
     try:
         response = await llm.ainvoke(
@@ -94,7 +94,7 @@ async def plan_retrieval(state: SqlAgentState, runtime: Runtime[SqlAgentContext]
         met_q = [query, *tokens]
         val_t = tokens
 
-    writer({"type": "step", "step": step, "status": "done"})
+    writer({"type": "step", "step": step, "status": "done", "model_tier": "fast"})
     return {
         "column_queries": col_q,
         "metric_queries": met_q,
@@ -144,12 +144,12 @@ async def generate_sql(state: SqlAgentState, runtime: Runtime[SqlAgentContext]) 
         return {"context_sufficient": False, "sql": ""}
 
     step = "生成 SQL"
-    writer({"type": "step", "step": step, "status": "running"})
+    writer({"type": "step", "step": step, "status": "running", "model_tier": "fast"})
 
     dialect = state.get("dialect", "postgres")
     schema = state.get("allowed_schema", "dw")
     kb_name = state.get("knowledge_base_name") or state["knowledge_base_id"]
-    llm = runtime.context["llm"]
+    llm = runtime.context.get("fast_llm") or runtime.context["llm"]
 
     response = await llm.ainvoke(
         [
@@ -169,7 +169,7 @@ async def generate_sql(state: SqlAgentState, runtime: Runtime[SqlAgentContext]) 
 
     if parsed.status == "insufficient" or not parsed.sql.strip():
         reason = parsed.missing_reason or "当前知识库缺少回答该问题所需的字段或指标。"
-        writer({"type": "step", "step": step, "status": "done"})
+        writer({"type": "step", "step": step, "status": "done", "model_tier": "fast"})
         writer({"type": "notice", "message": reason})
         return {
             "context_sufficient": False,
@@ -178,7 +178,7 @@ async def generate_sql(state: SqlAgentState, runtime: Runtime[SqlAgentContext]) 
         }
 
     clean_sql = _CODE_FENCE_RE.sub("", parsed.sql.strip()).strip()
-    writer({"type": "step", "step": step, "status": "done"})
+    writer({"type": "step", "step": step, "status": "done", "model_tier": "fast"})
     writer({"type": "sql", "sql": clean_sql, "explanation": parsed.explanation})
     return {
         "context_sufficient": True,
@@ -248,7 +248,7 @@ async def correct_sql(state: SqlAgentState, runtime: Runtime[SqlAgentContext]) -
     """Ask the LLM to fix the failed SQL using the database or guard error message."""
     writer = runtime.stream_writer
     step = "修正 SQL"
-    writer({"type": "step", "step": step, "status": "running"})
+    writer({"type": "step", "step": step, "status": "running", "model_tier": "strong"})
 
     dialect = state.get("dialect", "postgres")
     schema = state.get("allowed_schema", "dw")
@@ -273,7 +273,7 @@ async def correct_sql(state: SqlAgentState, runtime: Runtime[SqlAgentContext]) -
     parsed = SqlCorrectionOutput.model_validate(raw)
     fixed_sql = _CODE_FENCE_RE.sub("", parsed.sql.strip()).strip()
 
-    writer({"type": "step", "step": step, "status": "done"})
+    writer({"type": "step", "step": step, "status": "done", "model_tier": "strong"})
     writer(
         {
             "type": "sql",

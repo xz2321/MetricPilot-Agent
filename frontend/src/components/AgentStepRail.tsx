@@ -23,6 +23,9 @@ const AGENT_LABELS: Record<string, string> = {
   builtin_tool: "内置工具",
   mcp_agent: "MCP ReAct",
   synthesizer: "洞察汇总",
+  report_planner: "报表规划师",
+  report_worker: "卡片生成器",
+  report_synthesizer: "报表汇总",
 };
 
 export function AgentStepRail({
@@ -108,6 +111,17 @@ export function AgentStepRail({
                   {s.intent && (
                     <span className="ml-1.5 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] text-indigo-700">
                       {s.intent}
+                    </span>
+                  )}
+                  {s.model_tier && (
+                    <span
+                      className={`ml-1.5 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                        s.model_tier === "strong"
+                          ? "bg-purple-50 text-purple-700"
+                          : "bg-emerald-50 text-emerald-700"
+                      }`}
+                    >
+                      {s.model_tier === "strong" ? "强模型" : "快模型"}
                     </span>
                   )}
                 </div>

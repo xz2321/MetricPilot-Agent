@@ -1,6 +1,6 @@
 """State and runtime context definitions for the Fast-Path SQL Agent."""
 
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 from langchain_core.language_models.chat_models import BaseChatModel
 
@@ -42,6 +42,7 @@ class SqlAgentContext(TypedDict):
     """Immutable per-run runtime dependencies injected into graph nodes."""
 
     llm: BaseChatModel
+    fast_llm: NotRequired[BaseChatModel]
     retriever: HybridRetriever
     query_executor: QueryExecutor
     max_retries: int

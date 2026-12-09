@@ -28,4 +28,6 @@ async def health_check(
         status="ok" if db_status == "ok" else "degraded",
         database=db_status,
         embedding_provider=settings.embedding_provider,
+        llm_model=settings.llm_model,
+        llm_fast_model=settings.effective_fast_llm_model,
     )

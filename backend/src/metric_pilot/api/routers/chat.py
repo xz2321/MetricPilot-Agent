@@ -16,6 +16,7 @@ from metric_pilot.agents.orchestrator import (
     SqlRunnerFn,
 )
 from metric_pilot.api.dependencies import (
+    get_fast_llm,
     get_llm,
     get_mcp_client,
     get_metadata_repository,
@@ -44,6 +45,7 @@ async def chat_stream(
     sql_runner: Annotated[SqlRunnerFn, Depends(get_sql_runner)],
     mcp_client: Annotated[McpClientManager, Depends(get_mcp_client)],
     llm: Annotated[BaseChatModel, Depends(get_llm)],
+    fast_llm: Annotated[BaseChatModel, Depends(get_fast_llm)],
 ) -> StreamingResponse:
     """Stream Multi-Agent steps, HITL clarifications, SQL, charts, and answers via SSE."""
 
@@ -85,6 +87,7 @@ async def chat_stream(
             config = {"configurable": {"thread_id": session_id}}
             ctx = OrchestratorContext(
                 llm=llm,
+                fast_llm=fast_llm,
                 sql_runner=sql_runner,
                 mcp_client=mcp_client,
                 max_clarification_rounds=2,
@@ -108,6 +111,7 @@ async def chat_stream(
                     allow_clarification=True,
                     clarification_round=0,
                     max_clarification_rounds=2,
+                    report_mode=(body.mode == "report"),
                 )
 
             async for chunk in orchestrator_graph.astream(
@@ -181,6 +185,56 @@ async def chat_stream(
                     error_msg = str(chunk.get("message", ""))
                     assistant_payload["error"] = error_msg
                     assistant_summary = error_msg
+                elif etype == "report_blueprint":
+                    assistant_payload["report"] = {
+                        "report_id": chunk.get("report_id"),
+                        "knowledge_base_id": chunk.get("knowledge_base_id")
+                        or body.knowledge_base_id,
+                        "title": chunk.get("title", "智能分析报表"),
+                        "subtitle": chunk.get("subtitle", ""),
+                        "scope_note": chunk.get("scope_note", ""),
+                        "kb_name": chunk.get("kb_name", ""),
+                        "generated_at": chunk.get("generated_at", ""),
+                        "sections": list(chunk.get("sections") or []),
+                    }
+                    assistant_summary = str(chunk.get("title", "智能分析报表"))
+                elif etype == "report_section":
+                    rep = assistant_payload.get("report")
+                    sec = chunk.get("section")
+                    if isinstance(rep, dict) and isinstance(sec, dict):
+                        stored_sec = dict(sec)
+                        if isinstance(stored_sec.get("rows"), list):
+                            stored_sec["rows"] = stored_sec["rows"][:200]
+                        sections_list = list(rep.get("sections") or [])
+                        idx_match = next(
+                            (
+                                idx
+                                for idx, item in enumerate(sections_list)
+                                if item.get("id") == stored_sec.get("id")
+                            ),
+                            None,
+                        )
+                        if idx_match is not None:
+                            sections_list[idx_match] = stored_sec
+                        else:
+                            sections_list.append(stored_sec)
+                        rep["sections"] = sections_list
+                elif etype == "report_complete":
+                    rep = assistant_payload.get("report")
+                    if isinstance(rep, dict):
+                        rep["executive_summary"] = chunk.get("executive_summary", "")
+                        rep["key_findings"] = list(chunk.get("key_findings") or [])
+                        rep["recommendations"] = list(chunk.get("recommendations") or [])
+                        rep["follow_up_suggestions"] = list(
+                            chunk.get("follow_up_suggestions") or []
+                        )
+                        exec_sum = str(chunk.get("executive_summary", "")).strip()
+                        if exec_sum:
+                            assistant_summary = f"{rep.get('title', '分析报表')}：{exec_sum}"
+                    if chunk.get("follow_up_suggestions"):
+                        assistant_payload["follow_up_suggestions"] = chunk.get(
+                            "follow_up_suggestions"
+                        )
                 yield _sse_frame(chunk)
 
             # Check if execution paused at a LangGraph interrupt() for HITL clarification
@@ -204,7 +258,16 @@ async def chat_stream(
 
             has_rich_payload = any(
                 assistant_payload.get(k)
-                for k in ("sqls", "results", "chart", "tool_calls", "clarification", "notice", "error")
+                for k in (
+                    "sqls",
+                    "results",
+                    "chart",
+                    "tool_calls",
+                    "clarification",
+                    "notice",
+                    "error",
+                    "report",
+                )
             )
             if session_id and (assistant_summary or has_rich_payload):
                 try:

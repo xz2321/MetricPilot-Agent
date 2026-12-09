@@ -25,6 +25,7 @@ class SupervisorDecision(BaseModel):
         "meta_inquiry",
         "data_query",
         "data_analysis",
+        "report_generation",
         "tool_only",
         "mcp_only",
         "clarify",
@@ -92,6 +93,7 @@ SUPERVISOR_SYSTEM = """你是 MetricPilot 的总控规划智能体（Supervisor�
   - 路由到 `tool_only` 时，请在 `builtin_tool_calls` 中填写要调用的内置工具列表，例如 `[{{"name": "get_current_time", "args": {{}}}}]`。
 - `data_query`: **简单明确的单点取数/汇总/排名**（走 Fast Path，低延迟，仅生成 1 条 SQL）。
 - `data_analysis`: **趋势分析、多维对比、异常归因（如“为什么下滑”）或需要多角度拆解的复杂问题**（走 Multi-Agent 并行路径，可拆解 1~3 条互补的 `sub_queries`）。
+- `report_generation`: 仅当用户明确要求**生成一份完整多维经营报表/看板/周报/月报/年报**且已说明分析主题或时间范围（例如“生成一份2025年全渠道经营分析报表”、“输出3月异动诊断周报”），或当前`报表模式`已开启时，路由至报表生成引擎；若用户仅模糊提问“帮我拉一份经营报表”且当前未开启报表模式、也未给出指标或周期，请保持 `clarify` 追问方向。
 - `mcp_only`: 明显只需要调用外部 MCP 工具、不查数仓的问题（需当前已启用相关 MCP 工具）。
 - `clarify`: 存在**阻塞性歧义（blocking）**，需要向用户发起追问确认（仅当 `allow_clarification=true` 时生效）。
 
@@ -108,7 +110,7 @@ SUPERVISOR_SYSTEM = """你是 MetricPilot 的总控规划智能体（Supervisor�
 
 严格输出如下 JSON（不要输出额外文本）：
 {{
-  "intent": "chitchat|meta_inquiry|tool_only|data_query|data_analysis|mcp_only|clarify",
+  "intent": "chitchat|meta_inquiry|tool_only|data_query|data_analysis|report_generation|mcp_only|clarify",
   "rewritten_query": "改写后的完整独立问题",
   "ambiguity_level": "clear|assumable|blocking",
   "assumption_note": "若为 assumable，说明默认统计口径，否则为空字符串",
@@ -130,6 +132,7 @@ def build_supervisor_human(
     enabled_mcp_tools: list[str],
     allow_clarification: bool,
     clarification_round: int,
+    report_mode: bool = False,
     current_time: str = "",
 ) -> str:
     now_text = current_time or format_current_time_context()
@@ -142,6 +145,7 @@ def build_supervisor_human(
     return (
         f"当前系统时间：{now_text}\n"
         f"当前知识库：{kb_name}\n"
+        f"报表模式：{'开启（用户期望生成完整多卡片分析报表）' if report_mode else '关闭'}\n"
         f"允许追问：{allow_clarification}（当前已追问轮数：{clarification_round}）\n"
         f"已启用外部 MCP 工具：{tools_text}\n\n"
         f"知识库目录摘要：\n{catalog_summary}\n\n"

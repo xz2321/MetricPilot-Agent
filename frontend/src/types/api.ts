@@ -59,6 +59,7 @@ export interface AgentStepEvent {
   sub_query?: string;
   intent?: string;
   ambiguity_level?: string;
+  model_tier?: "fast" | "strong";
 }
 
 export interface ToolTraceItem {
@@ -101,8 +102,8 @@ export interface ChartPayload {
 }
 
 export type SseEvent =
-  | { type: "agent_step"; agent?: string; step?: string; status?: "running" | "done" | "retrying" | "error"; sub_query?: string; intent?: string; ambiguity_level?: string }
-  | { type: "step"; step?: string; status?: "running" | "done" | "retrying" | "error" }
+  | { type: "agent_step"; agent?: string; step?: string; status?: "running" | "done" | "retrying" | "error"; sub_query?: string; intent?: string; ambiguity_level?: string; model_tier?: "fast" | "strong" }
+  | { type: "step"; step?: string; status?: "running" | "done" | "retrying" | "error"; model_tier?: "fast" | "strong" }
   | { type: "sql"; sql: string; explanation?: string; sub_query?: string; retry?: number }
   | { type: "result"; columns: string[]; rows: Array<Record<string, unknown>>; row_count: number; truncated: boolean; row_limit?: number; sql?: string; sub_query?: string }
   | { type: "chart"; chart_type: ChartPayload["chart_type"]; title: string; option: Record<string, unknown> }
@@ -110,10 +111,79 @@ export type SseEvent =
   | { type: "tool_call"; agent?: string; name: string; args: Record<string, unknown> }
   | { type: "tool_result"; agent?: string; name: string; result: string; is_error?: boolean }
   | { type: "clarification"; question: string; options: string[]; round: number; session_id: string }
+  | { type: "report_blueprint"; report_id: string; knowledge_base_id?: string; title: string; subtitle?: string; scope_note?: string; kb_name?: string; generated_at?: string; sections: ReportSection[] }
+  | { type: "report_section"; report_id: string; section: ReportSection }
+  | { type: "report_complete"; report_id: string; executive_summary: string; key_findings?: string[]; recommendations?: string[]; follow_up_suggestions?: string[] }
   | { type: "answer"; message: string; follow_up_suggestions?: string[] }
   | { type: "notice"; message: string }
   | { type: "error"; message: string }
   | { type: "done"; session_id?: string; elapsed_ms?: number };
+
+export interface ReportKpiItem {
+  key: string;
+  label: string;
+  value: string;
+  raw_value?: unknown;
+}
+
+export interface ReportSection {
+  id: string;
+  title: string;
+  kind: "kpi" | "chart" | "table";
+  span: "full" | "half";
+  sub_query: string;
+  status: "loading" | "done" | "error";
+  columns?: string[];
+  rows?: Array<Record<string, unknown>>;
+  row_count?: number;
+  truncated?: boolean;
+  sql?: string;
+  explanation?: string;
+  kpis?: ReportKpiItem[];
+  chart?: ChartPayload;
+  analytics_summary?: Record<string, unknown>;
+  error?: string;
+}
+
+export interface ReportPayload {
+  report_id: string;
+  saved_report_id?: string;
+  knowledge_base_id?: string;
+  title: string;
+  subtitle?: string;
+  scope_note?: string;
+  kb_name?: string;
+  generated_at?: string;
+  last_refreshed_at?: string;
+  refresh_elapsed_ms?: number;
+  sections: ReportSection[];
+  executive_summary?: string;
+  key_findings?: string[];
+  recommendations?: string[];
+  follow_up_suggestions?: string[];
+}
+
+export interface SavedReportSummary {
+  id: string;
+  knowledge_base_id: string;
+  kb_name: string;
+  title: string;
+  subtitle: string;
+  section_count: number;
+  last_refreshed_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SavedReportDetail {
+  id: string;
+  knowledge_base_id: string;
+  report: ReportPayload;
+  last_refreshed_at: string;
+  refresh_elapsed_ms?: number | null;
+  created_at: string;
+  updated_at: string;
+}
 
 export interface ChatMessage {
   id: string;
@@ -126,6 +196,7 @@ export interface ChatMessage {
   sqls?: SqlEntry[];
   results?: ResultPayload[];
   chart?: ChartPayload;
+  report?: ReportPayload;
   followUpSuggestions?: string[];
   notice?: string;
   error?: string;

@@ -34,6 +34,16 @@ def get_llm(request: Request) -> BaseChatModel:
     return request.app.state.llm
 
 
+def get_fast_llm(request: Request) -> BaseChatModel:
+    if (
+        get_llm in request.app.dependency_overrides
+        and get_fast_llm not in request.app.dependency_overrides
+    ):
+        override = request.app.dependency_overrides[get_llm]
+        return override()
+    return getattr(request.app.state, "fast_llm", None) or request.app.state.llm
+
+
 def get_orchestrator_graph(request: Request) -> Any:
     return request.app.state.orchestrator_graph
 

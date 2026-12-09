@@ -1,4 +1,5 @@
 import {
+  Bookmark,
   Database,
   Loader2,
   MessageSquarePlus,
@@ -10,6 +11,7 @@ import {
 import type {
   HealthStatus,
   KnowledgeBaseSummary,
+  SavedReportSummary,
   SessionSummary,
 } from "../types/api";
 
@@ -20,6 +22,10 @@ interface SidebarProps {
   knowledgeBases: KnowledgeBaseSummary[];
   selectedKbId: string;
   onSelectKb: (kbId: string) => void;
+  savedReports: SavedReportSummary[];
+  activeSavedReportId: string | null;
+  onSelectSavedReport: (reportId: string) => void;
+  onDeleteSavedReport: (reportId: string) => void | Promise<void>;
   sessions: SessionSummary[];
   activeSessionId: string | null;
   streamingSessions?: Record<string, boolean>;
@@ -39,6 +45,10 @@ export function Sidebar({
   knowledgeBases,
   selectedKbId,
   onSelectKb,
+  savedReports,
+  activeSavedReportId,
+  onSelectSavedReport,
+  onDeleteSavedReport,
   sessions,
   activeSessionId,
   streamingSessions,
@@ -138,10 +148,83 @@ export function Sidebar({
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-2.5 py-3">
-        <div className="mb-2 px-1.5 text-[11px] font-medium uppercase tracking-wider text-slate-400">
-          历史会话
+      <div className="flex-1 overflow-y-auto px-2.5 py-3 space-y-4">
+        <div>
+          <div className="mb-1.5 flex items-center justify-between px-1.5 text-[11px] font-medium uppercase tracking-wider text-slate-400">
+            <span className="inline-flex items-center gap-1">
+              <Bookmark className="h-3 w-3 text-indigo-500" />
+              我的常用报表
+            </span>
+            {savedReports.length > 0 && <span>{savedReports.length}</span>}
+          </div>
+          {savedReports.length === 0 ? (
+            <div className="px-2 py-1.5 text-[11px] text-slate-400">
+              生成报表后点击“保存”，可 1 秒零成本刷新
+            </div>
+          ) : (
+            <div className="space-y-1">
+              {savedReports.map((rep) => {
+                const active = rep.id === activeSavedReportId;
+                return (
+                  <div
+                    key={rep.id}
+                    className={`group flex items-center rounded-lg transition ${
+                      active
+                        ? "bg-indigo-50 text-indigo-900"
+                        : "text-slate-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectSavedReport(rep.id);
+                        onClose();
+                      }}
+                      className="min-w-0 flex-1 px-2.5 py-2 text-left"
+                    >
+                      <div className="truncate text-xs font-medium">{rep.title}</div>
+                      <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-slate-400">
+                        <span>{rep.section_count} 卡</span>
+                        <span>·</span>
+                        <span>
+                          {new Date(rep.last_refreshed_at).toLocaleString("zh-CN", {
+                            month: "2-digit",
+                            day: "2-digit",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}
+                        </span>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (window.confirm(`确认删除常用报表「${rep.title}」？`)) {
+                          void onDeleteSavedReport(rep.id);
+                        }
+                      }}
+                      aria-label="删除常用报表"
+                      title="删除常用报表"
+                      className={`mr-1.5 shrink-0 rounded-md p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 ${
+                        active
+                          ? "opacity-100"
+                          : "opacity-100 lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100"
+                      }`}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
+
+        <div>
+          <div className="mb-2 px-1.5 text-[11px] font-medium uppercase tracking-wider text-slate-400">
+            历史会话
+          </div>
         {sessions.length === 0 ? (
           <div className="px-2 py-4 text-xs text-slate-400">暂无持久化会话</div>
         ) : (
@@ -209,6 +292,7 @@ export function Sidebar({
             })}
           </div>
         )}
+        </div>
       </div>
     </aside>
   );

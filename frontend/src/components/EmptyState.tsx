@@ -1,12 +1,25 @@
-import { BarChart3, Compass, HelpCircle, Search } from "lucide-react";
+import { BarChart3, HelpCircle, LayoutDashboard, Search } from "lucide-react";
 import type { KnowledgeBaseSummary } from "../types/api";
 
 interface EmptyStateProps {
   activeKb: KnowledgeBaseSummary | undefined;
-  onSelectPrompt: (prompt: string) => void;
+  onSelectPrompt: (prompt: string, mode?: "auto" | "report") => void;
 }
 
-const STARTER_PROMPTS = [
+const STARTER_PROMPTS: Array<{
+  icon: typeof LayoutDashboard;
+  tag: string;
+  title: string;
+  prompt: string;
+  mode?: "auto" | "report";
+}> = [
+  {
+    icon: LayoutDashboard,
+    tag: "一句话报表 · 推荐",
+    title: "一键生成 2025 全渠道经营复盘看板",
+    prompt: "生成一份2025年全渠道零售年度经营复盘报表，涵盖核心KPI、月度趋势、渠道表现及品类结构",
+    mode: "report",
+  },
   {
     icon: BarChart3,
     tag: "趋势与绘图",
@@ -18,12 +31,6 @@ const STARTER_PROMPTS = [
     tag: "异动归因",
     title: "定位3月业绩下滑的核心原因",
     prompt: "为什么2025年3月成交总额出现明显下滑？请按渠道和品类拆解原因",
-  },
-  {
-    icon: Compass,
-    tag: "渠道对比",
-    title: "各销售渠道 GMV 与毛利率表现",
-    prompt: "2025年各销售渠道的成交总额、净销售额和毛利率分别是多少？",
   },
   {
     icon: HelpCircle,
@@ -40,10 +47,10 @@ export function EmptyState({ activeKb, onSelectPrompt }: EmptyStateProps) {
         {activeKb ? `${activeKb.name} · ${activeKb.table_count} 张表` : "Multi-Agent ChatBI"}
       </span>
       <h1 className="mt-4 text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl">
-        用自然语言探索你的业务指标
+        人人都是数据分析师 · 一句话出数出报表
       </h1>
       <p className="mt-2 max-w-xl text-sm leading-relaxed text-slate-500">
-        支持快速取数、多维异常归因、交互式澄清追问、确定性 ECharts 绘图，以及 Excel/CSV 与外部 MySQL/PostgreSQL 数据接入。
+        支持一句话多卡经营报表（KPI + 图表 + 归因 + Excel/PDF 导出）、快速问数、交互澄清追问与 Excel/CSV/外部库自助接入。
       </p>
 
       <div className="mt-8 grid w-full grid-cols-1 gap-3 text-left sm:grid-cols-2">
@@ -53,7 +60,7 @@ export function EmptyState({ activeKb, onSelectPrompt }: EmptyStateProps) {
             <button
               key={item.title}
               type="button"
-              onClick={() => onSelectPrompt(item.prompt)}
+              onClick={() => onSelectPrompt(item.prompt, item.mode)}
               className="group rounded-xl border border-slate-200 bg-white p-4 shadow-sm transition hover:border-indigo-300 hover:shadow"
             >
               <div className="flex items-center gap-2 text-xs font-medium text-indigo-600">

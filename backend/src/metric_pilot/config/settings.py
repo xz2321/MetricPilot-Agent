@@ -29,6 +29,15 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_temperature: float = 0.0
     llm_timeout_seconds: int = 60
+    llm_fast_model: str = ""
+    llm_fast_base_url: str = ""
+    llm_fast_api_key: str = ""
+    llm_fast_timeout_seconds: int = 45
+
+    @property
+    def effective_fast_llm_model(self) -> str:
+        """Return explicit fast model if configured, otherwise inherit llm_model."""
+        return (self.llm_fast_model or "").strip() or self.llm_model
 
     embedding_provider: Literal["tei", "openai_compatible", "deterministic"] = "tei"
     embedding_base_url: str = "http://localhost:8081"

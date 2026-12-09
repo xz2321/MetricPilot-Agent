@@ -1,22 +1,29 @@
 import { AlertTriangle, Bot, Clock, Info, Sparkles, User } from "lucide-react";
-import type { ChatMessage } from "../types/api";
+import type { ChatMessage, SavedReportDetail } from "../types/api";
 import { AgentStepRail } from "./AgentStepRail";
 import { ClarificationCard } from "./ClarificationCard";
 import { DataResultPanel } from "./DataResultPanel";
 import { MarkdownView } from "./MarkdownView";
+import { ReportDashboard } from "./ReportDashboard";
 
 interface MessageItemProps {
   message: ChatMessage;
   isBusy: boolean;
+  knowledgeBaseId?: string;
   onConfirmClarification: (messageId: string, sessionId: string, value: string) => void;
   onFollowUp: (prompt: string) => void;
+  onReportSaved?: (messageId: string, detail: SavedReportDetail) => void;
+  onReportRefreshed?: (messageId: string, detail: SavedReportDetail) => void;
 }
 
 export function MessageItem({
   message,
   isBusy,
+  knowledgeBaseId,
   onConfirmClarification,
   onFollowUp,
+  onReportSaved,
+  onReportRefreshed,
 }: MessageItemProps) {
   if (message.role === "user") {
     return (
@@ -62,6 +69,18 @@ export function MessageItem({
           />
         )}
 
+        {message.report && (
+          <ReportDashboard
+            report={message.report}
+            streaming={message.streaming}
+            isBusy={isBusy}
+            knowledgeBaseId={knowledgeBaseId}
+            onSaved={(detail) => onReportSaved?.(message.id, detail)}
+            onRefreshed={(detail) => onReportRefreshed?.(message.id, detail)}
+            onFollowUp={onFollowUp}
+          />
+        )}
+
         {Boolean(message.chart || message.results?.length || message.sqls?.length) && (
           <DataResultPanel
             chart={message.chart}
@@ -70,7 +89,7 @@ export function MessageItem({
           />
         )}
 
-        {message.content && (
+        {message.content && !message.report && (
           <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
             <MarkdownView content={message.content} />
           </div>
