@@ -6,8 +6,9 @@ from typing import Any
 
 _MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 _DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_QUARTER_RE = re.compile(r"^\d{4}-Q[1-4]$", re.IGNORECASE)
 _TIME_NAME_RE = re.compile(
-    r"(date|month|week|day|period|year|日期|月份|时间|周期)", re.IGNORECASE
+    r"(date|month|quarter|week|day|period|year|日期|月份|季度|时间|周期)", re.IGNORECASE
 )
 
 
@@ -43,7 +44,10 @@ def detect_time_column(columns: list[str], rows: list[dict[str, Any]]) -> str | 
         if not samples:
             continue
         normalized = [_normalize_period_str(v) for v in samples]
-        if all(_MONTH_RE.match(s) or _DAY_RE.match(s) for s in normalized):
+        if all(
+            _MONTH_RE.match(s) or _DAY_RE.match(s) or _QUARTER_RE.match(s)
+            for s in normalized
+        ):
             return col
 
     for col in columns:

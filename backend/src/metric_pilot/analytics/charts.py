@@ -51,7 +51,11 @@ def build_chart_spec(
                 "tooltip": {"trigger": "axis"},
                 "grid": {"left": "4%", "right": "4%", "bottom": "8%", "containLabel": True},
                 "xAxis": {"type": "category", "data": x_labels, "boundaryGap": False},
-                "yAxis": {"type": "value", "name": m_col},
+                "yAxis": {
+                    "type": "value",
+                    "name": m_col,
+                    "nameTextStyle": {"align": "left"},
+                },
                 "series": [
                     {
                         "name": m_col,
@@ -74,8 +78,16 @@ def build_chart_spec(
             "grid": {"left": "4%", "right": "4%", "bottom": "12%", "containLabel": True},
             "xAxis": {"type": "category", "data": x_labels},
             "yAxis": [
-                {"type": "value", "name": m1},
-                {"type": "value", "name": m2},
+                {
+                    "type": "value",
+                    "name": m1,
+                    "nameTextStyle": {"align": "left"},
+                },
+                {
+                    "type": "value",
+                    "name": m2,
+                    "nameTextStyle": {"align": "right"},
+                },
             ],
             "series": [
                 {"name": m1, "type": "bar", "yAxisIndex": 0, "data": y1},
@@ -121,7 +133,11 @@ def build_chart_spec(
             "tooltip": {"trigger": "axis"},
             "grid": {"left": "4%", "right": "4%", "bottom": "8%", "containLabel": True},
             "xAxis": {"type": "category", "data": [k for k, _ in pairs]},
-            "yAxis": {"type": "value", "name": m_col},
+            "yAxis": {
+                "type": "value",
+                "name": m_col,
+                "nameTextStyle": {"align": "left"},
+            },
             "series": [
                 {"name": m_col, "type": "bar", "data": [v for _, v in pairs]},
             ],

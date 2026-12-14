@@ -101,6 +101,14 @@ export interface ChartPayload {
   option: Record<string, unknown>;
 }
 
+export interface SuggestedKbItem {
+  kb_id: string;
+  kb_name: string;
+  description?: string;
+  matched_tables?: string[];
+  matched_items?: string[];
+}
+
 export type SseEvent =
   | { type: "agent_step"; agent?: string; step?: string; status?: "running" | "done" | "retrying" | "error"; sub_query?: string; intent?: string; ambiguity_level?: string; model_tier?: "fast" | "strong" }
   | { type: "step"; step?: string; status?: "running" | "done" | "retrying" | "error"; model_tier?: "fast" | "strong" }
@@ -115,7 +123,7 @@ export type SseEvent =
   | { type: "report_section"; report_id: string; section: ReportSection }
   | { type: "report_complete"; report_id: string; executive_summary: string; key_findings?: string[]; recommendations?: string[]; follow_up_suggestions?: string[] }
   | { type: "answer"; message: string; follow_up_suggestions?: string[] }
-  | { type: "notice"; message: string }
+  | { type: "notice"; message: string; missing_concepts?: string[]; suggested_alternatives?: string[]; suggested_kbs?: SuggestedKbItem[]; can_upload_data?: boolean; original_query?: string }
   | { type: "error"; message: string }
   | { type: "done"; session_id?: string; elapsed_ms?: number };
 
@@ -199,6 +207,9 @@ export interface ChatMessage {
   report?: ReportPayload;
   followUpSuggestions?: string[];
   notice?: string;
+  suggestedKbs?: SuggestedKbItem[];
+  canUploadData?: boolean;
+  noticeOriginalQuery?: string;
   error?: string;
   elapsedMs?: number;
 }

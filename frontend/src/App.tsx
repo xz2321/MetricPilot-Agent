@@ -6,7 +6,7 @@ import { McpSettingsModal } from "./components/McpSettingsModal";
 import { MessageItem } from "./components/MessageItem";
 import { ReportDashboard } from "./components/ReportDashboard";
 import { Sidebar } from "./components/Sidebar";
-import { DataHubModal } from "./components/data-hub/DataHubModal";
+import { DataHubModal, type HubTab } from "./components/data-hub/DataHubModal";
 import {
   deleteSavedReport,
   deleteSession,
@@ -60,6 +60,7 @@ export default function App() {
   const [messagesBySession, setMessagesBySession] = useState<Record<string, ChatMessage[]>>({});
   const [streamingSessions, setStreamingSessions] = useState<Record<string, boolean>>({});
   const [dataHubOpen, setDataHubOpen] = useState(false);
+  const [dataHubInitialTab, setDataHubInitialTab] = useState<HubTab>("knowledge-bases");
   const [mcpOpen, setMcpOpen] = useState(false);
   const [mcpConfig, setMcpConfig] = useState<McpServerConfig>(loadMcpConfig);
   const [reportMode, setReportMode] = useState(false);
@@ -127,11 +128,13 @@ export default function App() {
     displayUserText: string;
     query: string;
     sessionId?: string | null;
+    knowledgeBaseId?: string;
     resumeInput?: string | null;
     mode?: "auto" | "report";
   }) => {
     const targetSessionId = params.sessionId ?? activeSessionId ?? makeSessionId();
-    if (streamingSessions[targetSessionId] || !selectedKbId) return;
+    const targetKbId = params.knowledgeBaseId ?? selectedKbId;
+    if (streamingSessions[targetSessionId] || !targetKbId) return;
     setActiveSavedReport(null);
 
     if (!params.sessionId && !activeSessionId) {
@@ -143,7 +146,7 @@ export default function App() {
           {
             id: targetSessionId,
             title: params.displayUserText.trim().slice(0, 80) || "新会话",
-            knowledge_base_id: selectedKbId,
+            knowledge_base_id: targetKbId,
             created_at: now,
             updated_at: now,
           },
@@ -342,7 +345,17 @@ export default function App() {
           followUpSuggestions: evt.follow_up_suggestions || [],
         }));
       } else if (evt.type === "notice") {
-        updateAssistant((msg) => ({ ...msg, notice: evt.message }));
+        updateAssistant((msg) => ({
+          ...msg,
+          notice: evt.message,
+          suggestedKbs: evt.suggested_kbs?.length ? evt.suggested_kbs : msg.suggestedKbs,
+          canUploadData: evt.can_upload_data ?? msg.canUploadData,
+          noticeOriginalQuery: evt.original_query || msg.noticeOriginalQuery,
+          followUpSuggestions:
+            evt.suggested_alternatives && evt.suggested_alternatives.length > 0
+              ? evt.suggested_alternatives
+              : msg.followUpSuggestions,
+        }));
       } else if (evt.type === "error") {
         updateAssistant((msg) => ({ ...msg, error: evt.message }));
       } else if (evt.type === "done") {
@@ -360,7 +373,7 @@ export default function App() {
       await streamChat(
         {
           query: params.query,
-          knowledge_base_id: selectedKbId,
+          knowledge_base_id: targetKbId,
           session_id: targetSessionId,
           resume_input: params.resumeInput ?? null,
           mode: params.mode ?? (reportMode ? "report" : "auto"),
@@ -466,6 +479,10 @@ export default function App() {
           typeof payload.notice === "string" && payload.notice
             ? payload.notice
             : undefined;
+        const noticeMeta =
+          payload.notice_meta && typeof payload.notice_meta === "object"
+            ? (payload.notice_meta as Record<string, unknown>)
+            : undefined;
         const errorText =
           typeof payload.error === "string" && payload.error
             ? payload.error
@@ -491,6 +508,14 @@ export default function App() {
             : undefined,
           clarification,
           notice: noticeText,
+          suggestedKbs: Array.isArray(noticeMeta?.suggested_kbs)
+            ? (noticeMeta.suggested_kbs as ChatMessage["suggestedKbs"])
+            : undefined,
+          canUploadData: Boolean(noticeMeta?.can_upload_data),
+          noticeOriginalQuery:
+            typeof noticeMeta?.original_query === "string"
+              ? noticeMeta.original_query
+              : undefined,
           error: errorText,
           followUpSuggestions: Array.isArray(payload.follow_up_suggestions)
             ? (payload.follow_up_suggestions as string[])
@@ -616,7 +641,10 @@ export default function App() {
         onSelectSession={(id) => void handleSelectSession(id)}
         onDeleteSession={(id) => void handleDeleteSession(id)}
         deletingSessionId={deletingSessionId}
-        onOpenDataHub={() => setDataHubOpen(true)}
+        onOpenDataHub={() => {
+          setDataHubInitialTab("knowledge-bases");
+          setDataHubOpen(true);
+        }}
         onOpenMcp={() => setMcpOpen(true)}
         enabledMcpCount={mcpConfig.enabled_tools.length}
       />
@@ -712,6 +740,19 @@ export default function App() {
                   onFollowUp={(prompt) =>
                     void runTurn({ displayUserText: prompt, query: prompt })
                   }
+                  onSwitchKbAndRetry={(kbId, prompt) => {
+                    setSelectedKbId(kbId);
+                    saveSelectedKbId(kbId);
+                    void runTurn({
+                      displayUserText: prompt,
+                      query: prompt,
+                      knowledgeBaseId: kbId,
+                    });
+                  }}
+                  onOpenDataHub={(tab) => {
+                    setDataHubInitialTab(tab ?? "upload");
+                    setDataHubOpen(true);
+                  }}
                   onReportSaved={
                     activeSessionId
                       ? (messageId, detail) =>
@@ -748,6 +789,7 @@ export default function App() {
 
       <DataHubModal
         open={dataHubOpen}
+        initialTab={dataHubInitialTab}
         onClose={() => setDataHubOpen(false)}
         knowledgeBases={knowledgeBases}
         onRefreshKbs={refreshKbs}

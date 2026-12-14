@@ -174,3 +174,46 @@ def validate_and_rewrite_sql(
         check_truncation=check_truncation,
         referenced_tables=referenced,
     )
+
+
+def build_safe_probe_sql(
+    table_name: str,
+    column_name: str,
+    *,
+    dialect: Literal["postgres", "mysql"],
+    row_count: int = 0,
+    pattern_count: int = 1,
+    sample_threshold: int = 50_000,
+    sample_rows: int = 10_000,
+    limit: int = 8,
+) -> str:
+    """Build a strictly parameterized read-only DISTINCT probe query with large-table sampling."""
+    safe_tbl = validate_identifier(table_name)
+    safe_col = validate_identifier(column_name)
+    count = max(1, min(int(pattern_count), 6))
+    safe_limit = max(1, min(int(limit), 20))
+    safe_sample = max(100, min(int(sample_rows), 50_000))
+
+    if dialect == "mysql":
+        q_tbl = f"`{safe_tbl}`"
+        q_col = f"`{safe_col}`"
+        cast_col = f"CAST({q_col} AS CHAR)"
+        op = "LIKE"
+    else:
+        q_tbl = f'"{safe_tbl}"'
+        q_col = f'"{safe_col}"'
+        cast_col = f"CAST({q_col} AS TEXT)"
+        op = "ILIKE"
+
+    where_clause = " OR ".join(f"{cast_col} {op} :p{i}" for i in range(count))
+    if row_count > sample_threshold:
+        source = (
+            f"(SELECT {q_col} FROM {q_tbl} WHERE {q_col} IS NOT NULL LIMIT {safe_sample})"
+            " AS _probe_src"
+        )
+    else:
+        source = q_tbl
+    return (
+        f"SELECT DISTINCT {q_col} FROM {source} "
+        f"WHERE {q_col} IS NOT NULL AND ({where_clause}) LIMIT {safe_limit}"
+    )

@@ -15,7 +15,8 @@
 
 MetricPilot-Agent 是一套从零构建的企业级智能数据分析与问数引擎，打通「**多路元数据召回 → SQL 生成与自修正 → 确定性统计与归因 → 交互式图表 → HITL 歧义追问 → 自助数据接入与知识库在线治理**」完整闭环：
 
-- **Multi-Agent 混合编排与快慢模型分层提速**：Supervisor 总控（多轮上下文改写 + 二级歧义分级 + `fast_sql` / `complex_analysis` / `report` / `tool_only` / `chitchat` 分流）+ SQL Agent（三路元数据召回与 `EXPLAIN` 自修正）+ 确定性统计与 ECharts 绘图 Agent + 内置工具与受控 MCP ReAct Agent + 数字一致性防幻觉 Synthesizer；通过 `LLM_FAST_MODEL`（如 `deepseek-chat`）承担路由、蓝图规划与首轮 SQL 生成，强模型（`LLM_MODEL`）专注 SQL 修复与深度综合洞察，实测 4 卡经营报表生成从 `164.3s` 降至 `39.9s`（提速约 `4.1×`）。
+- **Multi-Agent 混合编排与快慢模型分层提速**：Supervisor 总控（多轮上下文改写 + 二级歧义分级 + `fast_sql` / `complex_analysis` / `report` / `tool_only` / `chitchat` 分流 + 入口写操作/注入拦截）+ SQL Agent（三路元数据召回与 `EXPLAIN` 自修正）+ 确定性统计与 ECharts 绘图 Agent + 内置工具与受控 MCP ReAct Agent + 数字一致性防幻觉 Synthesizer；通过 `LLM_FAST_MODEL`（如 `deepseek-chat`）承担路由、蓝图规划与首轮 SQL 生成，强模型（`LLM_MODEL`）专注 SQL 修复与深度综合洞察，实测 4 卡经营报表生成从 `164.3s` 降至 `39.9s`（提速约 `4.1×`）。
+- **CRAG 扩召回、空结果自愈与缺数容错闭环**：混合检索自动沿外键 1-hop 扩散补全维度表；首轮判定上下文不足时自动触发 1 轮 CRAG 扩召回并升级强模型重生成；针对 `0` 行结果与单行 `NULL`/`0` 值聚合结果自动执行**时间越界识别**、**低阈值枚举重召回**与**高基数文本列受控采样**自修正；面对半缺半有复合提问先交付可算部分图表与结论，缺数部分明确说明并提供**跨知识库一键切换重查**、**上传补数/外库直连快捷入口**及**快模型门控自动回退外部 MCP 兜底**。
 - **一句话智能报表（Report Mode）**：「一句话报表」模式下自动规划 3~4 张互补分析卡片（顶部核心 KPI + 趋势走势 + 结构对比 + 排行明细），跨卡片统一口径与时间范围，并发执行 SQL 并流式渐进渲染看板，支持单卡下钻追问、多 Sheet 美化 Excel（`.xlsx`）导出、PDF 打印与全屏演示。
 - **我的常用报表与秒级零模型刷新**：支持将任意已生成的分析报表收藏至侧边栏「我的常用报表」持久化保存；点击「刷新数据」直接跳过大模型与向量检索，经 `sqlglot` 二次安全校验后并发重跑全部卡片 SQL 并重算 KPI 与 ECharts 配置，**0 次 LLM 调用**、实测 4 卡全量刷新耗时仅 `0.07s ~ 0.14s`；同时支持纯前端零请求一键切换图表视图（自动 / 柱状 / 折线 / 环形）。
 - **自动时间感知与内置时间工具**：每次对话自动向编排节点与 SQL Agent 注入当前系统日期/时间/星期，并内置 `get_current_time` 与 `resolve_relative_date_range` 工具，直接响应时间查询并精确锚定“上个月 / 本周 / 去年”等相对时间口径。
@@ -133,11 +134,11 @@ metric-pilot/
 │   │   ├── agents/          # SQL Agent、Report Agent、MCP ReAct Agent、Analysis Agent、Orchestrator
 │   │   ├── api/             # FastAPI 路由（含 /api/reports 常用报表与零模型刷新）、SSE 与依赖注入
 │   │   └── scripts/         # 原创零售数据生成器 (seed_demo) 与评测器 (evaluate)
-│   └── tests/               # 单元测试与 API 冒烟测试 (91 cases)
+│   └── tests/               # 单元测试与 API 冒烟测试 (115 cases)
 ├── frontend/                # React 19 + TypeScript + Vite + Tailwind + ECharts（含 ReportDashboard 看板）
 ├── docs/screenshots/        # README 系统效果展示截图
 ├── docker/                  # 单容器 pgvector/pg16 Compose 与扩展初始化 SQL
-├── evals/                   # 12 题冒烟集 (v1) + 100 题完整评测集 (v2)
+├── evals/                   # 12 题冒烟集 (v1) + 100 题 (v2) + 110 题 (v2.1) + 150 题完整评测集 (v3.0)
 ├── .env.example
 ├── LICENSE
 └── README.md
@@ -218,24 +219,24 @@ npm run build
 
 ### 运行评测基准
 
-项目提供 **12 题快速冒烟评测集**（`evals/retail_benchmark_v1.json`）与 **100 题全链路评测集**（`evals/retail_benchmark_v2_100.json`，覆盖 10 个类别 × 10 题，包含基础聚合、多表维度、TopN、指标别名、枚举召回、趋势图表、高阶窗口/CTE SQL、归因分析、HITL 追问与时间工具、边界与越权拒答）：
+项目提供 **12 题快速冒烟评测集**（`evals/retail_benchmark_v1.json`）、**100 题基准集**（`evals/retail_benchmark_v2_100.json`）、**110 题鲁棒性增强集**（`evals/retail_benchmark_v2_110.json`）以及 **150 题完整全链路评测集**（`evals/retail_benchmark_v3_150.json`，覆盖 **15 个类别 × 10 题**：基础聚合、多表维度、TopN、指标别名、枚举召回、趋势图表、高阶复杂 SQL、复杂归因、HITL 追问与时间工具、边界拒答、数据不足与自愈鲁棒性、客户与商品深度分析、高阶窗口与队列计算、多轮对话追问、复杂边界与对抗安全）：
 
 ```bash
 cd backend
 # 运行 12 题快速冒烟评测集（报告输出至 evals/latest_report.json）：
 uv run python -m metric_pilot.scripts.evaluate --base-url http://127.0.0.1:8000
 
-# 运行 100 题完整版全链路评测集（支持 --concurrency 并发及 --categories / --difficulty / --limit / --ids 过滤）：
-uv run python -m metric_pilot.scripts.evaluate --dataset ../evals/retail_benchmark_v2_100.json --base-url http://127.0.0.1:8000 --concurrency 4
+# 运行 150 题完整版全链路评测集（支持多轮上下文 setup_queries、--concurrency 并发及过滤参数）：
+uv run python -m metric_pilot.scripts.evaluate --dataset ../evals/retail_benchmark_v3_150.json --base-url http://127.0.0.1:8000 --concurrency 5
 
-# 按类别或难度抽样执行（例如只测 L3 高阶复杂SQL 与 边界安全拒答）：
-uv run python -m metric_pilot.scripts.evaluate --dataset ../evals/retail_benchmark_v2_100.json --categories 高阶复杂SQL 边界与安全拒答 --base-url http://127.0.0.1:8000
+# 按类别或难度抽样执行（例如只测 高阶窗口与队列计算 与 复杂边界与对抗安全）：
+uv run python -m metric_pilot.scripts.evaluate --dataset ../evals/retail_benchmark_v3_150.json --categories 高阶窗口与队列计算 复杂边界与对抗安全 --base-url http://127.0.0.1:8000
 
 # 或使用进程内模式抽样运行指定用例：
 uv run python -m metric_pilot.scripts.evaluate --in-process --embedding-provider deterministic --ids agg_total_gmv_orders hitl_vague_request refusal_logistics
 ```
 
-> **100 题全链路实测基准**（`retail_demo`，DeepSeek + Qwen `text-embedding-v4`）：综合通过率 **92%（92/100）**，SQL 执行成功率 **100%（70/70）**，结果集精确匹配率 **94.3%（66/70）**，图表生成率与内置时间工具准确率 **100%**，多维归因准确率 **90%**；基础聚合、多表维度、TopN 排名、指标别名、枚举召回与高阶窗口/CTE SQL 六大类均达 **100%**。
+> **150 题全链路实测基准**（`retail_demo`，DeepSeek + Qwen `text-embedding-v4`，由 v2.1 全量 110/110 与 v3.0 增量 39/40 实测合并）：综合通过率 **99.3%（149/150）**，SQL 执行成功率 **100%**，结果集精确匹配率 **99.0%**，图表 / 归因 / HITL 追问 / 时间工具 / 拒答 / 时间越界 / 部分交付准确率均 **100%**；**14/15 大类达 100%**，P50 中位耗时 **3.28s**，并配套 **115 条 pytest 自动化测试**。
 
 ---
 

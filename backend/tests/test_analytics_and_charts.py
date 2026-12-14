@@ -7,7 +7,11 @@ from metric_pilot.analytics.attribution import (
     analyze_period_attribution,
 )
 from metric_pilot.analytics.charts import build_chart_spec
-from metric_pilot.analytics.time_series import analyze_time_series, fill_missing_periods
+from metric_pilot.analytics.time_series import (
+    analyze_time_series,
+    detect_time_column,
+    fill_missing_periods,
+)
 from metric_pilot.scripts.seed_demo import generate_retail_demo_data
 
 
@@ -132,3 +136,16 @@ def test_build_chart_spec_variants():
     )
     assert grouped.chart_type == "grouped_bar"
     assert len(grouped.echarts_option["series"]) == 2
+
+    q_rows = [
+        {"quarter": "2025-Q1", "gmv": 100, "net_sales": 90},
+        {"quarter": "2025-Q2", "gmv": 120, "net_sales": 110},
+    ]
+    assert detect_time_column(["quarter", "gmv", "net_sales"], q_rows) == "quarter"
+    quarterly_dual = build_chart_spec(
+        q_rows,
+        ["quarter", "gmv", "net_sales"],
+        title="季度双轴趋势",
+    )
+    assert quarterly_dual.chart_type == "dual_axis"
+    assert len(quarterly_dual.echarts_option["yAxis"]) == 2

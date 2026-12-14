@@ -180,7 +180,21 @@ async def chat_stream(
                 elif etype == "notice":
                     notice_msg = str(chunk.get("message", ""))
                     assistant_payload["notice"] = notice_msg
-                    assistant_summary = notice_msg
+                    if not assistant_summary:
+                        assistant_summary = notice_msg
+                    if chunk.get("suggested_alternatives"):
+                        assistant_payload["follow_up_suggestions"] = list(
+                            chunk["suggested_alternatives"]
+                        )
+                    notice_meta: dict[str, Any] = {}
+                    if chunk.get("suggested_kbs"):
+                        notice_meta["suggested_kbs"] = list(chunk["suggested_kbs"])
+                    if chunk.get("can_upload_data"):
+                        notice_meta["can_upload_data"] = True
+                    if chunk.get("original_query"):
+                        notice_meta["original_query"] = str(chunk["original_query"])
+                    if notice_meta:
+                        assistant_payload["notice_meta"] = notice_meta
                 elif etype == "error":
                     error_msg = str(chunk.get("message", ""))
                     assistant_payload["error"] = error_msg

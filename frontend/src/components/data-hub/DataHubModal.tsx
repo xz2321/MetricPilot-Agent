@@ -7,22 +7,24 @@ import { ExternalDbTab } from "./ExternalDbTab";
 import { FileUploadTab } from "./FileUploadTab";
 import { KnowledgeBaseTab } from "./KnowledgeBaseTab";
 
+export type HubTab = "knowledge-bases" | "upload" | "external-db" | "drafts";
+
 interface DataHubModalProps {
   open: boolean;
+  initialTab?: HubTab;
   onClose: () => void;
   knowledgeBases: KnowledgeBaseSummary[];
   onRefreshKbs: (selectKbId?: string) => Promise<void>;
 }
 
-type HubTab = "knowledge-bases" | "upload" | "external-db" | "drafts";
-
 export function DataHubModal({
   open,
+  initialTab = "knowledge-bases",
   onClose,
   knowledgeBases,
   onRefreshKbs,
 }: DataHubModalProps) {
-  const [tab, setTab] = useState<HubTab>("knowledge-bases");
+  const [tab, setTab] = useState<HubTab>(initialTab);
   const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
   const [activeKbEditId, setActiveKbEditId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<DraftSummary[]>([]);
@@ -37,12 +39,13 @@ export function DataHubModal({
 
   useEffect(() => {
     if (open) {
+      setTab(initialTab);
       void loadDrafts();
     } else {
       setActiveDraftId(null);
       setActiveKbEditId(null);
     }
-  }, [open]);
+  }, [open, initialTab]);
 
   if (!open) return null;
 

@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from metric_pilot.db.models import (
     ColumnMetaModel,
     EnumValueIndexModel,
+    KnowledgeBaseModel,
     MetadataVectorModel,
     MetricMetaModel,
     TableMetaModel,
@@ -76,6 +77,20 @@ class JoinEdge:
     to_column: str
 
 
+def _parse_fk_target_table(ref_col_id: str | None, kb_id: str) -> str | None:
+    """Extract target table name from a foreign-key reference like 'dim.col' or 'kb.dim.col'."""
+    if not ref_col_id or "." not in ref_col_id:
+        return None
+    cleaned = ref_col_id.strip()
+    prefix = f"{kb_id}."
+    if cleaned.startswith(prefix):
+        cleaned = cleaned[len(prefix) :]
+    parts = cleaned.split(".")
+    if len(parts) >= 2 and parts[0].strip():
+        return parts[0].strip()
+    return None
+
+
 @dataclass
 class RetrievalBundle:
     """Complete schema, metric, join, and enum context assembled for SQL generation."""
@@ -84,6 +99,42 @@ class RetrievalBundle:
     metrics: list[RetrievedMetric]
     join_edges: list[JoinEdge]
     matched_values: list[MatchedEnumValue]
+
+    @property
+    def table_names(self) -> list[str]:
+        """Return ordered table names included in this retrieval bundle."""
+        return [t.name for t in self.tables]
+
+    @property
+    def table_date_bounds(self) -> dict[str, dict[str, str | None]]:
+        """Return date column and min/max date bounds keyed by table name."""
+        return {
+            t.name: {
+                "time_column": t.time_column,
+                "min_date": t.min_date,
+                "max_date": t.max_date,
+            }
+            for t in self.tables
+        }
+
+    @property
+    def probeable_text_columns(self) -> dict[str, dict[str, Any]]:
+        """Return dimension text columns eligible for bounded zero-row live probing."""
+        result: dict[str, dict[str, Any]] = {}
+        text_types = ("char", "text", "string", "enum")
+        for tbl in self.tables:
+            for col in tbl.columns:
+                if col.role != "dimension":
+                    continue
+                dtype = (col.data_type or "").lower()
+                if not any(tok in dtype for tok in text_types):
+                    continue
+                result[f"{tbl.name.lower()}.{col.name.lower()}"] = {
+                    "table": tbl.name,
+                    "column": col.name,
+                    "row_count": tbl.row_count,
+                }
+        return result
 
     def to_prompt_context(self) -> str:
         """Render a concise structured text block suitable for LLM prompts."""
@@ -174,69 +225,132 @@ class PgHybridRetriever:
         top_k_columns: int = 18,
         top_k_metrics: int = 8,
         top_k_values: int = 12,
+        enum_similarity_threshold: float = 0.25,
+        expand_fk_tables: bool = True,
+        expand_all_tables: bool = False,
     ) -> RetrievalBundle:
         clean_col_queries = [q.strip() for q in column_queries if q and q.strip()]
         clean_metric_queries = [q.strip() for q in metric_queries if q and q.strip()]
         clean_value_terms = [t.strip() for t in value_terms if t and t.strip()]
 
-        unique_texts = list(dict.fromkeys([*clean_col_queries, *clean_metric_queries]))
-        embeddings = (
-            await self.embedding_provider.embed_documents(unique_texts) if unique_texts else []
-        )
-        vec_by_text = dict(zip(unique_texts, embeddings, strict=True))
+        full_kb_table_rows: list[TableMetaModel] = []
+        full_kb_mode = False
+        if expand_all_tables:
+            full_kb_table_rows = list(
+                (
+                    await self.session.execute(
+                        select(TableMetaModel)
+                        .where(TableMetaModel.knowledge_base_id == kb_id)
+                        .order_by(TableMetaModel.name)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if 0 < len(full_kb_table_rows) <= 20:
+                full_kb_mode = True
+            else:
+                top_k_columns = max(top_k_columns, 36)
+                top_k_metrics = max(top_k_metrics, 16)
+                top_k_values = max(top_k_values, 24)
 
-        # 1. Vector similarity search for columns & tables
         candidate_col_ids: dict[str, float] = {}
         candidate_table_ids: set[str] = set()
-        for q in clean_col_queries:
-            vec = vec_by_text[q]
-            dist_col = MetadataVectorModel.embedding.cosine_distance(vec).label("distance")
-            rows = (
-                await self.session.execute(
-                    select(
-                        MetadataVectorModel.entity_type,
-                        MetadataVectorModel.entity_id,
-                        dist_col,
-                    )
-                    .where(
-                        MetadataVectorModel.knowledge_base_id == kb_id,
-                        MetadataVectorModel.entity_type.in_(["column", "table"]),
-                    )
-                    .order_by(dist_col)
-                    .limit(top_k_columns)
-                )
-            ).all()
-            for entity_type, entity_id, dist in rows:
-                score = float(dist)
-                if entity_type == "column":
-                    if entity_id not in candidate_col_ids or score < candidate_col_ids[entity_id]:
-                        candidate_col_ids[entity_id] = score
-                elif entity_type == "table":
-                    candidate_table_ids.add(entity_id)
-
-        # 2. Vector similarity search for metrics
         candidate_metric_ids: dict[str, float] = {}
-        for q in clean_metric_queries:
-            vec = vec_by_text[q]
-            dist_col = MetadataVectorModel.embedding.cosine_distance(vec).label("distance")
-            rows = (
-                await self.session.execute(
-                    select(MetadataVectorModel.entity_id, dist_col)
-                    .where(
-                        MetadataVectorModel.knowledge_base_id == kb_id,
-                        MetadataVectorModel.entity_type == "metric",
+
+        if not full_kb_mode:
+            unique_texts = list(dict.fromkeys([*clean_col_queries, *clean_metric_queries]))
+            embeddings = (
+                await self.embedding_provider.embed_documents(unique_texts)
+                if unique_texts
+                else []
+            )
+            vec_by_text = dict(zip(unique_texts, embeddings, strict=True))
+
+            # 1. Vector similarity search for columns & tables
+            for q in clean_col_queries:
+                vec = vec_by_text[q]
+                dist_col = MetadataVectorModel.embedding.cosine_distance(vec).label("distance")
+                rows = (
+                    await self.session.execute(
+                        select(
+                            MetadataVectorModel.entity_type,
+                            MetadataVectorModel.entity_id,
+                            dist_col,
+                        )
+                        .where(
+                            MetadataVectorModel.knowledge_base_id == kb_id,
+                            MetadataVectorModel.entity_type.in_(["column", "table"]),
+                        )
+                        .order_by(dist_col)
+                        .limit(top_k_columns)
                     )
-                    .order_by(dist_col)
-                    .limit(top_k_metrics)
-                )
-            ).all()
-            for entity_id, dist in rows:
-                score = float(dist)
-                if (
-                    entity_id not in candidate_metric_ids
-                    or score < candidate_metric_ids[entity_id]
-                ):
-                    candidate_metric_ids[entity_id] = score
+                ).all()
+                for entity_type, entity_id, dist in rows:
+                    score = float(dist)
+                    if entity_type == "column":
+                        if (
+                            entity_id not in candidate_col_ids
+                            or score < candidate_col_ids[entity_id]
+                        ):
+                            candidate_col_ids[entity_id] = score
+                    elif entity_type == "table":
+                        candidate_table_ids.add(entity_id)
+
+            # 2. Vector similarity search for metrics
+            for q in clean_metric_queries:
+                vec = vec_by_text[q]
+                dist_col = MetadataVectorModel.embedding.cosine_distance(vec).label("distance")
+                rows = (
+                    await self.session.execute(
+                        select(MetadataVectorModel.entity_id, dist_col)
+                        .where(
+                            MetadataVectorModel.knowledge_base_id == kb_id,
+                            MetadataVectorModel.entity_type == "metric",
+                        )
+                        .order_by(dist_col)
+                        .limit(top_k_metrics)
+                    )
+                ).all()
+                for entity_id, dist in rows:
+                    score = float(dist)
+                    if (
+                        entity_id not in candidate_metric_ids
+                        or score < candidate_metric_ids[entity_id]
+                    ):
+                        candidate_metric_ids[entity_id] = score
+
+            # Keyword ILIKE fallback for large schemas during expanded retrieval
+            if expand_all_tables and clean_col_queries:
+                kw_table_conds = []
+                kw_col_conds = []
+                for term in clean_col_queries[:8]:
+                    like_pat = f"%{term}%"
+                    kw_table_conds.append(TableMetaModel.name.ilike(like_pat))
+                    kw_table_conds.append(TableMetaModel.description.ilike(like_pat))
+                    kw_col_conds.append(ColumnMetaModel.name.ilike(like_pat))
+                    kw_col_conds.append(ColumnMetaModel.description.ilike(like_pat))
+                matched_tbl_ids = (
+                    await self.session.execute(
+                        select(TableMetaModel.id).where(
+                            TableMetaModel.knowledge_base_id == kb_id,
+                            or_(*kw_table_conds),
+                        )
+                    )
+                ).scalars().all()
+                candidate_table_ids.update(matched_tbl_ids)
+                matched_col_ids = (
+                    await self.session.execute(
+                        select(ColumnMetaModel.id)
+                        .where(
+                            ColumnMetaModel.knowledge_base_id == kb_id,
+                            or_(*kw_col_conds),
+                        )
+                        .limit(top_k_columns)
+                    )
+                ).scalars().all()
+                for cid in matched_col_ids:
+                    candidate_col_ids.setdefault(cid, 0.2)
 
         # 3. Trigram / ILIKE enum value search
         matched_values: list[MatchedEnumValue] = []
@@ -245,7 +359,10 @@ class PgHybridRetriever:
             similarity_exprs = []
             for term in clean_value_terms[:8]:
                 conditions.append(EnumValueIndexModel.value_text.ilike(f"%{term}%"))
-                conditions.append(func.similarity(EnumValueIndexModel.value_text, term) >= 0.25)
+                conditions.append(
+                    func.similarity(EnumValueIndexModel.value_text, term)
+                    >= enum_similarity_threshold
+                )
                 similarity_exprs.append(func.similarity(EnumValueIndexModel.value_text, term))
 
             best_sim = (
@@ -282,7 +399,26 @@ class PgHybridRetriever:
 
         # 4. Batched hydration of metrics (zero N+1)
         metrics: list[RetrievedMetric] = []
-        if candidate_metric_ids:
+        if full_kb_mode:
+            metric_rows = (
+                await self.session.execute(
+                    select(MetricMetaModel)
+                    .where(MetricMetaModel.knowledge_base_id == kb_id)
+                    .order_by(MetricMetaModel.name)
+                )
+            ).scalars().all()
+            for m in metric_rows:
+                metrics.append(
+                    RetrievedMetric(
+                        id=m.id,
+                        name=m.name,
+                        aliases=list(m.aliases or []),
+                        description=m.description,
+                        formula_sql=m.formula_sql,
+                        dependent_columns=list(m.dependent_columns or []),
+                    )
+                )
+        elif candidate_metric_ids:
             ordered_metric_ids = sorted(
                 candidate_metric_ids, key=lambda mid: candidate_metric_ids[mid]
             )[:top_k_metrics]
@@ -317,55 +453,119 @@ class PgHybridRetriever:
                     candidate_col_ids.setdefault(dep_col, 0.05)
 
         # 5. Batched hydration of columns
-        ordered_col_ids = sorted(candidate_col_ids, key=lambda cid: candidate_col_ids[cid])[
-            : top_k_columns + 16
-        ]
         columns_by_id: dict[str, ColumnMetaModel] = {}
-        if ordered_col_ids:
-            col_rows = (
+        if full_kb_mode:
+            candidate_table_ids = {t.id for t in full_kb_table_rows}
+            all_col_rows = (
                 await self.session.execute(
                     select(ColumnMetaModel).where(
                         ColumnMetaModel.knowledge_base_id == kb_id,
-                        ColumnMetaModel.id.in_(ordered_col_ids),
                     )
                 )
             ).scalars().all()
-            for col in col_rows:
+            for col in all_col_rows:
                 columns_by_id[col.id] = col
-                candidate_table_ids.add(col.table_id)
+            table_rows = full_kb_table_rows
+        else:
+            ordered_col_ids = sorted(
+                candidate_col_ids, key=lambda cid: candidate_col_ids[cid]
+            )[: top_k_columns + 16]
+            if ordered_col_ids:
+                col_rows = (
+                    await self.session.execute(
+                        select(ColumnMetaModel).where(
+                            ColumnMetaModel.knowledge_base_id == kb_id,
+                            ColumnMetaModel.id.in_(ordered_col_ids),
+                        )
+                    )
+                ).scalars().all()
+                for col in col_rows:
+                    columns_by_id[col.id] = col
+                    candidate_table_ids.add(col.table_id)
 
-        if not candidate_table_ids:
-            return RetrievalBundle(
-                tables=[],
-                metrics=metrics,
-                join_edges=[],
-                matched_values=matched_values,
-            )
-
-        # 6. Expand PK/FK columns and fetch all tables in two batched IN queries
-        key_cols = (
-            await self.session.execute(
-                select(ColumnMetaModel).where(
-                    ColumnMetaModel.knowledge_base_id == kb_id,
-                    ColumnMetaModel.table_id.in_(list(candidate_table_ids)),
-                    ColumnMetaModel.role.in_(["pk", "fk"]),
+            if not candidate_table_ids:
+                return RetrievalBundle(
+                    tables=[],
+                    metrics=metrics,
+                    join_edges=[],
+                    matched_values=matched_values,
                 )
-            )
-        ).scalars().all()
-        for col in key_cols:
-            columns_by_id.setdefault(col.id, col)
 
-        # Also include columns from tables that were matched directly at table level
-        table_rows = (
-            await self.session.execute(
-                select(TableMetaModel)
-                .where(
-                    TableMetaModel.knowledge_base_id == kb_id,
-                    TableMetaModel.id.in_(list(candidate_table_ids)),
+            # 6. Expand PK/FK columns and optionally 1-hop FK target tables
+            key_cols = (
+                await self.session.execute(
+                    select(ColumnMetaModel).where(
+                        ColumnMetaModel.knowledge_base_id == kb_id,
+                        ColumnMetaModel.table_id.in_(list(candidate_table_ids)),
+                        ColumnMetaModel.role.in_(["pk", "fk"]),
+                    )
                 )
-                .order_by(TableMetaModel.name)
+            ).scalars().all()
+            for col in key_cols:
+                columns_by_id.setdefault(col.id, col)
+
+            if expand_fk_tables:
+                fk_target_tables = {
+                    tbl_name
+                    for col in columns_by_id.values()
+                    if (tbl_name := _parse_fk_target_table(col.references_column_id, kb_id))
+                    is not None
+                }
+                if fk_target_tables:
+                    fk_table_rows = (
+                        await self.session.execute(
+                            select(TableMetaModel).where(
+                                TableMetaModel.knowledge_base_id == kb_id,
+                                TableMetaModel.name.in_(list(fk_target_tables)),
+                            )
+                        )
+                    ).scalars().all()
+                    new_fk_table_ids = [
+                        t.id for t in fk_table_rows if t.id not in candidate_table_ids
+                    ]
+                    if new_fk_table_ids:
+                        candidate_table_ids.update(new_fk_table_ids)
+                        fk_target_cols = (
+                            await self.session.execute(
+                                select(ColumnMetaModel).where(
+                                    ColumnMetaModel.knowledge_base_id == kb_id,
+                                    ColumnMetaModel.table_id.in_(new_fk_table_ids),
+                                )
+                            )
+                        ).scalars().all()
+                        role_priority = {
+                            "pk": 0,
+                            "fk": 1,
+                            "time": 2,
+                            "dimension": 3,
+                            "measure": 4,
+                        }
+                        cols_per_new_tbl: dict[str, list[ColumnMetaModel]] = {}
+                        for col in fk_target_cols:
+                            cols_per_new_tbl.setdefault(col.table_id, []).append(col)
+                        for tcols in cols_per_new_tbl.values():
+                            tcols.sort(
+                                key=lambda c: (role_priority.get(c.role, 5), c.name)
+                            )
+                            for col in tcols[:12]:
+                                columns_by_id.setdefault(col.id, col)
+
+            # Fetch all hydrated tables in one batched IN query
+            table_rows = list(
+                (
+                    await self.session.execute(
+                        select(TableMetaModel)
+                        .where(
+                            TableMetaModel.knowledge_base_id == kb_id,
+                            TableMetaModel.id.in_(list(candidate_table_ids)),
+                        )
+                        .order_by(TableMetaModel.name)
+                    )
+                )
+                .scalars()
+                .all()
             )
-        ).scalars().all()
+
         table_name_by_id = {t.id: t.name for t in table_rows}
 
         # Merge matched enum values into column examples
@@ -436,3 +636,196 @@ class PgHybridRetriever:
             join_edges=join_edges,
             matched_values=matched_values,
         )
+
+    async def retrieve_expanded(
+        self,
+        *,
+        kb_id: str,
+        query: str,
+        column_queries: list[str],
+        metric_queries: list[str],
+        value_terms: list[str],
+        missing_concepts: list[str],
+    ) -> RetrievalBundle:
+        """Broaden retrieval with missing concepts, relaxed enum thresholds, and full-KB fallback."""
+        extra = [c.strip() for c in missing_concepts if c and c.strip()]
+        merged_cols = list(dict.fromkeys([*column_queries, *extra, query.strip()]))
+        merged_metrics = list(dict.fromkeys([*metric_queries, *extra]))
+        merged_vals = list(dict.fromkeys([*value_terms, *extra]))
+        return await self.retrieve(
+            kb_id=kb_id,
+            column_queries=merged_cols,
+            metric_queries=merged_metrics,
+            value_terms=merged_vals,
+            top_k_columns=36,
+            top_k_metrics=16,
+            top_k_values=24,
+            enum_similarity_threshold=0.15,
+            expand_fk_tables=True,
+            expand_all_tables=True,
+        )
+
+    async def find_alternative_kbs(
+        self,
+        *,
+        exclude_kb_id: str,
+        query: str,
+        missing_concepts: list[str],
+        limit: int = 3,
+    ) -> list[dict[str, Any]]:
+        """Probe other knowledge bases for tables/columns/metrics matching missing concepts."""
+        other_kbs = (
+            await self.session.execute(
+                select(KnowledgeBaseModel).where(KnowledgeBaseModel.id != exclude_kb_id)
+            )
+        ).scalars().all()
+        if not other_kbs:
+            return []
+
+        kb_by_id = {kb.id: kb for kb in other_kbs}
+        terms = list(
+            dict.fromkeys(
+                t.strip() for t in (*missing_concepts, query) if t and t.strip()
+            )
+        )[:6]
+        if not terms:
+            return []
+
+        scores: dict[str, dict[str, Any]] = {}
+
+        def _ensure_slot(kb_id: str) -> dict[str, Any]:
+            return scores.setdefault(
+                kb_id,
+                {
+                    "keyword_hits": 0,
+                    "vector_hits": 0,
+                    "best_distance": 1.0,
+                    "matched_tables": [],
+                    "matched_items": [],
+                },
+            )
+
+        # 1. Lightweight keyword ILIKE matching across other KBs
+        tbl_conds = []
+        col_conds = []
+        met_conds = []
+        for term in terms:
+            pat = f"%{term}%"
+            tbl_conds.append(TableMetaModel.name.ilike(pat))
+            tbl_conds.append(TableMetaModel.description.ilike(pat))
+            col_conds.append(ColumnMetaModel.name.ilike(pat))
+            col_conds.append(ColumnMetaModel.description.ilike(pat))
+            met_conds.append(MetricMetaModel.name.ilike(pat))
+            met_conds.append(MetricMetaModel.description.ilike(pat))
+
+        tbl_hits = (
+            await self.session.execute(
+                select(TableMetaModel).where(
+                    TableMetaModel.knowledge_base_id.in_(list(kb_by_id.keys())),
+                    or_(*tbl_conds),
+                )
+            )
+        ).scalars().all()
+        for t in tbl_hits:
+            slot = _ensure_slot(t.knowledge_base_id)
+            slot["keyword_hits"] += 2
+            if t.name not in slot["matched_tables"]:
+                slot["matched_tables"].append(t.name)
+            if t.name not in slot["matched_items"]:
+                slot["matched_items"].append(t.name)
+
+        col_hits = (
+            await self.session.execute(
+                select(ColumnMetaModel).where(
+                    ColumnMetaModel.knowledge_base_id.in_(list(kb_by_id.keys())),
+                    or_(*col_conds),
+                )
+            )
+        ).scalars().all()
+        for c in col_hits:
+            slot = _ensure_slot(c.knowledge_base_id)
+            slot["keyword_hits"] += 1
+            tbl_part = c.table_id.split(".", 1)[-1] if "." in c.table_id else ""
+            if tbl_part and tbl_part not in slot["matched_tables"]:
+                slot["matched_tables"].append(tbl_part)
+            label = f"{tbl_part}.{c.name}" if tbl_part else c.name
+            if label not in slot["matched_items"]:
+                slot["matched_items"].append(label)
+
+        met_hits = (
+            await self.session.execute(
+                select(MetricMetaModel).where(
+                    MetricMetaModel.knowledge_base_id.in_(list(kb_by_id.keys())),
+                    or_(*met_conds),
+                )
+            )
+        ).scalars().all()
+        for m in met_hits:
+            slot = _ensure_slot(m.knowledge_base_id)
+            slot["keyword_hits"] += 2
+            if m.name not in slot["matched_items"]:
+                slot["matched_items"].append(m.name)
+
+        # 2. Vector similarity fallback across other KBs (fault-tolerant)
+        vec_terms = terms[:3]
+        try:
+            vecs = (
+                await self.embedding_provider.embed_documents(vec_terms)
+                if vec_terms
+                else []
+            )
+            for vec in vecs:
+                dist_col = MetadataVectorModel.embedding.cosine_distance(vec).label("distance")
+                vec_rows = (
+                    await self.session.execute(
+                        select(
+                            MetadataVectorModel.knowledge_base_id,
+                            MetadataVectorModel.table_name,
+                            MetadataVectorModel.content,
+                            dist_col,
+                        )
+                        .where(
+                            MetadataVectorModel.knowledge_base_id.in_(list(kb_by_id.keys())),
+                            dist_col <= 0.45,
+                        )
+                        .order_by(dist_col)
+                        .limit(12)
+                    )
+                ).all()
+                for kb_id, table_name, content, dist in vec_rows:
+                    slot = _ensure_slot(kb_id)
+                    slot["vector_hits"] += 1
+                    dval = float(dist)
+                    if dval < slot["best_distance"]:
+                        slot["best_distance"] = dval
+                    if table_name and table_name not in slot["matched_tables"]:
+                        slot["matched_tables"].append(table_name)
+                    short_label = str(content).split(":", 1)[0].strip()[:32]
+                    if short_label and short_label not in slot["matched_items"]:
+                        slot["matched_items"].append(short_label)
+        except Exception:
+            pass
+
+        ranked = sorted(
+            scores.items(),
+            key=lambda kv: (
+                kv[1]["keyword_hits"] + kv[1]["vector_hits"],
+                -kv[1]["best_distance"],
+            ),
+            reverse=True,
+        )
+        results: list[dict[str, Any]] = []
+        for kb_id, info in ranked[:limit]:
+            kb = kb_by_id.get(kb_id)
+            if kb is None:
+                continue
+            results.append(
+                {
+                    "kb_id": kb.id,
+                    "kb_name": kb.name,
+                    "description": kb.description,
+                    "matched_tables": info["matched_tables"][:4],
+                    "matched_items": info["matched_items"][:5],
+                }
+            )
+        return results

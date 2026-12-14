@@ -16,10 +16,13 @@ from langgraph.types import interrupt
 from metric_pilot.agents.analysis_agent import run_analysis_and_viz
 from metric_pilot.agents.mcp_agent import run_mcp_react_agent
 from metric_pilot.agents.orchestrator_prompts import (
+    MCP_FALLBACK_GATE_SYSTEM,
     SUPERVISOR_SYSTEM,
     SYNTHESIZER_SYSTEM,
+    McpFallbackGateOutput,
     SupervisorDecision,
     SynthesizerOutput,
+    build_mcp_fallback_gate_human,
     build_supervisor_human,
     build_synthesizer_human,
 )
@@ -172,6 +175,19 @@ def make_sql_runner(
                     stream_writer({**evt, "agent": "sql_agent", "sub_query": sub_query})
                 elif etype in {"notice", "error"}:
                     collected[etype] = evt.get("message", "")
+                    if etype == "notice":
+                        if evt.get("suggested_alternatives"):
+                            collected["suggested_alternatives"] = list(
+                                evt["suggested_alternatives"]
+                            )
+                        if evt.get("missing_concepts"):
+                            collected["missing_concepts"] = list(
+                                evt["missing_concepts"]
+                            )
+                        if evt.get("suggested_kbs"):
+                            collected["suggested_kbs"] = list(evt["suggested_kbs"])
+                        if evt.get("can_upload_data"):
+                            collected["can_upload_data"] = True
                     stream_writer({**evt, "agent": "sql_agent", "sub_query": sub_query})
             return collected
 
@@ -429,6 +445,20 @@ def _format_fast_value(value: Any) -> str:
     return str(value)
 
 
+def _has_meaningful_rows(rows: Any) -> bool:
+    """Return False when rows are empty or represent a single all-NULL aggregate row."""
+    if not rows:
+        return False
+    if (
+        len(rows) == 1
+        and isinstance(rows[0], dict)
+        and rows[0]
+        and all(v is None for v in rows[0].values())
+    ):
+        return False
+    return True
+
+
 def _format_fast_rows_markdown(columns: list[str], rows: list[dict[str, Any]]) -> str:
     if not rows:
         return ""
@@ -449,6 +479,120 @@ def _format_fast_rows_markdown(columns: list[str], rows: list[dict[str, Any]]) -
     return ""
 
 
+async def _try_mcp_fallback(
+    *,
+    query: str,
+    missing_reason: str,
+    missing_concepts: list[str],
+    state: OrchestratorState,
+    runtime: Runtime[OrchestratorContext],
+) -> dict[str, Any] | None:
+    """Run a fast relevance gate and safely fall back to external MCP tools when DB lacks data."""
+    mcp_raw = state.get("mcp_config")
+    enabled_tools = list(state.get("enabled_mcp_tools") or [])
+    if not mcp_raw or not enabled_tools:
+        return None
+
+    writer = runtime.stream_writer
+    fast_llm = runtime.context.get("fast_llm") or runtime.context["llm"]
+    mcp_client = runtime.context["mcp_client"]
+    mcp_cfg = McpServerConfig.model_validate(mcp_raw)
+    enabled_set = set(mcp_cfg.enabled_tools) & set(enabled_tools)
+    if not enabled_set:
+        return None
+
+    gate_step = "评估外部 MCP 工具兜底"
+    writer(
+        {
+            "type": "agent_step",
+            "agent": "mcp_agent",
+            "step": gate_step,
+            "status": "running",
+            "model_tier": "fast",
+        }
+    )
+    try:
+        all_tools = await mcp_client.list_tools(mcp_cfg)
+    except Exception as exc:
+        logger.warning("mcp_fallback_list_failed", error=str(exc))
+        writer(
+            {
+                "type": "agent_step",
+                "agent": "mcp_agent",
+                "step": gate_step,
+                "status": "done",
+                "model_tier": "fast",
+            }
+        )
+        return None
+
+    active_tools = [t for t in all_tools if t.name in enabled_set]
+    if not active_tools:
+        writer(
+            {
+                "type": "agent_step",
+                "agent": "mcp_agent",
+                "step": gate_step,
+                "status": "done",
+                "model_tier": "fast",
+            }
+        )
+        return None
+
+    try:
+        gate_resp = await fast_llm.ainvoke(
+            [
+                SystemMessage(content=MCP_FALLBACK_GATE_SYSTEM),
+                HumanMessage(
+                    content=build_mcp_fallback_gate_human(
+                        query=query,
+                        missing_reason=missing_reason,
+                        missing_concepts=missing_concepts,
+                        tools=[
+                            {"name": t.name, "description": t.description}
+                            for t in active_tools
+                        ],
+                    )
+                ),
+            ]
+        )
+        gate = McpFallbackGateOutput.model_validate(
+            _parse_json_object(_extract_text(gate_resp.content))
+        )
+    except Exception as exc:
+        logger.warning("mcp_fallback_gate_failed", error=str(exc))
+        gate = McpFallbackGateOutput(can_answer=False, reason=str(exc))
+
+    writer(
+        {
+            "type": "agent_step",
+            "agent": "mcp_agent",
+            "step": gate_step,
+            "status": "done",
+            "model_tier": "fast",
+        }
+    )
+    if not gate.can_answer:
+        return None
+
+    return await run_mcp_react_agent(
+        query,
+        mcp_cfg,
+        fast_llm,
+        mcp_client,
+        stream_writer=writer,
+    )
+
+
+def _has_usable_mcp_result(mcp_result: dict[str, Any] | None) -> bool:
+    if not mcp_result or mcp_result.get("error"):
+        return False
+    if str(mcp_result.get("summary") or "").strip():
+        return True
+    traces = mcp_result.get("tool_trace") or []
+    return any(not t.get("is_error") for t in traces if isinstance(t, dict))
+
+
 async def fast_sql_node(
     state: OrchestratorState, runtime: Runtime[OrchestratorContext]
 ) -> dict[str, Any]:
@@ -460,8 +604,83 @@ async def fast_sql_node(
     res = await sql_runner(query, state, writer)
     results = [res]
 
-    if res.get("error") or res.get("notice"):
-        return {"sql_results": results}
+    if res.get("notice") and not _has_meaningful_rows(res.get("rows")):
+        mcp_result = await _try_mcp_fallback(
+            query=query,
+            missing_reason=str(res.get("notice") or ""),
+            missing_concepts=list(res.get("missing_concepts") or []),
+            state=state,
+            runtime=runtime,
+        )
+        if _has_usable_mcp_result(mcp_result):
+            assert mcp_result is not None
+            writer(
+                {
+                    "type": "agent_step",
+                    "agent": "synthesizer",
+                    "step": "汇总结论与核验数字",
+                    "status": "running",
+                    "model_tier": "strong",
+                }
+            )
+            strong_llm = runtime.context["llm"]
+            try:
+                synth_resp = await strong_llm.ainvoke(
+                    [
+                        SystemMessage(content=SYNTHESIZER_SYSTEM),
+                        HumanMessage(
+                            content=build_synthesizer_human(
+                                query=query,
+                                assumption_note=state.get("assumption_note", ""),
+                                sql_results=results,
+                                analytics_summary={},
+                                mcp_result=mcp_result,
+                            )
+                        ),
+                    ]
+                )
+                parsed_synth = SynthesizerOutput.model_validate(
+                    _parse_json_object(_extract_text(synth_resp.content))
+                )
+                synth_body = parsed_synth.answer_markdown.strip()
+                suggestions = parsed_synth.follow_up_suggestions[:3]
+            except Exception as exc:
+                logger.warning("mcp_fallback_synth_fallback", error=str(exc))
+                synth_body = str(mcp_result.get("summary") or "外部 MCP 工具已完成补充查询。")
+                suggestions = list(res.get("suggested_alternatives") or [])[:3]
+
+            answer = (
+                "> 数据来源说明：当前数仓缺少相关字段，以下结论由外部 MCP 工具补充获取。\n\n"
+                f"{synth_body}"
+            )
+            writer(
+                {
+                    "type": "agent_step",
+                    "agent": "synthesizer",
+                    "step": "汇总结论与核验数字",
+                    "status": "done",
+                    "model_tier": "strong",
+                }
+            )
+            writer(
+                {
+                    "type": "answer",
+                    "message": answer,
+                    "follow_up_suggestions": suggestions,
+                }
+            )
+            return {
+                "sql_results": results,
+                "mcp_result": mcp_result,
+                "final_answer": answer,
+                "follow_up_suggestions": suggestions,
+            }
+
+    if res.get("error") or (res.get("notice") and not _has_meaningful_rows(res.get("rows"))):
+        return {
+            "sql_results": results,
+            "follow_up_suggestions": list(res.get("suggested_alternatives") or []),
+        }
 
     rows = res.get("rows") or []
     analysis_out: dict[str, Any] = {}
@@ -479,11 +698,12 @@ async def fast_sql_node(
     parts.append(f"共返回 **{len(rows)}** 行数据。")
     answer = "\n\n".join(parts)
 
+    suggestions = list(res.get("suggested_alternatives") or [])
     writer(
         {
             "type": "answer",
             "message": answer,
-            "follow_up_suggestions": [],
+            "follow_up_suggestions": suggestions,
         }
     )
     return {
@@ -491,7 +711,7 @@ async def fast_sql_node(
         "analytics_summary": analysis_out.get("analytics_summary", {}),
         "chart_spec": analysis_out.get("chart_spec", {}),
         "final_answer": answer,
-        "follow_up_suggestions": [],
+        "follow_up_suggestions": suggestions,
     }
 
 
@@ -548,6 +768,31 @@ async def run_specialists_node(
             mcp_result = {"error": str(mcp_out)}
         else:
             mcp_result = mcp_out
+    elif (
+        run_sql
+        and not any(r.get("rows") for r in sql_results)
+        and any(r.get("notice") for r in sql_results)
+    ):
+        merged_reasons = "；".join(
+            str(r["notice"]) for r in sql_results if r.get("notice")
+        )
+        merged_concepts = list(
+            dict.fromkeys(
+                c
+                for r in sql_results
+                for c in (r.get("missing_concepts") or [])
+                if c
+            )
+        )
+        fallback_mcp = await _try_mcp_fallback(
+            query=state.get("rewritten_query") or state["query"],
+            missing_reason=merged_reasons,
+            missing_concepts=merged_concepts,
+            state=state,
+            runtime=runtime,
+        )
+        if fallback_mcp is not None:
+            mcp_result = fallback_mcp
 
     return {"sql_results": sql_results, "mcp_result": mcp_result}
 

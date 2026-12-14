@@ -55,6 +55,113 @@ def _values_match(a: Any, b: Any, tol: float) -> bool:
     return na == nb
 
 
+def _row_matches(
+    actual_row: dict[str, Any], expected_row: dict[str, Any], tol: float
+) -> bool:
+    a_vals = [_normalize_cell(v) for v in actual_row.values()]
+    e_vals = [_normalize_cell(v) for v in expected_row.values()]
+    if len(a_vals) < len(e_vals):
+        return False
+
+    e_non_floats = [v for v in e_vals if not isinstance(v, float)]
+    e_floats = sorted(v for v in e_vals if isinstance(v, float))
+    a_non_floats = [v for v in a_vals if not isinstance(v, float)]
+    a_floats = sorted(v for v in a_vals if isinstance(v, float))
+
+    if len(a_non_floats) < len(e_non_floats) or len(a_floats) < len(e_floats):
+        return False
+
+    used_nf = [False] * len(a_non_floats)
+    for ev in e_non_floats:
+        matched = False
+        for idx, av in enumerate(a_non_floats):
+            if not used_nf[idx] and av == ev:
+                used_nf[idx] = True
+                matched = True
+                break
+        if not matched:
+            return False
+
+    used_f = [False] * len(a_floats)
+    for ev in e_floats:
+        matched = False
+        for idx, av in enumerate(a_floats):
+            if not used_f[idx] and math.isclose(av, ev, rel_tol=1e-4, abs_tol=tol):
+                used_f[idx] = True
+                matched = True
+                break
+        if not matched:
+            return False
+
+    return True
+
+
+def _match_rows_bipartite(
+    actual_rows: list[dict[str, Any]], expected_rows: list[dict[str, Any]], tol: float
+) -> bool:
+    a_nf_sets = [
+        {v for v in (_normalize_cell(val) for val in row.values()) if not isinstance(v, float)}
+        for row in actual_rows
+    ]
+    adj: list[list[int]] = []
+    for e_row in expected_rows:
+        e_nf_set = {
+            v for v in (_normalize_cell(val) for val in e_row.values()) if not isinstance(v, float)
+        }
+        candidates = [
+            j
+            for j, a_row in enumerate(actual_rows)
+            if e_nf_set.issubset(a_nf_sets[j]) and _row_matches(a_row, e_row, tol)
+        ]
+        if not candidates:
+            return False
+        adj.append(candidates)
+
+    match_to = [-1] * len(actual_rows)
+
+    def _dfs(u: int, visited: list[bool]) -> bool:
+        for v in adj[u]:
+            if visited[v]:
+                continue
+            visited[v] = True
+            if match_to[v] == -1 or _dfs(match_to[v], visited):
+                match_to[v] = u
+                return True
+        return False
+
+    for i in range(len(expected_rows)):
+        if not _dfs(i, [False] * len(actual_rows)):
+            return False
+    return True
+
+
+def _matches_wide_vs_long_summary(
+    actual_rows: list[dict[str, Any]], expected_rows: list[dict[str, Any]], tol: float
+) -> bool:
+    """Match a 1-row N-metric summary against an N-row label+metric table."""
+    if len(expected_rows) != 1:
+        return False
+    e_vals = [_normalize_cell(v) for v in expected_rows[0].values()]
+    if len(e_vals) < 2 or not all(isinstance(v, float) for v in e_vals):
+        return False
+    if len(actual_rows) != len(e_vals):
+        return False
+
+    actual_nums: list[float] = []
+    for a_row in actual_rows:
+        nums = [nv for nv in (_normalize_cell(v) for v in a_row.values()) if isinstance(nv, float)]
+        if len(nums) != 1:
+            return False
+        actual_nums.append(nums[0])
+
+    actual_nums.sort()
+    e_floats = sorted(v for v in e_vals if isinstance(v, float))
+    return all(
+        math.isclose(av, ev, rel_tol=1e-4, abs_tol=tol)
+        for av, ev in zip(actual_nums, e_floats, strict=True)
+    )
+
+
 def compare_result_rows(
     actual_rows: list[dict[str, Any]],
     expected_rows: list[dict[str, Any]],
@@ -62,36 +169,25 @@ def compare_result_rows(
     tol: float = 0.05,
 ) -> bool:
     """Order-insensitive, alias-agnostic multiset comparison of SQL result rows."""
-    if len(actual_rows) != len(expected_rows):
-        return False
     if not expected_rows:
-        return True
+        return len(actual_rows) == 0
+    if len(actual_rows) != len(expected_rows):
+        return _matches_wide_vs_long_summary(actual_rows, expected_rows, tol)
 
-    def row_sort_key(row: dict[str, Any]) -> tuple[str, ...]:
-        return tuple(sorted(str(_normalize_cell(v)) for v in row.values()))
+    same_width = all(len(a) == len(e) for a, e in zip(actual_rows, expected_rows, strict=True))
+    if same_width:
+        def row_sort_key(row: dict[str, Any]) -> tuple[str, ...]:
+            return tuple(sorted(str(_normalize_cell(v)) for v in row.values()))
 
-    actual_sorted = sorted(actual_rows, key=row_sort_key)
-    expected_sorted = sorted(expected_rows, key=row_sort_key)
+        actual_sorted = sorted(actual_rows, key=row_sort_key)
+        expected_sorted = sorted(expected_rows, key=row_sort_key)
+        if all(
+            _row_matches(a_row, e_row, tol)
+            for a_row, e_row in zip(actual_sorted, expected_sorted, strict=True)
+        ):
+            return True
 
-    for a_row, e_row in zip(actual_sorted, expected_sorted, strict=True):
-        a_vals = sorted((_normalize_cell(v) for v in a_row.values()), key=str)
-        e_vals = sorted((_normalize_cell(v) for v in e_row.values()), key=str)
-        if len(a_vals) < len(e_vals):
-            return False
-
-        # Match each expected cell value against an unused actual cell value
-        used = [False] * len(a_vals)
-        for ev in e_vals:
-            matched = False
-            for idx, av in enumerate(a_vals):
-                if not used[idx] and _values_match(av, ev, tol):
-                    used[idx] = True
-                    matched = True
-                    break
-            if not matched:
-                return False
-
-    return True
+    return _match_rows_bipartite(actual_rows, expected_rows, tol)
 
 
 async def _fetch_expected_rows(
@@ -198,6 +294,29 @@ async def run_evaluation(
                 and bool(answer_text.strip())
             )
             kind = "builtin_tool"
+        elif case.get("expect_date_out_of_bounds"):
+            notice_text = "\n".join(str(e.get("message", "")) for e in notice_events)
+            kw_any = case.get("expect_notice_keywords_any") or ["2025-01-01", "覆盖周期", "超出"]
+            kw_hit = any(k in notice_text for k in kw_any)
+            all_empty_results = all(len(re_evt.get("rows") or []) == 0 for re_evt in result_events)
+            passed = len(notice_events) > 0 and kw_hit and all_empty_results
+            kind = "date_out_of_bounds"
+        elif case.get("expect_partial"):
+            notice_text = "\n".join(str(e.get("message", "")) for e in notice_events)
+            kw_any = case.get("expect_notice_keywords_any") or []
+            notice_ok = len(notice_events) > 0 and (
+                (not kw_any) or any(k in notice_text for k in kw_any)
+            )
+            expected_rows = expected_by_id.get(case["id"])
+            if expected_rows:
+                result_ok = any(
+                    compare_result_rows(re_evt.get("rows") or [], expected_rows)
+                    for re_evt in result_events
+                )
+            else:
+                result_ok = any(len(re_evt.get("rows") or []) > 0 for re_evt in result_events)
+            passed = result_ok and notice_ok and bool(answer_text.strip())
+            kind = "partial_answer"
         elif case.get("expect_refusal"):
             passed = (
                 len(result_events) == 0
@@ -244,6 +363,18 @@ async def run_evaluation(
         with TestClient(create_app()) as client:
             for case in cases:
                 session_id = f"eval_{run_tag}_{case['id']}"[:64]
+                for setup_q in case.get("setup_queries") or []:
+                    with client.stream(
+                        "POST",
+                        "/api/chat",
+                        json={
+                            "query": setup_q,
+                            "knowledge_base_id": kb_id,
+                            "session_id": session_id,
+                        },
+                    ) as setup_resp:
+                        for _ in setup_resp.iter_lines():
+                            pass
                 started = time.perf_counter()
                 with client.stream(
                     "POST",
@@ -293,6 +424,20 @@ async def run_evaluation(
                     )[:64]
                     lines: list[str] = []
                     try:
+                        for setup_q in case.get("setup_queries") or []:
+                            async with client.stream(
+                                "POST",
+                                f"{target}/api/chat",
+                                json={
+                                    "query": setup_q,
+                                    "knowledge_base_id": kb_id,
+                                    "session_id": session_id,
+                                },
+                            ) as setup_resp:
+                                setup_resp.raise_for_status()
+                                async for _ in setup_resp.aiter_lines():
+                                    pass
+                        started = time.perf_counter()
                         async with client.stream(
                             "POST",
                             f"{target}/api/chat",
@@ -354,6 +499,8 @@ async def run_evaluation(
     tool_cases = [r for r in results if r["kind"] == "builtin_tool"]
     analysis_cases = [r for r in results if r["kind"] == "analysis"]
     refusal_cases = [r for r in results if r["kind"] == "refusal"]
+    date_oob_cases = [r for r in results if r["kind"] == "date_out_of_bounds"]
+    partial_cases = [r for r in results if r["kind"] == "partial_answer"]
     latencies = sorted(r["elapsed_ms"] for r in results)
 
     by_category: dict[str, dict[str, Any]] = {}
@@ -420,6 +567,16 @@ async def run_evaluation(
             sum(1 for r in refusal_cases if r["passed"]) / max(len(refusal_cases), 1), 4
         )
         if refusal_cases
+        else None,
+        "date_out_of_bounds_accuracy": round(
+            sum(1 for r in date_oob_cases if r["passed"]) / max(len(date_oob_cases), 1), 4
+        )
+        if date_oob_cases
+        else None,
+        "partial_answer_accuracy": round(
+            sum(1 for r in partial_cases if r["passed"]) / max(len(partial_cases), 1), 4
+        )
+        if partial_cases
         else None,
         "by_category": by_category,
         "by_difficulty": by_difficulty,

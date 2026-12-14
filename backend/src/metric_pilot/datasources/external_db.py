@@ -17,7 +17,7 @@ from metric_pilot.ingestion.profiler import (
     _to_iso_date_str,
 )
 from metric_pilot.security.crypto import SecretBox
-from metric_pilot.security.sql_guard import validate_identifier
+from metric_pilot.security.sql_guard import build_safe_probe_sql, validate_identifier
 
 
 class ExternalDbConfig(BaseModel):
@@ -350,20 +350,64 @@ class ExternalQueryExecutor:
     def _create_engine(self) -> AsyncEngine:
         return create_async_engine(self.uri, pool_pre_ping=True, pool_size=1, max_overflow=0)
 
-    async def _prepare_connection(self, conn: Any) -> None:
+    async def _prepare_connection(
+        self, conn: Any, *, timeout_ms: int | None = None
+    ) -> None:
+        effective_timeout = int(timeout_ms if timeout_ms is not None else self.timeout_ms)
         if self.dialect == "mysql":
             await conn.execute(text(f"USE `{self.schema_name}`"))
             await conn.execute(text("SET TRANSACTION READ ONLY"))
             try:
                 await conn.execute(
-                    text(f"SET SESSION max_execution_time = {self.timeout_ms}")
+                    text(f"SET SESSION max_execution_time = {effective_timeout}")
                 )
             except Exception:
                 pass
         else:
             await conn.execute(text(f"SET LOCAL search_path TO {self.schema_name}"))
             await conn.execute(text("SET LOCAL TRANSACTION READ ONLY"))
-            await conn.execute(text(f"SET LOCAL statement_timeout = {self.timeout_ms}"))
+            await conn.execute(text(f"SET LOCAL statement_timeout = {effective_timeout}"))
+
+    async def probe_similar_values(
+        self,
+        table_name: str,
+        column_name: str,
+        patterns: list[str],
+        *,
+        row_count: int = 0,
+        limit: int = 8,
+        probe_timeout_ms: int = 1500,
+    ) -> list[str]:
+        """Probe distinct matching values on an external unindexed column with tight timeout."""
+        clean_patterns = [p for p in patterns if p][:6]
+        if not clean_patterns:
+            return []
+        sql = build_safe_probe_sql(
+            table_name,
+            column_name,
+            dialect=self.dialect,
+            row_count=row_count,
+            pattern_count=len(clean_patterns),
+            limit=limit,
+        )
+        params = {f"p{i}": pat for i, pat in enumerate(clean_patterns)}
+        effective_timeout = min(self.timeout_ms, max(100, int(probe_timeout_ms)))
+        engine = self._create_engine()
+        try:
+            async with engine.connect() as conn:
+                if self.dialect == "mysql":
+                    await self._prepare_connection(conn, timeout_ms=effective_timeout)
+                    async with conn.begin():
+                        rows = (await conn.execute(text(sql), params)).scalars().all()
+                else:
+                    async with conn.begin():
+                        await self._prepare_connection(conn, timeout_ms=effective_timeout)
+                        rows = (await conn.execute(text(sql), params)).scalars().all()
+            return [str(v).strip() for v in rows if v is not None and str(v).strip()]
+        except Exception:
+            return []
+        finally:
+            await engine.dispose()
 
     async def explain(self, sql: str) -> None:
         """Run EXPLAIN inside a read-only transaction on the external database."""

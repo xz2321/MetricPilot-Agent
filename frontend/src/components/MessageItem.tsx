@@ -1,4 +1,14 @@
-import { AlertTriangle, Bot, Clock, Info, Sparkles, User } from "lucide-react";
+import {
+  AlertTriangle,
+  Bot,
+  Clock,
+  Database,
+  FileSpreadsheet,
+  Info,
+  Server,
+  Sparkles,
+  User,
+} from "lucide-react";
 import type { ChatMessage, SavedReportDetail } from "../types/api";
 import { AgentStepRail } from "./AgentStepRail";
 import { ClarificationCard } from "./ClarificationCard";
@@ -12,6 +22,8 @@ interface MessageItemProps {
   knowledgeBaseId?: string;
   onConfirmClarification: (messageId: string, sessionId: string, value: string) => void;
   onFollowUp: (prompt: string) => void;
+  onSwitchKbAndRetry?: (kbId: string, query: string) => void;
+  onOpenDataHub?: (tab?: "upload" | "external-db") => void;
   onReportSaved?: (messageId: string, detail: SavedReportDetail) => void;
   onReportRefreshed?: (messageId: string, detail: SavedReportDetail) => void;
 }
@@ -22,6 +34,8 @@ export function MessageItem({
   knowledgeBaseId,
   onConfirmClarification,
   onFollowUp,
+  onSwitchKbAndRetry,
+  onOpenDataHub,
   onReportSaved,
   onReportRefreshed,
 }: MessageItemProps) {
@@ -96,9 +110,56 @@ export function MessageItem({
         )}
 
         {message.notice && (
-          <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
-            <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-            <span>{message.notice}</span>
+          <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 space-y-2">
+            <div className="flex items-start gap-2">
+              <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+              <span className="whitespace-pre-line leading-relaxed">{message.notice}</span>
+            </div>
+            {(Boolean(message.suggestedKbs?.length) || message.canUploadData) && (
+              <div className="flex flex-wrap items-center gap-1.5 pl-6">
+                {message.suggestedKbs?.map((kb) => (
+                  <button
+                    key={kb.kb_id}
+                    type="button"
+                    disabled={isBusy || !message.noticeOriginalQuery}
+                    onClick={() => {
+                      if (message.noticeOriginalQuery) {
+                        onSwitchKbAndRetry?.(kb.kb_id, message.noticeOriginalQuery);
+                      }
+                    }}
+                    title={
+                      kb.matched_tables?.length
+                        ? `匹配数据表：${kb.matched_tables.join(", ")}`
+                        : kb.description || ""
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-medium text-indigo-700 shadow-2xs transition hover:border-indigo-400 hover:bg-indigo-50 disabled:opacity-40"
+                  >
+                    <Database className="h-3 w-3" />
+                    切换到「{kb.kb_name}」重查
+                  </button>
+                ))}
+                {message.canUploadData && onOpenDataHub && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onOpenDataHub("upload")}
+                      className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-900 shadow-2xs transition hover:border-amber-400 hover:bg-amber-100/60"
+                    >
+                      <FileSpreadsheet className="h-3 w-3 text-emerald-600" />
+                      上传补充数据 (Excel/CSV)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenDataHub("external-db")}
+                      className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-900 shadow-2xs transition hover:border-amber-400 hover:bg-amber-100/60"
+                    >
+                      <Server className="h-3 w-3 text-indigo-600" />
+                      直连外部数据库
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
           </div>
         )}
 

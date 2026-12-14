@@ -18,7 +18,7 @@ from metric_pilot.db.models import (
     SessionModel,
     TableMetaModel,
 )
-from metric_pilot.security.sql_guard import validate_identifier
+from metric_pilot.security.sql_guard import build_safe_probe_sql, validate_identifier
 
 
 @dataclass(frozen=True)
@@ -329,10 +329,43 @@ class QueryExecutor:
         self.schema_name = validate_identifier(schema_name)
         self.timeout_ms = int(timeout_ms)
 
-    async def _prepare_readonly_tx(self) -> None:
+    async def _prepare_readonly_tx(self, *, timeout_ms: int | None = None) -> None:
+        effective_timeout = int(timeout_ms if timeout_ms is not None else self.timeout_ms)
         await self.session.execute(text(f"SET LOCAL search_path TO {self.schema_name}"))
         await self.session.execute(text("SET LOCAL TRANSACTION READ ONLY"))
-        await self.session.execute(text(f"SET LOCAL statement_timeout = {self.timeout_ms}"))
+        await self.session.execute(text(f"SET LOCAL statement_timeout = {effective_timeout}"))
+
+    async def probe_similar_values(
+        self,
+        table_name: str,
+        column_name: str,
+        patterns: list[str],
+        *,
+        row_count: int = 0,
+        limit: int = 8,
+        probe_timeout_ms: int = 1500,
+    ) -> list[str]:
+        """Probe distinct matching values on an unindexed text column with sampling & tight timeout."""
+        clean_patterns = [p for p in patterns if p][:6]
+        if not clean_patterns:
+            return []
+        sql = build_safe_probe_sql(
+            table_name,
+            column_name,
+            dialect="postgres",
+            row_count=row_count,
+            pattern_count=len(clean_patterns),
+            limit=limit,
+        )
+        params = {f"p{i}": pat for i, pat in enumerate(clean_patterns)}
+        effective_timeout = min(self.timeout_ms, max(100, int(probe_timeout_ms)))
+        try:
+            async with self.session.begin():
+                await self._prepare_readonly_tx(timeout_ms=effective_timeout)
+                rows = (await self.session.execute(text(sql), params)).scalars().all()
+            return [str(v).strip() for v in rows if v is not None and str(v).strip()]
+        except Exception:
+            return []
 
     async def explain(self, sql: str) -> None:
         """Run EXPLAIN on the validated SQL inside a read-only transaction."""

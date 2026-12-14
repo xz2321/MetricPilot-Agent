@@ -22,13 +22,22 @@ class SqlAgentState(TypedDict, total=False):
     metric_queries: list[str]
     value_terms: list[str]
     retrieval_context: str
+    retrieval_round: int
+    retrieved_tables: list[str]
+    table_date_bounds: dict[str, dict[str, str | None]]
+    probeable_text_columns: dict[str, dict[str, Any]]
 
     context_sufficient: bool
+    partial_sql: bool
     insufficient_reason: str
+    missing_concepts: list[str]
+    suggested_alternatives: list[str]
+    expanded_context_changed: bool
 
     sql: str
     sql_explanation: str
     validation_error: str | None
+    zero_row_probed: bool
     retry_count: int
     max_retries: int
 
