@@ -49,6 +49,18 @@ function makeSessionId() {
   return Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
 }
 
+function finalizeSteps(
+  steps: AgentStepEvent[] | undefined,
+  terminal: "done" | "error" = "done"
+): AgentStepEvent[] | undefined {
+  if (!steps) return steps;
+  return steps.map((s) =>
+    s.status === "running" || s.status === "retrying"
+      ? { ...s, status: terminal }
+      : s
+  );
+}
+
 export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [health, setHealth] = useState<HealthStatus | null>(null);
@@ -130,7 +142,7 @@ export default function App() {
     sessionId?: string | null;
     knowledgeBaseId?: string;
     resumeInput?: string | null;
-    mode?: "auto" | "report";
+    mode?: "auto" | "report" | "autonomous";
   }) => {
     const targetSessionId = params.sessionId ?? activeSessionId ?? makeSessionId();
     const targetKbId = params.knowledgeBaseId ?? selectedKbId;
@@ -300,6 +312,7 @@ export default function App() {
           ...msg,
           report: {
             report_id: evt.report_id,
+            report_kind: evt.report_kind,
             title: evt.title,
             subtitle: evt.subtitle,
             scope_note: evt.scope_note,
@@ -324,6 +337,16 @@ export default function App() {
             report: { ...prevReport, sections: nextSections },
           };
         });
+      } else if (evt.type === "report_anomalies") {
+        updateAssistant((msg) => ({
+          ...msg,
+          report: msg.report
+            ? {
+                ...msg.report,
+                anomalies: evt.anomalies || [],
+              }
+            : msg.report,
+        }));
       } else if (evt.type === "report_complete") {
         updateAssistant((msg) => ({
           ...msg,
@@ -334,6 +357,11 @@ export default function App() {
                 executive_summary: evt.executive_summary,
                 key_findings: evt.key_findings || [],
                 recommendations: evt.recommendations || [],
+                anomalies: evt.anomalies?.length ? evt.anomalies : msg.report.anomalies || [],
+                hypotheses: evt.hypotheses || [],
+                action_items: evt.action_items || [],
+                verification_stats: evt.verification_stats,
+                reflection_count: evt.reflection_count,
                 follow_up_suggestions: evt.follow_up_suggestions || [],
               }
             : msg.report,
@@ -363,6 +391,7 @@ export default function App() {
           ...msg,
           streaming: false,
           elapsedMs: evt.elapsed_ms,
+          steps: finalizeSteps(msg.steps, "done"),
         }));
       }
     };
@@ -387,10 +416,15 @@ export default function App() {
         updateAssistant((msg) => ({
           ...msg,
           streaming: false,
+          steps: finalizeSteps(msg.steps, "error"),
           error: err instanceof Error ? err.message : "请求异常",
         }));
       } else {
-        updateAssistant((msg) => ({ ...msg, streaming: false }));
+        updateAssistant((msg) => ({
+          ...msg,
+          streaming: false,
+          steps: finalizeSteps(msg.steps, "done"),
+        }));
       }
     } finally {
       setStreamingSessions((prev) => {
@@ -721,7 +755,15 @@ export default function App() {
             <EmptyState
               activeKb={activeKb}
               onSelectPrompt={(prompt, mode) =>
-                void runTurn({ displayUserText: prompt, query: prompt, mode })
+                void runTurn({
+                  displayUserText:
+                    prompt ||
+                    (mode === "autonomous"
+                      ? `对「${activeKb?.name || selectedKbId}」进行 AI 自主经营体检与深度诊断`
+                      : ""),
+                  query: prompt,
+                  mode,
+                })
               }
             />
           ) : (
@@ -778,6 +820,15 @@ export default function App() {
           streaming={streaming}
           reportMode={reportMode}
           onToggleReportMode={() => setReportMode((v) => !v)}
+          onRunAutonomous={(focusQuery) =>
+            void runTurn({
+              displayUserText:
+                focusQuery ||
+                `对「${activeKb?.name || selectedKbId}」进行 AI 自主经营体检与深度诊断`,
+              query: focusQuery,
+              mode: "autonomous",
+            })
+          }
           onSend={(q) => void runTurn({ displayUserText: q, query: q })}
           onStop={() => {
             if (activeSessionId) {

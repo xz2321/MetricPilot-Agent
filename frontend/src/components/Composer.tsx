@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowUp, Database, LayoutDashboard, Plug, Square } from "lucide-react";
+import { ArrowUp, Database, LayoutDashboard, Plug, Sparkles, Square } from "lucide-react";
 
 interface ComposerProps {
   kbName: string;
@@ -7,6 +7,7 @@ interface ComposerProps {
   streaming: boolean;
   reportMode: boolean;
   onToggleReportMode: () => void;
+  onRunAutonomous: (focusQuery: string) => void;
   onSend: (query: string) => void;
   onStop: () => void;
 }
@@ -17,6 +18,7 @@ export function Composer({
   streaming,
   reportMode,
   onToggleReportMode,
+  onRunAutonomous,
   onSend,
   onStop,
 }: ComposerProps) {
@@ -56,6 +58,20 @@ export function Composer({
           >
             <LayoutDashboard className="h-3 w-3" />
             一句话报表{reportMode ? "：已开启" : ""}
+          </button>
+          <button
+            type="button"
+            disabled={streaming || !kbName}
+            onClick={() => {
+              const focus = text.trim();
+              onRunAutonomous(focus);
+              if (focus) setText("");
+            }}
+            className="inline-flex items-center gap-1 rounded-full border border-violet-200 bg-violet-50 px-2.5 py-0.5 font-medium text-violet-700 transition hover:border-violet-400 hover:bg-violet-100 disabled:opacity-50"
+            title="无需提问：Agent 自主读取当前知识库，完成全局摸底、异常扫描、假设下钻验证并输出带证据链的经营诊断建议"
+          >
+            <Sparkles className="h-3 w-3" />
+            AI 自主体检
           </button>
           {enabledMcpCount > 0 && (
             <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 font-medium text-emerald-700">

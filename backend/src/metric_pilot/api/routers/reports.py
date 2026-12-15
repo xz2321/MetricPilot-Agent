@@ -18,6 +18,10 @@ from sqlalchemy import desc, select
 
 from metric_pilot.agents.analysis_agent import run_analysis_and_viz
 from metric_pilot.agents.report_agent import _extract_kpi_items
+from metric_pilot.analytics.diagnostics import (
+    compute_diagnosis_diff,
+    scan_deterministic_anomalies,
+)
 from metric_pilot.api.dependencies import get_app_settings, get_db_manager
 from metric_pilot.config.settings import Settings
 from metric_pilot.datasources.external_db import resolve_query_executor
@@ -55,6 +59,8 @@ class ReportExportRequest(BaseModel):
     executive_summary: str = ""
     key_findings: list[str] = Field(default_factory=list)
     recommendations: list[str] = Field(default_factory=list)
+    hypotheses: list[dict[str, Any]] = Field(default_factory=list)
+    action_items: list[dict[str, Any]] = Field(default_factory=list)
     sections: list[ReportExportSection] = Field(default_factory=list)
 
 
@@ -63,6 +69,7 @@ class SaveReportRequest(BaseModel):
 
     id: str | None = Field(default=None, max_length=64)
     report_id: str | None = Field(default=None, max_length=64)
+    report_kind: str = "standard"
     knowledge_base_id: str = Field(..., min_length=1, max_length=64)
     title: str = Field(..., min_length=1, max_length=256)
     subtitle: str = ""
@@ -72,6 +79,10 @@ class SaveReportRequest(BaseModel):
     executive_summary: str = ""
     key_findings: list[str] = Field(default_factory=list)
     recommendations: list[str] = Field(default_factory=list)
+    anomalies: list[str] = Field(default_factory=list)
+    hypotheses: list[dict[str, Any]] = Field(default_factory=list)
+    action_items: list[dict[str, Any]] = Field(default_factory=list)
+    verification_stats: dict[str, Any] | None = None
     follow_up_suggestions: list[str] = Field(default_factory=list)
     sections: list[dict[str, Any]] = Field(default_factory=list)
 
@@ -82,6 +93,7 @@ class SavedReportSummary(BaseModel):
     id: str
     knowledge_base_id: str
     kb_name: str = ""
+    report_kind: str = "standard"
     title: str
     subtitle: str = ""
     section_count: int = 0
@@ -222,6 +234,7 @@ async def list_saved_reports(
                 id=row.id,
                 knowledge_base_id=row.knowledge_base_id,
                 kb_name=str((row.report_json or {}).get("kb_name") or ""),
+                report_kind=str((row.report_json or {}).get("report_kind") or "standard"),
                 title=row.title,
                 subtitle=row.subtitle,
                 section_count=len((row.report_json or {}).get("sections") or []),
@@ -252,6 +265,7 @@ async def save_report(
             kb_name = body.kb_name or kb.name
             report_payload = {
                 "report_id": body.report_id or report_id,
+                "report_kind": body.report_kind or "standard",
                 "saved_report_id": report_id,
                 "knowledge_base_id": body.knowledge_base_id,
                 "kb_name": kb_name,
@@ -263,6 +277,10 @@ async def save_report(
                 "executive_summary": body.executive_summary,
                 "key_findings": body.key_findings,
                 "recommendations": body.recommendations,
+                "anomalies": body.anomalies,
+                "hypotheses": body.hypotheses,
+                "action_items": body.action_items,
+                "verification_stats": body.verification_stats,
                 "follow_up_suggestions": body.follow_up_suggestions,
                 "sections": clean_sections,
             }
@@ -338,10 +356,13 @@ async def refresh_saved_report(
         if scope is None:
             raise HTTPException(status_code=404, detail="关联的知识库不存在")
 
+    prev_report = dict(current_report)
     sections = list(current_report.get("sections") or [])
     refreshed_sections = await refresh_saved_report_sections(
         db_manager, settings, scope, sections
     )
+    refreshed_anomalies = scan_deterministic_anomalies(refreshed_sections)
+    refresh_diff = compute_diagnosis_diff(prev_report, refreshed_sections, refreshed_anomalies)
 
     elapsed_ms = max(1, int((time.perf_counter() - started) * 1000))
     now = datetime.now(timezone.utc)
@@ -351,6 +372,9 @@ async def refresh_saved_report(
     current_report["generated_at"] = now_display
     current_report["last_refreshed_at"] = now.isoformat()
     current_report["refresh_elapsed_ms"] = elapsed_ms
+    current_report["refresh_diff"] = refresh_diff
+    if current_report.get("report_kind") == "autonomous_diagnosis" and refreshed_anomalies:
+        current_report["anomalies"] = refreshed_anomalies
 
     async with db_manager.session() as session:
         async with session.begin():
@@ -428,6 +452,22 @@ async def export_report_xlsx(body: ReportExportRequest) -> Response:
         summary_ws.cell(row=r_idx, column=2).fill = header_fill
         for idx, finding in enumerate(body.key_findings, start=1):
             summary_ws.append([f"{idx}", finding])
+
+    if body.hypotheses:
+        summary_ws.append([])
+        r_idx = summary_ws.max_row + 1
+        summary_ws.cell(row=r_idx, column=1, value="自主假设验证").font = header_font
+        summary_ws.cell(row=r_idx, column=1).fill = header_fill
+        summary_ws.cell(row=r_idx, column=2, value="裁定与证据").font = header_font
+        summary_ws.cell(row=r_idx, column=2).fill = header_fill
+        for h in body.hypotheses:
+            verdict = str(h.get("verdict") or "")
+            summary_ws.append(
+                [
+                    f"[{verdict}] {h.get('hypothesis', '')}",
+                    str(h.get("evidence_summary") or ""),
+                ]
+            )
 
     if body.recommendations:
         summary_ws.append([])

@@ -1,9 +1,9 @@
-import { BarChart3, HelpCircle, LayoutDashboard, Search } from "lucide-react";
+import { BarChart3, LayoutDashboard, Search, Sparkles } from "lucide-react";
 import type { KnowledgeBaseSummary } from "../types/api";
 
 interface EmptyStateProps {
   activeKb: KnowledgeBaseSummary | undefined;
-  onSelectPrompt: (prompt: string, mode?: "auto" | "report") => void;
+  onSelectPrompt: (prompt: string, mode?: "auto" | "report" | "autonomous") => void;
 }
 
 const STARTER_PROMPTS: Array<{
@@ -11,20 +11,21 @@ const STARTER_PROMPTS: Array<{
   tag: string;
   title: string;
   prompt: string;
-  mode?: "auto" | "report";
+  mode?: "auto" | "report" | "autonomous";
 }> = [
   {
+    icon: Sparkles,
+    tag: "AI 自主体检 · 无需提问",
+    title: "自主分析当前知识库，发现异动并给出诊断建议",
+    prompt: "",
+    mode: "autonomous",
+  },
+  {
     icon: LayoutDashboard,
-    tag: "一句话报表 · 推荐",
+    tag: "一句话报表",
     title: "一键生成 2025 全渠道经营复盘看板",
     prompt: "生成一份2025年全渠道零售年度经营复盘报表，涵盖核心KPI、月度趋势、渠道表现及品类结构",
     mode: "report",
-  },
-  {
-    icon: BarChart3,
-    tag: "趋势与绘图",
-    title: "2025年各月成交总额与订单数趋势",
-    prompt: "按月查看2025年成交总额(GMV)和订单数的销售趋势",
   },
   {
     icon: Search,
@@ -33,10 +34,10 @@ const STARTER_PROMPTS: Array<{
     prompt: "为什么2025年3月成交总额出现明显下滑？请按渠道和品类拆解原因",
   },
   {
-    icon: HelpCircle,
-    tag: "交互追问",
-    title: "体验模糊提问下的 HITL 澄清",
-    prompt: "帮我分析一下数据",
+    icon: BarChart3,
+    tag: "趋势与绘图",
+    title: "2025年各月成交总额与订单数趋势",
+    prompt: "按月查看2025年成交总额(GMV)和订单数的销售趋势",
   },
 ];
 
@@ -71,7 +72,7 @@ export function EmptyState({ activeKb, onSelectPrompt }: EmptyStateProps) {
                 {item.title}
               </div>
               <div className="mt-1 line-clamp-1 text-xs text-slate-400">
-                {item.prompt}
+                {item.prompt || "自动全局摸底 → 异常扫描 → 假设下钻验证 → 输出 P0/P1 行动建议"}
               </div>
             </button>
           );

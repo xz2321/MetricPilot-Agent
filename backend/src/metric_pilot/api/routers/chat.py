@@ -68,10 +68,11 @@ async def chat_stream(
                 )
                 return
 
+            default_autonomous_query = f"对「{catalog['name']}」进行 AI 自主经营体检与深度诊断"
             user_text = (
                 body.resume_input.strip()
                 if body.resume_input and body.resume_input.strip()
-                else body.query.strip()
+                else (body.query.strip() or default_autonomous_query)
             )
             recent_history: list[dict[str, str]] = []
             try:
@@ -112,6 +113,7 @@ async def chat_stream(
                     clarification_round=0,
                     max_clarification_rounds=2,
                     report_mode=(body.mode == "report"),
+                    autonomous_mode=(body.mode == "autonomous"),
                 )
 
             async for chunk in orchestrator_graph.astream(
@@ -202,6 +204,7 @@ async def chat_stream(
                 elif etype == "report_blueprint":
                     assistant_payload["report"] = {
                         "report_id": chunk.get("report_id"),
+                        "report_kind": chunk.get("report_kind", "standard"),
                         "knowledge_base_id": chunk.get("knowledge_base_id")
                         or body.knowledge_base_id,
                         "title": chunk.get("title", "智能分析报表"),
@@ -233,12 +236,26 @@ async def chat_stream(
                         else:
                             sections_list.append(stored_sec)
                         rep["sections"] = sections_list
+                elif etype == "report_anomalies":
+                    rep = assistant_payload.get("report")
+                    if isinstance(rep, dict):
+                        rep["anomalies"] = list(chunk.get("anomalies") or [])
                 elif etype == "report_complete":
                     rep = assistant_payload.get("report")
                     if isinstance(rep, dict):
                         rep["executive_summary"] = chunk.get("executive_summary", "")
                         rep["key_findings"] = list(chunk.get("key_findings") or [])
                         rep["recommendations"] = list(chunk.get("recommendations") or [])
+                        if chunk.get("anomalies"):
+                            rep["anomalies"] = list(chunk.get("anomalies") or [])
+                        if chunk.get("hypotheses"):
+                            rep["hypotheses"] = list(chunk.get("hypotheses") or [])
+                        if chunk.get("action_items"):
+                            rep["action_items"] = list(chunk.get("action_items") or [])
+                        if chunk.get("verification_stats"):
+                            rep["verification_stats"] = dict(chunk.get("verification_stats") or {})
+                        if chunk.get("reflection_count") is not None:
+                            rep["reflection_count"] = int(chunk.get("reflection_count") or 0)
                         rep["follow_up_suggestions"] = list(
                             chunk.get("follow_up_suggestions") or []
                         )

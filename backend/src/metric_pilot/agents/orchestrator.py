@@ -14,6 +14,7 @@ from langgraph.runtime import Runtime
 from langgraph.types import interrupt
 
 from metric_pilot.agents.analysis_agent import run_analysis_and_viz
+from metric_pilot.agents.autonomous_agent import run_autonomous_diagnosis
 from metric_pilot.agents.mcp_agent import run_mcp_react_agent
 from metric_pilot.agents.orchestrator_prompts import (
     MCP_FALLBACK_GATE_SYSTEM,
@@ -63,6 +64,7 @@ class OrchestratorState(TypedDict, total=False):
     clarification_round: int
     max_clarification_rounds: int
     report_mode: bool
+    autonomous_mode: bool
 
     intent: str
     rewritten_query: str
@@ -218,6 +220,31 @@ async def supervisor_route(
     )
     enabled_mcp = list(state.get("enabled_mcp_tools") or [])
     report_mode = bool(state.get("report_mode", False))
+    autonomous_mode = bool(state.get("autonomous_mode", False))
+
+    if autonomous_mode:
+        rewritten = query or "全面自主探索并深度诊断当前知识库数据"
+        writer(
+            {
+                "type": "agent_step",
+                "agent": "supervisor",
+                "step": "意图识别与任务规划",
+                "status": "done",
+                "intent": "autonomous_diagnosis",
+                "ambiguity_level": "clear",
+                "model_tier": "fast",
+            }
+        )
+        return {
+            "intent": "autonomous_diagnosis",
+            "rewritten_query": rewritten,
+            "ambiguity_level": "clear",
+            "assumption_note": "",
+            "sub_queries": [],
+            "builtin_tool_calls": [],
+            "use_mcp": False,
+            "direct_reply": "",
+        }
 
     llm = runtime.context.get("fast_llm") or runtime.context["llm"]
     try:
@@ -890,6 +917,13 @@ async def report_node(
     return await run_report_pipeline(state, runtime)
 
 
+async def autonomous_node(
+    state: OrchestratorState, runtime: Runtime[OrchestratorContext]
+) -> dict[str, Any]:
+    """Run autonomous multi-stage data exploration, hypothesis testing, and diagnosis."""
+    return await run_autonomous_diagnosis(state, runtime)
+
+
 def _route_after_supervisor(state: OrchestratorState) -> str:
     intent = state.get("intent", "data_query")
     if intent == "clarify":
@@ -898,6 +932,8 @@ def _route_after_supervisor(state: OrchestratorState) -> str:
         return "direct_reply_node"
     if intent == "tool_only":
         return "builtin_tool_node"
+    if intent == "autonomous_diagnosis":
+        return "autonomous_node"
     if intent == "report_generation":
         return "report_node"
     if intent == "data_query":
@@ -917,6 +953,7 @@ def build_orchestrator_graph(checkpointer: BaseCheckpointSaver[Any] | None = Non
     builder.add_node("builtin_tool_node", builtin_tool_node)
     builder.add_node("fast_sql_node", fast_sql_node)
     builder.add_node("report_node", report_node)
+    builder.add_node("autonomous_node", autonomous_node)
     builder.add_node("run_specialists_node", run_specialists_node)
     builder.add_node("analyze_and_viz_node", analyze_and_viz_node)
     builder.add_node("synthesize_node", synthesize_node)
@@ -931,6 +968,7 @@ def build_orchestrator_graph(checkpointer: BaseCheckpointSaver[Any] | None = Non
             "builtin_tool_node": "builtin_tool_node",
             "fast_sql_node": "fast_sql_node",
             "report_node": "report_node",
+            "autonomous_node": "autonomous_node",
             "run_specialists_node": "run_specialists_node",
         },
     )
@@ -939,6 +977,7 @@ def build_orchestrator_graph(checkpointer: BaseCheckpointSaver[Any] | None = Non
     builder.add_edge("builtin_tool_node", END)
     builder.add_edge("fast_sql_node", END)
     builder.add_edge("report_node", END)
+    builder.add_edge("autonomous_node", END)
     builder.add_edge("run_specialists_node", "analyze_and_viz_node")
     builder.add_edge("analyze_and_viz_node", "synthesize_node")
     builder.add_edge("synthesize_node", END)

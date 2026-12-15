@@ -263,3 +263,57 @@ def test_saved_reports_404_and_kb_guard(monkeypatch: Any) -> None:
         json={"knowledge_base_id": "non_existent_kb", "title": "测试", "sections": []},
     )
     assert bad_create.status_code == 404
+
+
+def test_saved_autonomous_report_refresh_computes_diff(monkeypatch: Any) -> None:
+    client, _db, _exec = _build_client(monkeypatch)
+    save_resp = client.post(
+        "/api/reports",
+        json={
+            "knowledge_base_id": "retail_demo",
+            "report_kind": "autonomous_diagnosis",
+            "title": "零售自主体检档案",
+            "anomalies": ["旧异动信号"],
+            "hypotheses": [
+                {"id": "hyp_1", "hypothesis": "渠道异常", "verdict": "confirmed", "evidence_summary": "已核验"}
+            ],
+            "action_items": [
+                {"priority": "P0", "title": "止血", "target": "抖音", "rationale": "高退款", "expected_impact": "降损"}
+            ],
+            "sections": [
+                {
+                    "id": "kpi_1",
+                    "title": "核心KPI",
+                    "kind": "kpi",
+                    "span": "full",
+                    "sub_query": "汇总GMV",
+                    "status": "done",
+                    "sql": "SELECT SUM(gmv) AS gmv FROM fact_orders",
+                    "kpis": [{"key": "gmv", "label": "成交总额 (GMV)", "value": "200,000", "raw_value": 200000.0}],
+                },
+                {
+                    "id": "trend_1",
+                    "title": "月度趋势",
+                    "kind": "chart",
+                    "span": "full",
+                    "sub_query": "按月趋势",
+                    "status": "done",
+                    "sql": "SELECT month, gmv FROM fact_orders",
+                },
+            ],
+        },
+    )
+    assert save_resp.status_code == 201
+    report_id = save_resp.json()["id"]
+
+    list_items = client.get("/api/reports").json()
+    assert list_items[0]["report_kind"] == "autonomous_diagnosis"
+
+    refresh_resp = client.post(f"/api/reports/{report_id}/refresh")
+    assert refresh_resp.status_code == 200
+    rep = refresh_resp.json()["report"]
+    assert rep["report_kind"] == "autonomous_diagnosis"
+    assert rep["hypotheses"][0]["verdict"] == "confirmed"
+    assert rep["action_items"][0]["priority"] == "P0"
+    assert rep["refresh_diff"]["kpi_deltas"][0]["delta"] == 105000.0
+    assert rep["refresh_diff"]["resolved_anomalies"] == ["旧异动信号"]

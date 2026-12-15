@@ -37,14 +37,14 @@ class ChatRequest(BaseModel):
     knowledge_base_id: str = Field(..., min_length=1, max_length=64)
     session_id: str | None = Field(default=None, max_length=64)
     resume_input: str | None = Field(default=None, max_length=2000)
-    mode: Literal["auto", "report"] = "auto"
+    mode: Literal["auto", "report", "autonomous"] = "auto"
     mcp_server: McpServerConfig | None = None
 
     @model_validator(mode="after")
     def _validate_query_or_resume(self) -> "ChatRequest":
         has_query = bool(self.query.strip())
         has_resume = bool(self.resume_input and self.resume_input.strip())
-        if not has_query and not has_resume:
+        if not has_query and not has_resume and self.mode != "autonomous":
             raise ValueError("query 与 resume_input 不能同时为空")
         if has_resume and not self.session_id:
             raise ValueError("恢复追问时必须提供 session_id")

@@ -182,7 +182,14 @@ export function Sidebar({
                       }}
                       className="min-w-0 flex-1 px-2.5 py-2 text-left"
                     >
-                      <div className="truncate text-xs font-medium">{rep.title}</div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-xs font-medium">{rep.title}</span>
+                        {rep.report_kind === "autonomous_diagnosis" && (
+                          <span className="shrink-0 rounded bg-violet-100 px-1.5 py-0.5 text-[9px] font-semibold text-violet-700">
+                            自主体检
+                          </span>
+                        )}
+                      </div>
                       <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-slate-400">
                         <span>{rep.section_count} 卡</span>
                         <span>·</span>

@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 
+from metric_pilot.agents.analysis_agent import _clean_chart_title
 from metric_pilot.analytics.attribution import (
     analyze_breakdown,
     analyze_period_attribution,
@@ -149,3 +150,137 @@ def test_build_chart_spec_variants():
     )
     assert quarterly_dual.chart_type == "dual_axis"
     assert len(quarterly_dual.echarts_option["yAxis"]) == 2
+
+
+def test_build_chart_spec_time_dimension_pivot():
+    months = ["2025-02", "2025-03", "2025-04"]
+    channels = ["抖音直播间", "天猫旗舰店", "京东自营旗舰店", "微信小程序", "城市旗舰店", "区域加盟店"]
+    rows = [
+        {
+            "channel_name": ch,
+            "month": m,
+            "gmv": 10000.0 + idx * 500 + m_idx * 200,
+            "order_count": 20 + idx,
+        }
+        for m_idx, m in enumerate(months)
+        for idx, ch in enumerate(channels)
+    ]
+    spec = build_chart_spec(
+        rows,
+        ["channel_name", "month", "gmv", "order_count"],
+        title="2025年3月业绩洼地：渠道月度贡献对比",
+    )
+    assert spec.chart_type == "grouped_bar"
+    assert spec.echarts_option["xAxis"]["data"] == months
+    assert len(spec.echarts_option["series"]) == 6
+    assert {s["name"] for s in spec.echarts_option["series"]} == set(channels)
+
+
+def test_build_chart_spec_multidim_top10_and_dual_axis():
+    rows = [
+        {
+            "channel_name": f"渠道{i // 4 + 1}",
+            "category": f"品类{i % 4 + 1}",
+            "order_count": 15 + i,
+            "gmv": 12000.0 - i * 300,
+            "refund_amount": 3000.0 - i * 100,
+            "refund_rate": round(40.0 - i * 1.2, 2),
+        }
+        for i in range(23)
+    ]
+    spec = build_chart_spec(
+        rows,
+        ["channel_name", "category", "order_count", "gmv", "refund_amount", "refund_rate"],
+        title="2025年3月退款率异常：渠道×品类下钻",
+    )
+    assert spec.chart_type == "dual_axis"
+    assert len(spec.echarts_option["xAxis"]["data"]) == 10
+    assert " · " in spec.echarts_option["xAxis"]["data"][0]
+    assert [s["name"] for s in spec.echarts_option["series"]] == [
+        "refund_amount",
+        "refund_rate",
+    ]
+    assert "前 10 项" in spec.echarts_option["title"]["subtext"]
+
+
+def test_build_chart_spec_single_metric_top10_cap():
+    rows = [{"sku_name": f"商品{i}", "gmv": 5000.0 - i * 100} for i in range(15)]
+    spec = build_chart_spec(rows, ["sku_name", "gmv"], title="商品GMV排行")
+    assert spec.chart_type == "bar"
+    assert len(spec.echarts_option["xAxis"]["data"]) == 10
+    assert "前 10 项" in spec.echarts_option["title"]["subtext"]
+
+
+def test_clean_chart_title_preserves_full_text_without_ellipsis():
+    long_query = "按销售渠道×商品品类统计2025年GMV、净销售额、毛利额、毛利率、退款率和订单数，识别各渠道的贡献差异"
+    cleaned = _clean_chart_title(f"  {long_query}  ")
+    assert cleaned == long_query
+    assert "…" not in cleaned
+
+
+def test_chart_metric_focus_avoids_refund_hijack_and_sorts_top10():
+    # Margin-focused card that mentions refund_rate in column list should still pick gross_profit + gross_margin
+    margin_rows = [
+        {
+            "category": f"品类{i}",
+            "region": "华东",
+            "gmv": 20000.0 + i * 100,
+            "gross_profit": 10000.0 + i * 500,
+            "gross_margin": 52.0 + i * 0.3,
+            "refund_rate_pct": 2.1,
+        }
+        for i in range(12)
+    ]
+    margin_spec = build_chart_spec(
+        margin_rows,
+        ["category", "region", "gmv", "gross_profit", "gross_margin", "refund_rate_pct"],
+        title="按商品品类、会员等级统计2025年GMV、毛利额、毛利率和退款率",
+        query_hint="请基于「高毛利品类×会员区域交叉渗透机会」继续深入下钻",
+    )
+    assert margin_spec.chart_type == "dual_axis"
+    assert [s["name"] for s in margin_spec.echarts_option["series"]] == [
+        "gross_profit",
+        "gross_margin",
+    ]
+
+    # General multi-period channel comparison mentioning refund_rate should pick GMV instead of refund_rate
+    months = ["2025-02", "2025-03", "2025-04"]
+    channels = ["抖音直播间", "天猫旗舰店"]
+    pivot_rows = [
+        {
+            "channel_name": ch,
+            "month": m,
+            "gmv": 30000.0 if ch == "抖音直播间" else 25000.0,
+            "refund_rate_pct": 12.5,
+        }
+        for m in months
+        for ch in channels
+    ]
+    pivot_spec = build_chart_spec(
+        pivot_rows,
+        ["channel_name", "month", "gmv", "refund_rate_pct"],
+        title="查询2025年2-4月各销售渠道月度GMV、毛利率、退款率",
+        query_hint="请基于「2025年3月业绩洼地：渠道月度贡献对比」继续深入下钻",
+    )
+    assert pivot_spec.chart_type == "grouped_bar"
+    assert pivot_spec.echarts_option["yAxis"]["name"] == "gmv"
+
+    # Unsorted 24 rows should sort descending by GMV before slicing Top 10
+    unsorted_rows = [
+        {
+            "channel_name": f"渠道{i // 4}",
+            "category": f"品类{i % 4}",
+            "gmv": float((i * 7) % 24) * 1000.0,
+            "refund_rate_pct": 3.0,
+        }
+        for i in range(24)
+    ]
+    top_spec = build_chart_spec(
+        unsorted_rows,
+        ["channel_name", "category", "gmv", "refund_rate_pct"],
+        title="按销售渠道×商品品类统计2025年GMV和退款率",
+    )
+    top_gmv = top_spec.echarts_option["series"][0]["data"]
+    assert len(top_gmv) == 10
+    assert top_gmv[0] == 23000.0
+    assert top_gmv == sorted(top_gmv, reverse=True)

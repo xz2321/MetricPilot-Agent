@@ -15,13 +15,14 @@
 
 MetricPilot-Agent 是一套从零构建的企业级智能数据分析与问数引擎，打通「**多路元数据召回 → SQL 生成与自修正 → 确定性统计与归因 → 交互式图表 → HITL 歧义追问 → 自助数据接入与知识库在线治理**」完整闭环：
 
-- **Multi-Agent 混合编排与快慢模型分层提速**：Supervisor 总控（多轮上下文改写 + 二级歧义分级 + `fast_sql` / `complex_analysis` / `report` / `tool_only` / `chitchat` 分流 + 入口写操作/注入拦截）+ SQL Agent（三路元数据召回与 `EXPLAIN` 自修正）+ 确定性统计与 ECharts 绘图 Agent + 内置工具与受控 MCP ReAct Agent + 数字一致性防幻觉 Synthesizer；通过 `LLM_FAST_MODEL`（如 `deepseek-chat`）承担路由、蓝图规划与首轮 SQL 生成，强模型（`LLM_MODEL`）专注 SQL 修复与深度综合洞察，实测 4 卡经营报表生成从 `164.3s` 降至 `39.9s`（提速约 `4.1×`）。
+- **AI 自主经营体检与深度诊断（Autonomous Analyst Agent）**：支持零提问一键发起 **5 阶段自主分析闭环**（`analyst_profiler` 画像规划 → `analyst_scanner` 并发摸底 + 纯 Python **IQR / Z-Score / 帕累托 80/20 / 跨期归因**异动扫描 → `analyst_hypothesizer` 提出可证伪假设 → `analyst_verifier` 并发下钻验证 → 触发式有界多跳反思 `analyst_reflector` 顺藤摸瓜深挖 SKU/活动 → `analyst_synthesizer` 输出 `已证实/部分成立/已证伪` 裁定与 **P0/P1/P2** 建议 + **Python 数字防幻觉核验（Fidelity Score）**）；前端支持实时异动预警条、阶段分组折叠轨迹、假设一键定位证据卡与行动建议一键深挖。
+- **Multi-Agent 混合编排与快慢模型分层提速**：Supervisor 总控（多轮上下文改写 + 二级歧义分级 + `fast_sql` / `complex_analysis` / `report` / `autonomous` / `tool_only` / `chitchat` 分流 + 入口写操作/注入拦截）+ SQL Agent（三路元数据召回与 `EXPLAIN` 自修正）+ 确定性统计与 ECharts 绘图 Agent + 内置工具与受控 MCP ReAct Agent + 数字一致性防幻觉 Synthesizer；通过 `LLM_FAST_MODEL`（如 `deepseek-chat`）承担路由、蓝图规划与首轮 SQL 生成，强模型（`LLM_MODEL`）专注 SQL 修复与深度综合洞察，实测 4 卡经营报表生成从 `164.3s` 降至 `39.9s`（提速约 `4.1×`）。
 - **CRAG 扩召回、空结果自愈与缺数容错闭环**：混合检索自动沿外键 1-hop 扩散补全维度表；首轮判定上下文不足时自动触发 1 轮 CRAG 扩召回并升级强模型重生成；针对 `0` 行结果与单行 `NULL`/`0` 值聚合结果自动执行**时间越界识别**、**低阈值枚举重召回**与**高基数文本列受控采样**自修正；面对半缺半有复合提问先交付可算部分图表与结论，缺数部分明确说明并提供**跨知识库一键切换重查**、**上传补数/外库直连快捷入口**及**快模型门控自动回退外部 MCP 兜底**。
 - **一句话智能报表（Report Mode）**：「一句话报表」模式下自动规划 3~4 张互补分析卡片（顶部核心 KPI + 趋势走势 + 结构对比 + 排行明细），跨卡片统一口径与时间范围，并发执行 SQL 并流式渐进渲染看板，支持单卡下钻追问、多 Sheet 美化 Excel（`.xlsx`）导出、PDF 打印与全屏演示。
-- **我的常用报表与秒级零模型刷新**：支持将任意已生成的分析报表收藏至侧边栏「我的常用报表」持久化保存；点击「刷新数据」直接跳过大模型与向量检索，经 `sqlglot` 二次安全校验后并发重跑全部卡片 SQL 并重算 KPI 与 ECharts 配置，**0 次 LLM 调用**、实测 4 卡全量刷新耗时仅 `0.07s ~ 0.14s`；同时支持纯前端零请求一键切换图表视图（自动 / 柱状 / 折线 / 环形）。
+- **我的常用报表与秒级零模型刷新**：支持将任意已生成的分析报表或「自主体检档案」收藏至侧边栏「我的常用报表」持久化保存；点击「刷新数据」直接跳过大模型与向量检索，经 `sqlglot` 二次安全校验后并发重跑全部卡片 SQL 并重算 KPI、ECharts 配置与**复查对比（本次 vs 上次刷新 KPI 涨跌及新增/消除异动）**，**0 次 LLM 调用**、实测 `0.07s ~ 0.63s` 完成全量刷新；同时支持纯前端零请求一键切换图表视图（自动 / 柱状 / 折线 / 环形）。
 - **自动时间感知与内置时间工具**：每次对话自动向编排节点与 SQL Agent 注入当前系统日期/时间/星期，并内置 `get_current_time` 与 `resolve_relative_date_range` 工具，直接响应时间查询并精确锚定“上个月 / 本周 / 去年”等相对时间口径。
 - **人机协同追问（HITL）**：基于原生异步 `PostgresCheckpointSaver` 与 LangGraph `interrupt()` / `Command(resume=...)`，面对阻塞性歧义暂停并推送可点击选项卡片，用户确认后从断点续跑，且历史会话回放时自动标记已选择项。
-- **确定性分析与自动绘图**：Python 确定性函数完成缺失周期零填充、环比增速（MoM）、峰谷/异常拐点检测与跨期维度归因，自动生成 ECharts 配置（折线图 / 柱线双轴图 / 柱状图 / 分组柱图 / 环形饼图）与 PNG 导出。
+- **确定性分析与自动绘图**：Python 确定性函数完成缺失周期零填充、环比增速（MoM）、IQR/Z-Score 离群与帕累托集中度扫描、跨期维度归因以及诊断报告**数字忠实度核验（Fidelity Verifier）**；自动按主题优选主指标与 Top 10 降序切分，生成无重叠独立标题栏、多维两行 X 轴标签的 ECharts 配置（折线图 / 柱线双轴图 / 柱状图 / 多维度分组柱图 / 环形饼图）与 PNG 导出。
 - **全屏数据中心与知识库在线编辑**：支持 **Excel（多 Sheet）/ CSV（UTF-8/GBK 自动探测）上传** 与 **外部 PostgreSQL / MySQL 只读直连**；支持**知识库在线编辑**（含内置数仓 `local_dw` 表字段物理类型校验与同步变更）、跨知识库字段主键隔离、以及失败上传任务保留目标知识库原子重试。
 - **多会话并发流式与完整轨迹持久化**：前端支持多会话互不阻塞的并发 SSE 流式输出与按会话独立终止；后端完整持久化 SQL、结果表（最多 200 行）、图表配置、工具执行轨迹（`agent` / 参数 / 返回值）、追问卡片、提示与错误信息，并支持会话删除。
 - **双向 MCP（`mcp 2.x`）**：内置 SSRF 防护的 MCP 客户端供智能体调用外部工具；同时通过 `MCPServer` 在 `/mcp` 暴露 `list_knowledge_bases`、`query_data`、`analyze_question` 工具与 `kb://{kb_id}/schema` 只读资源。
@@ -46,8 +47,17 @@ MetricPilot-Agent 是一套从零构建的企业级智能数据分析与问数�
 ### 5. 一句话智能报表：多卡经营复盘看板与 Excel/PDF 导出
 ![一句话智能报表：多卡经营复盘看板与 Excel/PDF 导出](docs/screenshots/05-one-sentence-report.png)
 
-### 6. 我的常用报表：0.07s 零模型并发刷新与一键切图
-![我的常用报表：0.07s 零模型并发刷新与一键切图](docs/screenshots/06-saved-report-fast-refresh.png)
+### 6. 我的常用报表 & 体检档案：零模型并发刷新与复查对比
+![我的常用报表与体检档案零模型并发刷新](docs/screenshots/06-saved-report-fast-refresh.png)
+
+### 7. AI 自主经营体检：无提问全局扫描与实时异动预警
+![AI 自主经营体检总览与实时异动预警扫描](docs/screenshots/07-autonomous-diagnosis-dashboard.png)
+
+### 8. 自主假设验证、多跳深挖、数字防幻觉核验与 P0-P2 行动建议
+![自主假设验证与 P0-P2 优先级行动建议](docs/screenshots/08-autonomous-hypotheses-actions.png)
+
+### 9. CRAG 缺数容错：部分交付图表结论与跨知识库一键重查
+![CRAG 部分交付与跨知识库一键重查](docs/screenshots/09-crag-partial-cross-kb.png)
 
 ---
 
@@ -69,6 +79,7 @@ flowchart TD
         Router["Supervisor / Router (Fast LLM)<br/>系统时间注入 · 多轮改写 · 歧义分级 · 复杂度/报表路由"]
         Clarify["HITL interrupt()<br/>结构化选项追问 (上限 2 轮)"]
         ReportAgent["Report Agent<br/>蓝图规划(Fast) → 并发多卡 SQL+Viz → 摘要合成(Strong)"]
+        AutoAgent["Autonomous Analyst Agent<br/>摸底扫描 → 确定性异动 → 假设下钻 → 反思深挖 → 防幻觉核验"]
         SQLAgent["SQL Agent (快写强修)<br/>表/列/指标/枚举四维混合检索 · sqlglot 护栏 · EXPLAIN 自修正"]
         ToolAgent["Builtin & MCP Tool Agent<br/>内置时间工具 + SSRF 防护外部 MCP ReAct"]
         VizAgent["Analysis & Viz Agent<br/>缺失周期补齐 · 环比/异常归因 · ECharts Spec"]
@@ -94,10 +105,12 @@ flowchart TD
     Router -->|阻塞歧义| Clarify
     Clarify -->|用户确认 resume| Router
     Router -->|一句话报表| ReportAgent
+    Router -->|AI 自主体检| AutoAgent
     Router -->|Fast Path 简单取数| SQLAgent
     Router -->|复杂分析/归因 并行扇出| SQLAgent
     Router -->|时间查询 / 外部工具| ToolAgent
     ReportAgent -->|并发多卡子查询| SQLAgent
+    AutoAgent -->|多轮并发下钻与反思追查| SQLAgent
     ReportsAPI -->|零模型并发 SQL 刷新| DWSchema
     ReportsAPI -->|零模型并发 SQL 刷新| ExtDB
     ReportsAPI <--> AppSchema
@@ -128,17 +141,17 @@ metric-pilot/
 │   │   ├── retrieval/       # 可插拔 Embedding + PG 混合检索 (pgvector + pg_trgm)
 │   │   ├── datasources/     # CSV/XLSX 解析器 + 外部 MySQL/PG 连接与执行器
 │   │   ├── ingestion/       # Profiler 画像、LLM 增强、原子发布/编辑、异步任务队列
-│   │   ├── analytics/       # 确定性时序、跨期归因与 ECharts Spec 构建器
+│   │   ├── analytics/       # 确定性时序、跨期归因、异常诊断/数字核验 (diagnostics) 与 ECharts 构建器
 │   │   ├── tools/           # 内置时间工具与系统时间 Prompt 注入
 │   │   ├── mcp/             # SSRF 防护、MCP Client、MCPServer (/mcp)
-│   │   ├── agents/          # SQL Agent、Report Agent、MCP ReAct Agent、Analysis Agent、Orchestrator
+│   │   ├── agents/          # SQL Agent、Autonomous Analyst Agent、Report Agent、MCP ReAct、Orchestrator
 │   │   ├── api/             # FastAPI 路由（含 /api/reports 常用报表与零模型刷新）、SSE 与依赖注入
-│   │   └── scripts/         # 原创零售数据生成器 (seed_demo) 与评测器 (evaluate)
-│   └── tests/               # 单元测试与 API 冒烟测试 (115 cases)
+│   │   └── scripts/         # 原创零售数据生成器 (seed_demo)、全链路评测 (evaluate) 与自主分析评测 (eval_autonomous)
+│   └── tests/               # 单元测试与 API 冒烟测试 (128 cases)
 ├── frontend/                # React 19 + TypeScript + Vite + Tailwind + ECharts（含 ReportDashboard 看板）
 ├── docs/screenshots/        # README 系统效果展示截图
 ├── docker/                  # 单容器 pgvector/pg16 Compose 与扩展初始化 SQL
-├── evals/                   # 12 题冒烟集 (v1) + 100 题 (v2) + 110 题 (v2.1) + 150 题完整评测集 (v3.0)
+├── evals/                   # 12 题冒烟集 + 100/110 题基准 + 150 题完整评测集 (v3.0) + 自主体检评测集 (autonomous_benchmark)
 ├── .env.example
 ├── LICENSE
 └── README.md
@@ -232,11 +245,15 @@ uv run python -m metric_pilot.scripts.evaluate --dataset ../evals/retail_benchma
 # 按类别或难度抽样执行（例如只测 高阶窗口与队列计算 与 复杂边界与对抗安全）：
 uv run python -m metric_pilot.scripts.evaluate --dataset ../evals/retail_benchmark_v3_150.json --categories 高阶窗口与队列计算 复杂边界与对抗安全 --base-url http://127.0.0.1:8000
 
+# 运行 AI 自主经营体检 3 场景评测集（评测异常召回率、卡片 SQL 成功率、反思深挖与数字忠实度）：
+uv run python -m metric_pilot.scripts.eval_autonomous --base-url http://127.0.0.1:8000
+
 # 或使用进程内模式抽样运行指定用例：
 uv run python -m metric_pilot.scripts.evaluate --in-process --embedding-provider deterministic --ids agg_total_gmv_orders hitl_vague_request refusal_logistics
 ```
 
-> **150 题全链路实测基准**（`retail_demo`，DeepSeek + Qwen `text-embedding-v4`，由 v2.1 全量 110/110 与 v3.0 增量 39/40 实测合并）：综合通过率 **99.3%（149/150）**，SQL 执行成功率 **100%**，结果集精确匹配率 **99.0%**，图表 / 归因 / HITL 追问 / 时间工具 / 拒答 / 时间越界 / 部分交付准确率均 **100%**；**14/15 大类达 100%**，P50 中位耗时 **3.28s**，并配套 **115 条 pytest 自动化测试**。
+> **150 题全链路实测基准**（`retail_demo`，DeepSeek + Qwen `text-embedding-v4`，由 v2.1 全量 110/110 与 v3.0 增量 39/40 实测合并）：综合通过率 **99.3%（149/150）**，SQL 执行成功率 **100%**，结果集精确匹配率 **99.0%**，图表 / 归因 / HITL 追问 / 时间工具 / 拒答 / 时间越界 / 部分交付准确率均 **100%**；**14/15 大类达 100%**，P50 中位耗时 **3.28s**，并配套 **128 条 pytest 自动化测试**。
+> **AI 自主经营体检评测基准**（`evals/autonomous_benchmark.json`，3 大端到端场景实测）：综合通过率 **100%（3/3）**，埋点异常召回率 **100%**，24/24 张自主取数与多跳反思卡片 SQL 执行成功率 **100%**，报告数字防幻觉忠实度平均 **98.6%**（最高 `100%`）。
 
 ---
 

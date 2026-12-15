@@ -19,6 +19,11 @@ def _noop_writer(_event: dict[str, Any]) -> None:
     return None
 
 
+def _clean_chart_title(raw: str) -> str:
+    """Normalize chart title whitespace without truncating text."""
+    return " ".join((raw or "").split()).strip()
+
+
 def _pick_primary_result(sql_results: list[dict[str, Any]]) -> dict[str, Any] | None:
     for item in sql_results:
         if item.get("rows"):
@@ -90,7 +95,7 @@ def run_analysis_and_viz(
                     nums[0],
                 )
 
-    chart_title = str(primary.get("sub_query") or query)[:48]
+    chart_title = _clean_chart_title(str(primary.get("sub_query") or query))
     chart = build_chart_spec(rows, columns, title=chart_title, query_hint=query)
 
     if summary:

@@ -1,0 +1,78 @@
+{
+  "dataset": "MetricPilot Autonomous Diagnosis Benchmark",
+  "version": "1.0",
+  "knowledge_base_id": "retail_demo",
+  "scenarios": [
+    {
+      "id": "auto_01_full_health_check",
+      "name": "无提问全库自主体检",
+      "query": "",
+      "expected_signals": [
+        {
+          "name": "3月业绩低谷",
+          "any_of": ["2025-03", "3月"]
+        },
+        {
+          "name": "抖音直播间异常",
+          "any_of": ["抖音直播间", "抖音"]
+        },
+        {
+          "name": "音频设备高退款",
+          "any_of": ["音频设备"]
+        },
+        {
+          "name": "11月毛利低谷或大促峰谷",
+          "any_of": ["2025-11", "11月", "47.49"]
+        }
+      ],
+      "min_sql_success_rate": 80.0,
+      "min_fidelity_score": 85.0
+    },
+    {
+      "id": "auto_02_margin_profit_focus",
+      "name": "毛利率与利润结构专项体检",
+      "query": "重点排查毛利率波动与高毛利增长机会",
+      "expected_signals": [
+        {
+          "name": "11月大促毛利率最低",
+          "any_of": ["2025-11", "11月", "47.49"]
+        },
+        {
+          "name": "毛利率核心指标识别",
+          "any_of": ["毛利率", "毛利额"]
+        },
+        {
+          "name": "品类利润结构拆解",
+          "any_of": ["个人护理", "智能穿戴", "家居生活", "音频设备"]
+        }
+      ],
+      "min_sql_success_rate": 80.0,
+      "min_fidelity_score": 85.0
+    },
+    {
+      "id": "auto_03_refund_risk_focus",
+      "name": "退款异常与售后风险专项体检",
+      "query": "专项体检退款异常与售后风险",
+      "expected_signals": [
+        {
+          "name": "3月退款率峰值",
+          "any_of": ["2025-03", "3月", "6.54"]
+        },
+        {
+          "name": "高退款主因渠道抖音直播间",
+          "any_of": ["抖音直播间", "抖音"]
+        },
+        {
+          "name": "高退款重点品类音频设备",
+          "any_of": ["音频设备"]
+        },
+        {
+          "name": "次要退款渠道天猫或自营",
+          "any_of": ["天猫旗舰店", "微信小程序", "京东自营"]
+        }
+      ],
+      "min_sql_success_rate": 80.0,
+      "min_fidelity_score": 85.0
+    }
+  ]
+}

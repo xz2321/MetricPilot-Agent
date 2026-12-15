@@ -20,6 +20,7 @@ build/
 logs/
 data/uploads/
 evals/latest_report.json
+evals/autonomous_eval_report.json
 
 # Frontend
 node_modules/

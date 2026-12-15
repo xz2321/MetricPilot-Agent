@@ -119,9 +119,10 @@ export type SseEvent =
   | { type: "tool_call"; agent?: string; name: string; args: Record<string, unknown> }
   | { type: "tool_result"; agent?: string; name: string; result: string; is_error?: boolean }
   | { type: "clarification"; question: string; options: string[]; round: number; session_id: string }
-  | { type: "report_blueprint"; report_id: string; knowledge_base_id?: string; title: string; subtitle?: string; scope_note?: string; kb_name?: string; generated_at?: string; sections: ReportSection[] }
+  | { type: "report_blueprint"; report_id: string; report_kind?: "standard" | "autonomous_diagnosis"; knowledge_base_id?: string; title: string; subtitle?: string; scope_note?: string; kb_name?: string; generated_at?: string; sections: ReportSection[] }
   | { type: "report_section"; report_id: string; section: ReportSection }
-  | { type: "report_complete"; report_id: string; executive_summary: string; key_findings?: string[]; recommendations?: string[]; follow_up_suggestions?: string[] }
+  | { type: "report_anomalies"; report_id: string; anomalies: string[] }
+  | { type: "report_complete"; report_id: string; executive_summary: string; key_findings?: string[]; recommendations?: string[]; anomalies?: string[]; hypotheses?: DiagnosticHypothesis[]; action_items?: DiagnosticActionItem[]; verification_stats?: VerificationStats; reflection_count?: number; follow_up_suggestions?: string[] }
   | { type: "answer"; message: string; follow_up_suggestions?: string[] }
   | { type: "notice"; message: string; missing_concepts?: string[]; suggested_alternatives?: string[]; suggested_kbs?: SuggestedKbItem[]; can_upload_data?: boolean; original_query?: string }
   | { type: "error"; message: string }
@@ -134,12 +135,55 @@ export interface ReportKpiItem {
   raw_value?: unknown;
 }
 
+export interface DiagnosticHypothesis {
+  id: string;
+  hypothesis: string;
+  verdict: "confirmed" | "partially_confirmed" | "refuted";
+  evidence_section_id?: string;
+  evidence_summary: string;
+}
+
+export interface DiagnosticActionItem {
+  priority: "P0" | "P1" | "P2";
+  title: string;
+  target: string;
+  rationale: string;
+  expected_impact: string;
+}
+
+export interface VerificationStats {
+  checked_numbers: number;
+  grounded_numbers: number;
+  unverified_numbers: string[];
+  fidelity_score: number;
+}
+
+export interface RefreshKpiDelta {
+  key: string;
+  label: string;
+  previous: string;
+  current: string;
+  delta: number;
+  delta_pct: number | null;
+  direction: "up" | "down" | "flat";
+}
+
+export interface RefreshDiff {
+  compared_at: string;
+  kpi_deltas: RefreshKpiDelta[];
+  new_anomalies: string[];
+  resolved_anomalies: string[];
+  persistent_count: number;
+}
+
 export interface ReportSection {
   id: string;
   title: string;
   kind: "kpi" | "chart" | "table";
   span: "full" | "half";
   sub_query: string;
+  stage?: "macro" | "drilldown" | "reflection";
+  hypothesis_id?: string;
   status: "loading" | "done" | "error";
   columns?: string[];
   rows?: Array<Record<string, unknown>>;
@@ -155,6 +199,7 @@ export interface ReportSection {
 
 export interface ReportPayload {
   report_id: string;
+  report_kind?: "standard" | "autonomous_diagnosis";
   saved_report_id?: string;
   knowledge_base_id?: string;
   title: string;
@@ -168,6 +213,12 @@ export interface ReportPayload {
   executive_summary?: string;
   key_findings?: string[];
   recommendations?: string[];
+  anomalies?: string[];
+  hypotheses?: DiagnosticHypothesis[];
+  action_items?: DiagnosticActionItem[];
+  verification_stats?: VerificationStats;
+  reflection_count?: number;
+  refresh_diff?: RefreshDiff;
   follow_up_suggestions?: string[];
 }
 
@@ -175,6 +226,7 @@ export interface SavedReportSummary {
   id: string;
   knowledge_base_id: string;
   kb_name: string;
+  report_kind?: "standard" | "autonomous_diagnosis";
   title: string;
   subtitle: string;
   section_count: number;

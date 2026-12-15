@@ -105,7 +105,7 @@ export async function streamChat(
     knowledge_base_id: string;
     session_id?: string | null;
     resume_input?: string | null;
-    mode?: "auto" | "report";
+    mode?: "auto" | "report" | "autonomous";
     mcp_server?: McpServerConfig | null;
   },
   onEvent: (evt: SseEvent) => void,
@@ -320,6 +320,7 @@ export function saveReport(
     body: JSON.stringify({
       id: report.saved_report_id || null,
       report_id: report.report_id,
+      report_kind: report.report_kind || "standard",
       knowledge_base_id: report.knowledge_base_id || knowledgeBaseId,
       title: report.title,
       subtitle: report.subtitle || "",
@@ -329,6 +330,10 @@ export function saveReport(
       executive_summary: report.executive_summary || "",
       key_findings: report.key_findings || [],
       recommendations: report.recommendations || [],
+      anomalies: report.anomalies || [],
+      hypotheses: report.hypotheses || [],
+      action_items: report.action_items || [],
+      verification_stats: report.verification_stats || null,
       follow_up_suggestions: report.follow_up_suggestions || [],
       sections: report.sections,
     }),

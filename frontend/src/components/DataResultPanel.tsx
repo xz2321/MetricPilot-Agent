@@ -242,15 +242,15 @@ export function DataResultPanel({
                 key={idx}
                 className="rounded-lg border border-slate-200 bg-slate-950 p-3 text-slate-100"
               >
-                <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-400">
-                  <span className="truncate">
+                <div className="mb-1.5 flex items-start justify-between gap-2 text-[11px] text-slate-400">
+                  <span className="min-w-0 flex-1 break-words">
                     {entry.sub_query ? `子查询：${entry.sub_query}` : `SQL #${idx + 1}`}
                     {entry.retry ? ` (第 ${entry.retry} 次修正)` : ""}
                   </span>
                   <button
                     type="button"
                     onClick={() => void handleCopySql(entry.sql, idx)}
-                    className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-0.5 text-slate-200 hover:bg-slate-700"
+                    className="inline-flex shrink-0 items-center gap-1 rounded bg-slate-800 px-2 py-0.5 text-slate-200 hover:bg-slate-700"
                   >
                     {copiedIdx === idx ? (
                       <>
