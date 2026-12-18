@@ -8,6 +8,12 @@ import {
   Download,
   Table as TableIcon,
 } from "lucide-react";
+import {
+  buildClientChartOption,
+  CHART_MODE_LABELS,
+  getAvailableChartModes,
+  type ChartViewMode,
+} from "../lib/chartBuilder";
 import { exportRowsToCsv, formatCellValue, isNumericValue } from "../lib/format";
 import type { ChartPayload, ResultPayload, SqlEntry } from "../types/api";
 import { EChartsCanvas } from "./EChartsCanvas";
@@ -46,8 +52,17 @@ export function DataResultPanel({
   const [sortCol, setSortCol] = useState<string | null>(null);
   const [sortAsc, setSortAsc] = useState(false);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const [chartOverride, setChartOverride] = useState<ChartViewMode>("auto");
 
   const currentResult = results[activeResultIdx] || results[0];
+  const availableModes = useMemo(() => {
+    if (!currentResult || currentResult.rows.length <= 1) return [];
+    const cols =
+      currentResult.columns.length > 0
+        ? currentResult.columns
+        : Object.keys(currentResult.rows[0] || {});
+    return getAvailableChartModes(currentResult.rows, cols);
+  }, [currentResult]);
 
   const sortedRows = useMemo(() => {
     if (!currentResult) return [];
@@ -175,7 +190,46 @@ export function DataResultPanel({
 
       <div className="p-3">
         {tab === "chart" && chart && (
-          <EChartsCanvas option={chart.option} title={chart.title} />
+          <div className="space-y-2">
+            {currentResult && availableModes.length > 1 && (
+              <div className="flex flex-wrap items-center justify-end gap-1 text-[10px]">
+                <span className="text-slate-400">图表视图：</span>
+                {availableModes.map((modeKey) => (
+                  <button
+                    key={modeKey}
+                    type="button"
+                    onClick={() => setChartOverride(modeKey)}
+                    className={`rounded px-1.5 py-0.5 font-medium transition ${
+                      chartOverride === modeKey
+                        ? "bg-indigo-100 text-indigo-700"
+                        : "text-slate-500 hover:bg-slate-100"
+                    }`}
+                  >
+                    {CHART_MODE_LABELS[modeKey]}
+                  </button>
+                ))}
+              </div>
+            )}
+            <EChartsCanvas
+              option={
+                (chartOverride !== "auto" &&
+                  currentResult &&
+                  currentResult.rows.length > 1 &&
+                  buildClientChartOption(
+                    currentResult.rows,
+                    currentResult.columns.length > 0
+                      ? currentResult.columns
+                      : Object.keys(currentResult.rows[0] || {}),
+                    chart.title,
+                    chartOverride
+                  )) ||
+                chart.option
+              }
+              title={chart.title}
+              note={chartOverride === "auto" ? chart.note : undefined}
+              isDynamic={chartOverride === "auto" ? chart.is_dynamic : false}
+            />
+          </div>
         )}
 
         {tab === "table" && currentResult && (

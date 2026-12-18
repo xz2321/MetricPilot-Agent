@@ -25,6 +25,12 @@ import {
   Zap,
 } from "lucide-react";
 import { exportReportXlsx, refreshSavedReport, saveReport } from "../lib/api";
+import {
+  buildClientChartOption,
+  CHART_MODE_LABELS,
+  getAvailableChartModes,
+  type ChartViewMode,
+} from "../lib/chartBuilder";
 import { formatCellValue } from "../lib/format";
 import type { ReportPayload, ReportSection, SavedReportDetail } from "../types/api";
 import { EChartsCanvas } from "./EChartsCanvas";
@@ -37,85 +43,6 @@ interface ReportDashboardProps {
   onSaved?: (detail: SavedReportDetail) => void;
   onRefreshed?: (detail: SavedReportDetail) => void;
   onFollowUp: (prompt: string) => void;
-}
-
-function buildCustomChartOption(
-  rows: Array<Record<string, unknown>>,
-  cols: string[],
-  title: string,
-  kind: "bar" | "line" | "pie"
-): Record<string, unknown> | null {
-  if (!rows.length || cols.length < 2) return null;
-  const numCols = cols.filter((c) => {
-    const val = rows[0]?.[c];
-    return typeof val === "number" || (typeof val === "string" && val.trim() !== "" && !Number.isNaN(Number(val)));
-  });
-  const nonNumCols = cols.filter((c) => !numCols.includes(c));
-  const xCols = nonNumCols.length ? nonNumCols.slice(0, 3) : [cols[0]];
-  const formatX = (r: Record<string, unknown>) =>
-    xCols
-      .map((c) => String(r[c] ?? "").trim())
-      .filter(Boolean)
-      .join(" · ") || "未知";
-  const metricCols = numCols.filter((c) => !xCols.includes(c));
-  if (!metricCols.length) return null;
-
-  const plotRows = rows.slice(0, 12);
-
-  if (kind === "pie") {
-    const m = metricCols[0];
-    return {
-      title: { text: title, left: "center" },
-      tooltip: { trigger: "item", formatter: "{b}: {c} ({d}%)" },
-      legend: { type: "scroll", orient: "horizontal", bottom: 0 },
-      series: [
-        {
-          name: m,
-          type: "pie",
-          center: ["50%", "44%"],
-          radius: ["36%", "58%"],
-          data: plotRows.map((r) => ({
-            name: formatX(r),
-            value: Number(r[m]) || 0,
-          })),
-        },
-      ],
-    };
-  }
-
-  const xLabels = plotRows.map(formatX);
-  return {
-    title: {
-      text: title,
-      left: "left",
-      ...(rows.length > 12 ? { subtext: `展示前 12 项（共 ${rows.length} 项）` } : {}),
-    },
-    tooltip: { trigger: "axis" },
-    legend: metricCols.length > 1 ? { data: metricCols.slice(0, 3), top: "bottom" } : undefined,
-    grid: {
-      left: "4%",
-      right: "4%",
-      top: rows.length > 12 ? 86 : 66,
-      bottom: metricCols.length > 1 ? 52 : 44,
-      containLabel: true,
-    },
-    xAxis: {
-      type: "category",
-      data: xLabels,
-      boundaryGap: kind !== "line",
-      axisLabel: {
-        interval: 0,
-        rotate: plotRows.length >= 6 ? 22 : 0,
-      },
-    },
-    yAxis: { type: "value" },
-    series: metricCols.slice(0, 3).map((m) => ({
-      name: m,
-      type: kind,
-      smooth: kind === "line",
-      data: plotRows.map((r) => Number(r[m]) || 0),
-    })),
-  };
 }
 
 function SectionCard({
@@ -131,7 +58,7 @@ function SectionCard({
 }) {
   const hasChart = Boolean(section.chart && section.chart.chart_type !== "table_only");
   const [selectedTab, setTab] = useState<"chart" | "table" | "sql" | null>(null);
-  const [chartOverride, setChartOverride] = useState<"auto" | "bar" | "line" | "pie">("auto");
+  const [chartOverride, setChartOverride] = useState<ChartViewMode>("auto");
   const tab = selectedTab ?? (section.kind === "chart" && hasChart ? "chart" : "table");
   const [showKpiSql, setShowKpiSql] = useState(false);
 
@@ -328,16 +255,9 @@ function SectionCard({
         ) : tab === "chart" && hasChart && section.chart ? (
           <div className="space-y-2">
             {section.rows && section.rows.length > 1 && cols.length >= 2 && (
-              <div className="print:hidden flex items-center justify-end gap-1 text-[10px]">
+              <div className="print:hidden flex flex-wrap items-center justify-end gap-1 text-[10px]">
                 <span className="text-slate-400">视图：</span>
-                {(
-                  [
-                    ["auto", "自动"],
-                    ["bar", "柱状"],
-                    ["line", "折线"],
-                    ["pie", "环形"],
-                  ] as const
-                ).map(([modeKey, label]) => (
+                {getAvailableChartModes(section.rows, cols).map((modeKey) => (
                   <button
                     key={modeKey}
                     type="button"
@@ -348,7 +268,7 @@ function SectionCard({
                         : "text-slate-500 hover:bg-slate-100"
                     }`}
                   >
-                    {label}
+                    {CHART_MODE_LABELS[modeKey]}
                   </button>
                 ))}
               </div>
@@ -357,10 +277,12 @@ function SectionCard({
               option={
                 (chartOverride !== "auto" &&
                   section.rows &&
-                  buildCustomChartOption(section.rows, cols, section.title, chartOverride)) ||
+                  buildClientChartOption(section.rows, cols, section.title, chartOverride)) ||
                 section.chart.option
               }
               title={section.title}
+              note={chartOverride === "auto" ? section.chart.note : undefined}
+              isDynamic={chartOverride === "auto" ? section.chart.is_dynamic : false}
             />
           </div>
         ) : tab === "sql" && section.sql ? (

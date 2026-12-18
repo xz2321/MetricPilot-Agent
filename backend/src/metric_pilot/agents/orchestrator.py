@@ -13,7 +13,7 @@ from langgraph.graph import StateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import interrupt
 
-from metric_pilot.agents.analysis_agent import run_analysis_and_viz
+from metric_pilot.agents.analysis_agent import run_analysis_and_viz_async
 from metric_pilot.agents.autonomous_agent import run_autonomous_diagnosis
 from metric_pilot.agents.mcp_agent import run_mcp_react_agent
 from metric_pilot.agents.orchestrator_prompts import (
@@ -30,6 +30,7 @@ from metric_pilot.agents.orchestrator_prompts import (
 from metric_pilot.agents.report_agent import run_report_pipeline
 from metric_pilot.agents.sql_agent import _extract_text, _parse_json_object, sql_agent_graph
 from metric_pilot.agents.state import SqlAgentContext, SqlAgentState
+from metric_pilot.analytics.charts import detect_custom_chart_request
 from metric_pilot.config.logging import get_logger
 from metric_pilot.config.settings import Settings
 from metric_pilot.datasources.external_db import resolve_query_executor
@@ -711,8 +712,14 @@ async def fast_sql_node(
 
     rows = res.get("rows") or []
     analysis_out: dict[str, Any] = {}
-    if len(rows) >= 2:
-        analysis_out = run_analysis_and_viz(query, results, stream_writer=writer)
+    raw_query = state.get("query", "")
+    hint_query = query if not raw_query or raw_query == query else f"{raw_query} {query}"
+    custom_req = detect_custom_chart_request(str(res.get("explanation") or ""), hint_query)
+    if len(rows) >= 2 or (len(rows) == 1 and custom_req and custom_req[0] == "gauge"):
+        chart_llm = runtime.context.get("fast_llm") or runtime.context.get("llm")
+        analysis_out = await run_analysis_and_viz_async(
+            query, results, raw_query=raw_query, llm=chart_llm, stream_writer=writer
+        )
 
     parts: list[str] = []
     if state.get("assumption_note"):
@@ -832,8 +839,10 @@ async def analyze_and_viz_node(
     if not sql_results:
         return {"analytics_summary": {}, "chart_spec": {}}
     query = state.get("rewritten_query") or state["query"]
-    return run_analysis_and_viz(
-        query, sql_results, stream_writer=runtime.stream_writer
+    raw_query = state.get("query", "")
+    chart_llm = runtime.context.get("fast_llm") or runtime.context.get("llm")
+    return await run_analysis_and_viz_async(
+        query, sql_results, raw_query=raw_query, llm=chart_llm, stream_writer=runtime.stream_writer
     )
 
 

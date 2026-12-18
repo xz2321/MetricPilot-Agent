@@ -143,11 +143,16 @@ async def chat_stream(
                         }
                     )
                 elif etype == "chart":
-                    assistant_payload["chart"] = {
+                    chart_entry: dict[str, Any] = {
                         "chart_type": chunk.get("chart_type"),
                         "title": chunk.get("title"),
                         "option": chunk.get("option"),
                     }
+                    if chunk.get("note"):
+                        chart_entry["note"] = str(chunk.get("note"))
+                    if chunk.get("is_dynamic"):
+                        chart_entry["is_dynamic"] = True
+                    assistant_payload["chart"] = chart_entry
                 elif etype == "tool_call":
                     assistant_payload["tool_calls"].append(
                         {

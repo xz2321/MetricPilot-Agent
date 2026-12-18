@@ -96,9 +96,26 @@ export interface ResultPayload {
 }
 
 export interface ChartPayload {
-  chart_type: "line" | "bar" | "dual_axis" | "pie" | "grouped_bar" | "table_only";
+  chart_type:
+    | "line"
+    | "bar"
+    | "horizontal_bar"
+    | "pareto"
+    | "dual_axis"
+    | "pie"
+    | "grouped_bar"
+    | "stacked_bar"
+    | "stacked_area"
+    | "heatmap"
+    | "scatter"
+    | "funnel"
+    | "waterfall"
+    | "dynamic"
+    | "table_only";
   title: string;
   option: Record<string, unknown>;
+  note?: string;
+  is_dynamic?: boolean;
 }
 
 export interface SuggestedKbItem {
@@ -114,7 +131,7 @@ export type SseEvent =
   | { type: "step"; step?: string; status?: "running" | "done" | "retrying" | "error"; model_tier?: "fast" | "strong" }
   | { type: "sql"; sql: string; explanation?: string; sub_query?: string; retry?: number }
   | { type: "result"; columns: string[]; rows: Array<Record<string, unknown>>; row_count: number; truncated: boolean; row_limit?: number; sql?: string; sub_query?: string }
-  | { type: "chart"; chart_type: ChartPayload["chart_type"]; title: string; option: Record<string, unknown> }
+  | { type: "chart"; chart_type: ChartPayload["chart_type"]; title: string; option: Record<string, unknown>; note?: string; is_dynamic?: boolean }
   | { type: "analytics"; summary: Record<string, unknown> }
   | { type: "tool_call"; agent?: string; name: string; args: Record<string, unknown> }
   | { type: "tool_result"; agent?: string; name: string; result: string; is_error?: boolean }

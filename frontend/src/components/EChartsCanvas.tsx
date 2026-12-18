@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef } from "react";
 import * as echarts from "echarts";
-import { Download } from "lucide-react";
+import { Download, Info, Sparkles } from "lucide-react";
 
 interface EChartsCanvasProps {
   option: Record<string, unknown>;
   title: string;
+  note?: string;
+  isDynamic?: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -28,14 +30,36 @@ function buildRenderOption(option: Record<string, unknown>): {
   };
 
   const series = Array.isArray(option.series) ? option.series : [];
-  const isPie = series.some((s) => isRecord(s) && s.type === "pie");
+  const isNoGrid = series.some(
+    (s) =>
+      isRecord(s) &&
+      ["pie", "funnel", "radar", "sankey", "treemap", "sunburst", "gauge"].includes(
+        String(s.type || "")
+      )
+  );
+  const isHeatmap = series.some((s) => isRecord(s) && s.type === "heatmap");
+  const isScatter = series.some((s) => isRecord(s) && s.type === "scatter");
 
-  if (!isPie && option.xAxis) {
+  if (!isNoGrid && option.xAxis) {
     const existingGrid = isRecord(option.grid) ? option.grid : {};
     renderOption.grid = {
       ...existingGrid,
-      top: 38,
+      top: isHeatmap ? 18 : 38,
     };
+
+    if (isScatter && isRecord(renderOption.tooltip) && !renderOption.tooltip.formatter) {
+      const xName = isRecord(option.xAxis) && typeof option.xAxis.name === "string" ? option.xAxis.name : "X";
+      const yName = isRecord(option.yAxis) && typeof option.yAxis.name === "string" ? option.yAxis.name : "Y";
+      renderOption.tooltip = {
+        ...renderOption.tooltip,
+        formatter: (params: unknown) => {
+          if (!isRecord(params)) return "";
+          const name = typeof params.name === "string" ? params.name : "";
+          const val = Array.isArray(params.value) ? params.value : [];
+          return `${name}<br/>${xName}: ${val[0] ?? ""}<br/>${yName}: ${val[1] ?? ""}`;
+        },
+      };
+    }
 
     if (isRecord(option.xAxis)) {
       const xAxis = { ...option.xAxis };
@@ -72,7 +96,7 @@ function buildRenderOption(option: Record<string, unknown>): {
   return { renderOption, headerTitle, headerSubtext };
 }
 
-export function EChartsCanvas({ option, title }: EChartsCanvasProps) {
+export function EChartsCanvas({ option, title, note, isDynamic }: EChartsCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
   const { renderOption, headerTitle, headerSubtext } = useMemo(
@@ -87,7 +111,11 @@ export function EChartsCanvas({ option, title }: EChartsCanvasProps) {
 
     const chart = echarts.init(el);
     chartRef.current = chart;
-    chart.setOption(renderOption, true);
+    try {
+      chart.setOption(renderOption, true);
+    } catch (err) {
+      console.warn("ECharts render fallback:", err);
+    }
 
     const observer = new ResizeObserver(() => {
       chart.resize();
@@ -119,13 +147,27 @@ export function EChartsCanvas({ option, title }: EChartsCanvasProps) {
     <div className="rounded-lg border border-slate-200 bg-white p-3">
       <div className="mb-2 flex items-start justify-between gap-2">
         <div className="min-w-0">
-          {displayTitle && (
-            <div className="break-words text-sm font-semibold leading-snug text-slate-800">
-              {displayTitle}
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {displayTitle && (
+              <div className="break-words text-sm font-semibold leading-snug text-slate-800">
+                {displayTitle}
+              </div>
+            )}
+            {isDynamic && (
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-medium text-violet-700 ring-1 ring-violet-200/70">
+                <Sparkles className="h-2.5 w-2.5" />
+                AI 动态绘图
+              </span>
+            )}
+          </div>
           {headerSubtext && (
             <div className="mt-0.5 text-[11px] text-slate-500">{headerSubtext}</div>
+          )}
+          {note && (
+            <div className="mt-1 inline-flex items-center gap-1 rounded bg-slate-50 px-2 py-0.5 text-[11px] text-slate-600 ring-1 ring-slate-200/70">
+              <Info className="h-3 w-3 shrink-0 text-indigo-500" />
+              <span>{note}</span>
+            </div>
           )}
         </div>
         <button

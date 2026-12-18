@@ -284,3 +284,137 @@ def test_chart_metric_focus_avoids_refund_hijack_and_sorts_top10():
     assert len(top_gmv) == 10
     assert top_gmv[0] == 23000.0
     assert top_gmv == sorted(top_gmv, reverse=True)
+
+
+def test_analyst_chart_heatmap_and_scatter():
+    heatmap_rows = [
+        {"channel_name": "抖音直播间", "category": "音频设备", "refund_rate": 39.71},
+        {"channel_name": "抖音直播间", "category": "智能穿戴", "refund_rate": 4.2},
+        {"channel_name": "天猫旗舰店", "category": "音频设备", "refund_rate": 11.76},
+        {"channel_name": "天猫旗舰店", "category": "智能穿戴", "refund_rate": 3.1},
+    ]
+    hm = build_chart_spec(
+        heatmap_rows,
+        ["channel_name", "category", "refund_rate"],
+        title="渠道×品类退款率矩阵",
+        query_hint="用热力图展示各渠道和品类的退款率分布",
+    )
+    assert hm.chart_type == "heatmap"
+    assert hm.echarts_option["series"][0]["type"] == "heatmap"
+    assert hm.echarts_option["visualMap"]["max"] >= 39.71
+    assert len(hm.echarts_option["series"][0]["data"]) == 4
+
+    scatter_rows = [
+        {"sku_name": "商品A", "gmv": 120000.0, "gross_margin": 56.2, "order_count": 320},
+        {"sku_name": "商品B", "gmv": 85000.0, "gross_margin": 42.1, "order_count": 210},
+        {"sku_name": "商品C", "gmv": 42000.0, "gross_margin": 61.5, "order_count": 90},
+        {"sku_name": "商品D", "gmv": 28000.0, "gross_margin": 35.0, "order_count": 65},
+    ]
+    sc = build_chart_spec(
+        scatter_rows,
+        ["sku_name", "gmv", "gross_margin", "order_count"],
+        title="商品GMV与毛利率分析",
+        query_hint="画一个各商品GMV和毛利率的四象限散点图",
+    )
+    assert sc.chart_type == "scatter"
+    assert sc.echarts_option["series"][0]["type"] == "scatter"
+    assert len(sc.echarts_option["series"][0]["markLine"]["data"]) == 2
+    assert len(sc.echarts_option["series"][0]["data"]) == 4
+
+
+def test_analyst_chart_funnel_pareto_horizontal_stacked_waterfall():
+    funnel_rows = [
+        {"stage": "支付完成", "users": 420},
+        {"stage": "商品曝光", "users": 5000},
+        {"stage": "点击详情", "users": 2100},
+        {"stage": "提交下单", "users": 680},
+    ]
+    fn = build_chart_spec(
+        funnel_rows,
+        ["stage", "users"],
+        title="用户转化漏斗图",
+        query_hint="查看转化漏斗图",
+    )
+    assert fn.chart_type == "funnel"
+    assert fn.echarts_option["series"][0]["type"] == "funnel"
+    # Preserves natural funnel stage order regardless of unsorted row input
+    assert [d["name"] for d in fn.echarts_option["series"][0]["data"]] == [
+        "商品曝光",
+        "点击详情",
+        "提交下单",
+        "支付完成",
+    ]
+
+    pareto_rows = [
+        {"category": "音频设备", "refund_amount": 4800.0},
+        {"category": "智能穿戴", "refund_amount": 2200.0},
+        {"category": "家居生活", "refund_amount": 900.0},
+        {"category": "个人护理", "refund_amount": 400.0},
+    ]
+    pr = build_chart_spec(
+        pareto_rows,
+        ["category", "refund_amount"],
+        title="品类退款帕累托图",
+        query_hint="画帕累托图看80/20退款集中度",
+    )
+    assert pr.chart_type == "pareto"
+    assert pr.echarts_option["yAxis"][1]["max"] == 100
+    assert pr.echarts_option["series"][1]["data"][-1] == 100.0
+    assert pr.echarts_option["series"][1]["markLine"]["data"][0]["yAxis"] == 80
+
+    hb = build_chart_spec(
+        pareto_rows,
+        ["category", "refund_amount"],
+        title="品类退款排行",
+        query_hint="用横向条形图展示",
+    )
+    assert hb.chart_type == "horizontal_bar"
+    assert hb.echarts_option["yAxis"]["type"] == "category"
+    assert hb.echarts_option["yAxis"]["inverse"] is True
+
+    stacked_rows = [
+        {"month": "2025-01", "channel": "天猫", "gmv": 40000.0},
+        {"month": "2025-01", "channel": "抖音", "gmv": 30000.0},
+        {"month": "2025-02", "channel": "天猫", "gmv": 45000.0},
+        {"month": "2025-02", "channel": "抖音", "gmv": 28000.0},
+    ]
+    sb = build_chart_spec(
+        stacked_rows,
+        ["month", "channel", "gmv"],
+        title="各渠道月度堆叠柱状图",
+    )
+    assert sb.chart_type == "stacked_bar"
+    assert sb.echarts_option["series"][0]["stack"] == "total"
+
+    sa = build_chart_spec(
+        stacked_rows,
+        ["month", "channel", "gmv"],
+        title="各渠道月度堆叠面积图",
+    )
+    assert sa.chart_type == "stacked_area"
+    assert sa.echarts_option["series"][0]["type"] == "line"
+    assert sa.echarts_option["series"][0]["stack"] == "total"
+
+    wf = build_chart_spec(
+        [
+            {"channel": "抖音直播间", "delta": -19895.67},
+            {"channel": "京东自营", "delta": -6193.8},
+            {"channel": "微信小程序", "delta": 9230.32},
+        ],
+        ["channel", "delta"],
+        title="3月环比归因瀑布图",
+        period_attribution={
+            "metric_column": "gmv",
+            "baseline_total": 139173.2,
+            "target_total": 95835.95,
+            "contributions": [
+                {"dimension": "抖音直播间", "delta": -19895.67},
+                {"dimension": "京东自营", "delta": -6193.8},
+                {"dimension": "微信小程序", "delta": 9230.32},
+            ],
+        },
+    )
+    assert wf.chart_type == "waterfall"
+    assert wf.echarts_option["xAxis"]["data"][0] == "基期"
+    assert wf.echarts_option["xAxis"]["data"][-1] == "当期"
+    assert wf.echarts_option["series"][0]["stack"] == "waterfall"

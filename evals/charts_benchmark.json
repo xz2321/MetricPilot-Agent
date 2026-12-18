@@ -1,0 +1,114 @@
+{
+  "dataset_name": "MetricPilot Chart & Dynamic Fallback Benchmark v1",
+  "target_knowledge_base": "全渠道零售经营数仓",
+  "cases": [
+    {
+      "id": "chart_t1_heatmap",
+      "tier": "builtin_analyst",
+      "query": "用热力图展示2025年各销售渠道与商品品类的GMV分布",
+      "expected_chart_types": ["heatmap"],
+      "expected_series_types": ["heatmap"],
+      "expect_dynamic": false,
+      "forbid_dynamic_step": true
+    },
+    {
+      "id": "chart_t1_scatter",
+      "tier": "builtin_analyst",
+      "query": "用四象限散点图对比2025年各销售渠道的GMV和毛利率",
+      "expected_chart_types": ["scatter"],
+      "expected_series_types": ["scatter"],
+      "expect_dynamic": false,
+      "forbid_dynamic_step": true
+    },
+    {
+      "id": "chart_t1_funnel",
+      "tier": "builtin_analyst",
+      "query": "用漏斗图展示2025年各会员等级的客户订单数分布",
+      "expected_chart_types": ["funnel"],
+      "expected_series_types": ["funnel"],
+      "expect_dynamic": false,
+      "forbid_dynamic_step": true
+    },
+    {
+      "id": "chart_t1_pareto",
+      "tier": "builtin_analyst",
+      "query": "用帕累托图分析2025年各销售渠道GMV的二八贡献",
+      "expected_chart_types": ["pareto"],
+      "expected_series_types": ["bar", "line"],
+      "expect_dynamic": false,
+      "forbid_dynamic_step": true
+    },
+    {
+      "id": "chart_t1_stacked_bar",
+      "tier": "builtin_analyst",
+      "query": "用堆叠柱状图看2025年每月各销售渠道GMV构成",
+      "expected_chart_types": ["stacked_bar"],
+      "expected_series_types": ["bar"],
+      "expect_dynamic": false,
+      "forbid_dynamic_step": true
+    },
+    {
+      "id": "chart_t1_horizontal_bar",
+      "tier": "builtin_analyst",
+      "query": "用横向条形图展示2025年GMV排名前8的商品SKU",
+      "expected_chart_types": ["horizontal_bar"],
+      "expected_series_types": ["bar"],
+      "expect_dynamic": false,
+      "forbid_dynamic_step": true
+    },
+    {
+      "id": "chart_t2_radar",
+      "tier": "dynamic_llm",
+      "query": "用雷达图对比2025年各销售渠道的GMV、毛利率和退款率",
+      "expected_chart_types": ["dynamic"],
+      "expected_series_types": ["radar"],
+      "expect_dynamic": true,
+      "note_contains": "雷达图"
+    },
+    {
+      "id": "chart_t2_sankey",
+      "tier": "dynamic_llm",
+      "query": "用桑基图展示2025年各销售渠道流向各商品品类的GMV分布",
+      "expected_chart_types": ["dynamic"],
+      "expected_series_types": ["sankey"],
+      "expect_dynamic": true,
+      "note_contains": "桑基图"
+    },
+    {
+      "id": "chart_t2_rose",
+      "tier": "dynamic_llm",
+      "query": "用南丁格尔玫瑰图看2025年四大区的GMV",
+      "expected_chart_types": ["dynamic"],
+      "expected_series_types": ["pie"],
+      "expect_dynamic": true,
+      "note_contains": "南丁格尔玫瑰图"
+    },
+    {
+      "id": "chart_t2_gauge",
+      "tier": "dynamic_llm",
+      "query": "用仪表盘展示2025年全渠道整体毛利率",
+      "expected_chart_types": ["dynamic"],
+      "expected_series_types": ["gauge"],
+      "expect_dynamic": true,
+      "note_contains": "仪表盘"
+    },
+    {
+      "id": "chart_t3_map_fallback",
+      "tier": "graceful_fallback",
+      "query": "用中国地图看2025年各大区GMV",
+      "expected_chart_types": ["bar", "pie", "horizontal_bar"],
+      "expect_dynamic": false,
+      "forbid_dynamic_step": true,
+      "note_contains": "GeoJSON"
+    },
+    {
+      "id": "chart_t3_scalar_no_bogus_chart",
+      "tier": "graceful_fallback",
+      "query": "用桑基图展示2025年全渠道总GMV这一个汇总值",
+      "expect_chart_present": false,
+      "expected_chart_types": [],
+      "expect_dynamic": false,
+      "forbid_dynamic_step": true
+    }
+  ]
+}

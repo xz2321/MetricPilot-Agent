@@ -272,6 +272,8 @@ export default function App() {
             chart_type: evt.chart_type,
             title: evt.title,
             option: evt.option,
+            note: evt.note,
+            is_dynamic: evt.is_dynamic,
           },
         }));
       } else if (evt.type === "tool_call") {

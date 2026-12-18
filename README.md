@@ -19,12 +19,12 @@ MetricPilot-Agent 是一套从零构建的企业级智能数据分析与问数�
 - **Multi-Agent 混合编排与快慢模型分层提速**：Supervisor 总控（多轮上下文改写 + 二级歧义分级 + `fast_sql` / `complex_analysis` / `report` / `autonomous` / `tool_only` / `chitchat` 分流 + 入口写操作/注入拦截）+ SQL Agent（三路元数据召回与 `EXPLAIN` 自修正）+ 确定性统计与 ECharts 绘图 Agent + 内置工具与受控 MCP ReAct Agent + 数字一致性防幻觉 Synthesizer；通过 `LLM_FAST_MODEL`（如 `deepseek-chat`）承担路由、蓝图规划与首轮 SQL 生成，强模型（`LLM_MODEL`）专注 SQL 修复与深度综合洞察，实测 4 卡经营报表生成从 `164.3s` 降至 `39.9s`（提速约 `4.1×`）。
 - **CRAG 扩召回、空结果自愈与缺数容错闭环**：混合检索自动沿外键 1-hop 扩散补全维度表；首轮判定上下文不足时自动触发 1 轮 CRAG 扩召回并升级强模型重生成；针对 `0` 行结果与单行 `NULL`/`0` 值聚合结果自动执行**时间越界识别**、**低阈值枚举重召回**与**高基数文本列受控采样**自修正；面对半缺半有复合提问先交付可算部分图表与结论，缺数部分明确说明并提供**跨知识库一键切换重查**、**上传补数/外库直连快捷入口**及**快模型门控自动回退外部 MCP 兜底**。
 - **一句话智能报表（Report Mode）**：「一句话报表」模式下自动规划 3~4 张互补分析卡片（顶部核心 KPI + 趋势走势 + 结构对比 + 排行明细），跨卡片统一口径与时间范围，并发执行 SQL 并流式渐进渲染看板，支持单卡下钻追问、多 Sheet 美化 Excel（`.xlsx`）导出、PDF 打印与全屏演示。
-- **我的常用报表与秒级零模型刷新**：支持将任意已生成的分析报表或「自主体检档案」收藏至侧边栏「我的常用报表」持久化保存；点击「刷新数据」直接跳过大模型与向量检索，经 `sqlglot` 二次安全校验后并发重跑全部卡片 SQL 并重算 KPI、ECharts 配置与**复查对比（本次 vs 上次刷新 KPI 涨跌及新增/消除异动）**，**0 次 LLM 调用**、实测 `0.07s ~ 0.63s` 完成全量刷新；同时支持纯前端零请求一键切换图表视图（自动 / 柱状 / 折线 / 环形）。
+- **我的常用报表与秒级零模型刷新**：支持将任意已生成的分析报表或「自主体检档案」收藏至侧边栏「我的常用报表」持久化保存；点击「刷新数据」直接跳过大模型与向量检索，经 `sqlglot` 二次安全校验后并发重跑全部卡片 SQL 并重算 KPI、ECharts 配置与**复查对比（本次 vs 上次刷新 KPI 涨跌及新增/消除异动）**，**0 次 LLM 调用**、实测 `0.07s ~ 0.63s` 完成全量刷新；ChatBI 问答与报表卡片共享前端零请求 11 种视图一键切换（自动 / 柱状 / 条形 / 折线 / 环形 / 漏斗 / 帕累托 / 堆叠 / 热力 / 散点 / 瀑布）。
 - **自动时间感知与内置时间工具**：每次对话自动向编排节点与 SQL Agent 注入当前系统日期/时间/星期，并内置 `get_current_time` 与 `resolve_relative_date_range` 工具，直接响应时间查询并精确锚定“上个月 / 本周 / 去年”等相对时间口径。
 - **人机协同追问（HITL）**：基于原生异步 `PostgresCheckpointSaver` 与 LangGraph `interrupt()` / `Command(resume=...)`，面对阻塞性歧义暂停并推送可点击选项卡片，用户确认后从断点续跑，且历史会话回放时自动标记已选择项。
-- **确定性分析与自动绘图**：Python 确定性函数完成缺失周期零填充、环比增速（MoM）、IQR/Z-Score 离群与帕累托集中度扫描、跨期维度归因以及诊断报告**数字忠实度核验（Fidelity Verifier）**；自动按主题优选主指标与 Top 10 降序切分，生成无重叠独立标题栏、多维两行 X 轴标签的 ECharts 配置（折线图 / 柱线双轴图 / 柱状图 / 多维度分组柱图 / 环形饼图）与 PNG 导出。
+- **两层专业数据分析图表与受控 AI 动态兜底绘图**：Python 确定性函数完成缺失周期零填充、环比增速（MoM）、IQR/Z-Score 离群与帕累托集中度扫描、跨期维度归因以及诊断报告**数字忠实度核验（Fidelity Verifier）**；**Tier 1 确定性模板库**基于自然语言意图与数据形态自动路由并生成无重叠独立标题栏、多维两行 X 轴标签的专业分析师图表（热力图、四象限散点图含中位线分区、漏斗图、瀑布归因桥、帕累托 80/20 线、堆叠柱状/面积、水平条形 TopN、双轴与环形图）；**Tier 2 有界 AI 动态兜底引擎**针对模板外需求（雷达图、桑基图、旭日图、矩形树图、南丁格尔玫瑰图、箱线图、极坐标、单行核心 KPI 仪表盘）生成纯 JSON ECharts 配置并强制通过 **XSS/脚本拦截、series 白名单、桑基 DAG 环路检测与底层数值溯源核验**，遇到无 GeoJSON 地理底图或单值无意义图表时自动零额外模型调用优雅降级并附带透明说明。
 - **全屏数据中心与知识库在线编辑**：支持 **Excel（多 Sheet）/ CSV（UTF-8/GBK 自动探测）上传** 与 **外部 PostgreSQL / MySQL 只读直连**；支持**知识库在线编辑**（含内置数仓 `local_dw` 表字段物理类型校验与同步变更）、跨知识库字段主键隔离、以及失败上传任务保留目标知识库原子重试。
-- **多会话并发流式与完整轨迹持久化**：前端支持多会话互不阻塞的并发 SSE 流式输出与按会话独立终止；后端完整持久化 SQL、结果表（最多 200 行）、图表配置、工具执行轨迹（`agent` / 参数 / 返回值）、追问卡片、提示与错误信息，并支持会话删除。
+- **多会话并发流式、轨迹自动收起与完整持久化**：前端支持多会话互不阻塞的并发 SSE 流式输出与按会话独立终止，智能体执行轨迹在流式运行期间实时展开并在完成后自动折叠收起（支持按阶段聚合与明细切换）；后端完整持久化 SQL、结果表（最多 200 行）、图表配置、工具执行轨迹（`agent` / 参数 / 返回值）、追问卡片、提示与错误信息，并支持会话删除。
 - **双向 MCP（`mcp 2.x`）**：内置 SSRF 防护的 MCP 客户端供智能体调用外部工具；同时通过 `MCPServer` 在 `/mcp` 暴露 `list_knowledge_bases`、`query_data`、`analyze_question` 工具与 `kb://{kb_id}/schema` 只读资源。
 - **多方言 SQL 安全护栏**：基于 `sqlglot` AST 校验（支持 `postgres` / `mysql`），仅允许单条只读 `SELECT` / CTE / 集合查询，拦截 DML/DDL/危险系统函数，强制 Schema 与知识库表白名单、行数 `LIMIT` 上限与只读事务超时保护。
 
@@ -58,6 +58,12 @@ MetricPilot-Agent 是一套从零构建的企业级智能数据分析与问数�
 
 ### 9. CRAG 缺数容错：部分交付图表结论与跨知识库一键重查
 ![CRAG 部分交付与跨知识库一键重查](docs/screenshots/09-crag-partial-cross-kb.png)
+
+### 10. 专业图表与 AI 动态兜底绘图：渠道→品类桑基流向图
+![专业图表与 AI 动态兜底绘图：桑基图](docs/screenshots/10-dynamic-sankey-chart.jpg)
+
+### 11. 单行核心 KPI 动态仪表盘与阶段轨迹自动收起
+![单行核心 KPI 动态仪表盘与轨迹自动收起](docs/screenshots/11-dynamic-gauge-chart.png)
 
 ---
 
@@ -141,17 +147,17 @@ metric-pilot/
 │   │   ├── retrieval/       # 可插拔 Embedding + PG 混合检索 (pgvector + pg_trgm)
 │   │   ├── datasources/     # CSV/XLSX 解析器 + 外部 MySQL/PG 连接与执行器
 │   │   ├── ingestion/       # Profiler 画像、LLM 增强、原子发布/编辑、异步任务队列
-│   │   ├── analytics/       # 确定性时序、跨期归因、异常诊断/数字核验 (diagnostics) 与 ECharts 构建器
+│   │   ├── analytics/       # 确定性时序、跨期归因、异常诊断/数字核验、专业图表模板与有界动态绘图 (dynamic_charts)
 │   │   ├── tools/           # 内置时间工具与系统时间 Prompt 注入
 │   │   ├── mcp/             # SSRF 防护、MCP Client、MCPServer (/mcp)
 │   │   ├── agents/          # SQL Agent、Autonomous Analyst Agent、Report Agent、MCP ReAct、Orchestrator
 │   │   ├── api/             # FastAPI 路由（含 /api/reports 常用报表与零模型刷新）、SSE 与依赖注入
-│   │   └── scripts/         # 原创零售数据生成器 (seed_demo)、全链路评测 (evaluate) 与自主分析评测 (eval_autonomous)
-│   └── tests/               # 单元测试与 API 冒烟测试 (128 cases)
-├── frontend/                # React 19 + TypeScript + Vite + Tailwind + ECharts（含 ReportDashboard 看板）
+│   │   └── scripts/         # 原创零售数据生成器 (seed_demo)、全链路评测 (evaluate)、自主体检评测 (eval_autonomous) 与图表评测 (eval_charts)
+│   └── tests/               # 单元测试与 API 冒烟测试 (136 cases)
+├── frontend/                # React 19 + TypeScript + Vite + Tailwind + ECharts（含 ReportDashboard 看板与共享视图构建器）
 ├── docs/screenshots/        # README 系统效果展示截图
 ├── docker/                  # 单容器 pgvector/pg16 Compose 与扩展初始化 SQL
-├── evals/                   # 12 题冒烟集 + 100/110 题基准 + 150 题完整评测集 (v3.0) + 自主体检评测集 (autonomous_benchmark)
+├── evals/                   # 12 题冒烟集 + 100/110 题基准 + 150 题完整评测集 (v3.0) + 自主体检评测集 + 12 题专业图表与动态兜底评测集 (charts_benchmark)
 ├── .env.example
 ├── LICENSE
 └── README.md
@@ -248,12 +254,16 @@ uv run python -m metric_pilot.scripts.evaluate --dataset ../evals/retail_benchma
 # 运行 AI 自主经营体检 3 场景评测集（评测异常召回率、卡片 SQL 成功率、反思深挖与数字忠实度）：
 uv run python -m metric_pilot.scripts.eval_autonomous --base-url http://127.0.0.1:8000
 
+# 运行 12 题专业图表与动态兜底专项评测集（Tier 1 专业内置图表 + Tier 2 有界 AI 动态绘图 + Tier 3 异常降级）：
+uv run python -m metric_pilot.scripts.eval_charts --base-url http://127.0.0.1:8000
+
 # 或使用进程内模式抽样运行指定用例：
 uv run python -m metric_pilot.scripts.evaluate --in-process --embedding-provider deterministic --ids agg_total_gmv_orders hitl_vague_request refusal_logistics
 ```
 
-> **150 题全链路实测基准**（`retail_demo`，DeepSeek + Qwen `text-embedding-v4`，由 v2.1 全量 110/110 与 v3.0 增量 39/40 实测合并）：综合通过率 **99.3%（149/150）**，SQL 执行成功率 **100%**，结果集精确匹配率 **99.0%**，图表 / 归因 / HITL 追问 / 时间工具 / 拒答 / 时间越界 / 部分交付准确率均 **100%**；**14/15 大类达 100%**，P50 中位耗时 **3.28s**，并配套 **128 条 pytest 自动化测试**。
+> **150 题全链路实测基准**（`retail_demo`，DeepSeek + Qwen `text-embedding-v4`，由 v2.1 全量 110/110 与 v3.0 增量 39/40 实测合并）：综合通过率 **99.3%（149/150）**，SQL 执行成功率 **100%**，结果集精确匹配率 **99.0%**，图表 / 归因 / HITL 追问 / 时间工具 / 拒答 / 时间越界 / 部分交付准确率均 **100%**；**14/15 大类达 100%**，P50 中位耗时 **3.28s**，并配套 **136 条 pytest 自动化测试**。
 > **AI 自主经营体检评测基准**（`evals/autonomous_benchmark.json`，3 大端到端场景实测）：综合通过率 **100%（3/3）**，埋点异常召回率 **100%**，24/24 张自主取数与多跳反思卡片 SQL 执行成功率 **100%**，报告数字防幻觉忠实度平均 **98.6%**（最高 `100%`）。
+> **专业图表与动态兜底评测基准**（`evals/charts_benchmark.json`，12 题端到端实测）：综合通过率 **100%（12/12）**——Tier 1 确定性专业模板（热力/散点/漏斗/帕累托/堆叠/水平条形）**6/6（100%）**，Tier 2 有界动态绘图（雷达/桑基/玫瑰/单行仪表盘）安全与数值溯源校验 **4/4（100%）**，Tier 3 缺失 GeoJSON/单值防误绘优雅降级 **2/2（100%）**，P50 中位耗时 **4.28s**。
 
 ---
 

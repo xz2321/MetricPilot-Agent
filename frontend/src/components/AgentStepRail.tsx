@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -113,6 +113,16 @@ export function AgentStepRail({
 }: AgentStepRailProps) {
   const [expanded, setExpanded] = useState(streaming);
   const [showRawSteps, setShowRawSteps] = useState(false);
+  const prevStreamingRef = useRef(streaming);
+
+  useEffect(() => {
+    if (prevStreamingRef.current && !streaming) {
+      setExpanded(false);
+    } else if (!prevStreamingRef.current && streaming) {
+      setExpanded(true);
+    }
+    prevStreamingRef.current = streaming;
+  }, [streaming]);
 
   if (steps.length === 0 && toolTraces.length === 0) return null;
 
