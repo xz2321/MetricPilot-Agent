@@ -5,7 +5,7 @@ import json
 import uuid
 from typing import Any, Literal
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel, Field, field_validator
 
 from metric_pilot.agents.analysis_agent import run_analysis_and_viz
@@ -791,15 +791,45 @@ async def run_autonomous_diagnosis(state: dict[str, Any], runtime: Any) -> dict[
             f"全部卡片真实执行结果（包含宏观看板与下钻证据卡片）：\n"
             f"{json.dumps(_compact_sections_for_prompt(all_sections), ensure_ascii=False, default=str)}"
         )
-        synth_resp = await llm.ainvoke(
-            [
-                SystemMessage(content=DIAGNOSIS_SYNTHESIZER_SYSTEM),
-                HumanMessage(content=synth_human),
-            ]
-        )
-        diag = AutonomousDiagnosisOutput.model_validate(
-            _parse_json_object(_extract_text(synth_resp.content))
-        )
+        diag_result: AutonomousDiagnosisOutput | None = None
+        last_raw_text = ""
+        last_parse_err: Exception | None = None
+        for attempt in range(2):
+            if attempt == 0:
+                messages = [
+                    SystemMessage(content=DIAGNOSIS_SYNTHESIZER_SYSTEM),
+                    HumanMessage(content=synth_human),
+                ]
+            else:
+                logger.warning(
+                    "autonomous_synthesizer_json_retry",
+                    error=str(last_parse_err),
+                )
+                messages = [
+                    SystemMessage(content=DIAGNOSIS_SYNTHESIZER_SYSTEM),
+                    HumanMessage(content=synth_human),
+                    AIMessage(content=last_raw_text[:6000]),
+                    HumanMessage(
+                        content=(
+                            f"你刚才输出的 JSON 解析或校验失败：{last_parse_err}。"
+                            "请严格修复为合法的 RFC 8259 纯 JSON 对象："
+                            "不要包含多余尾逗号、字符串内的双引号必须转义、不要输出 Markdown 或额外解释。"
+                        )
+                    ),
+                ]
+            synth_resp = await llm.ainvoke(messages)
+            last_raw_text = _extract_text(synth_resp.content)
+            try:
+                diag_result = AutonomousDiagnosisOutput.model_validate(
+                    _parse_json_object(last_raw_text)
+                )
+                break
+            except (json.JSONDecodeError, ValueError) as parse_exc:
+                last_parse_err = parse_exc
+                if attempt == 1:
+                    raise
+        assert diag_result is not None
+        diag = diag_result
     except Exception as exc:
         logger.warning("autonomous_synthesizer_fallback", error=str(exc))
         ok_count = sum(1 for s in all_sections if s["status"] == "done")

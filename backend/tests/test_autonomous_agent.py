@@ -15,6 +15,7 @@ from metric_pilot.agents.autonomous_agent import (
     run_autonomous_diagnosis,
 )
 from metric_pilot.agents.orchestrator import build_orchestrator_graph
+from metric_pilot.agents.sql_agent import _parse_json_object
 from metric_pilot.analytics.diagnostics import (
     compute_diagnosis_diff,
     scan_deterministic_anomalies,
@@ -645,3 +646,87 @@ def test_compute_diagnosis_diff_and_autonomous_benchmark_scorer():
     assert scored["passed"] is True
     assert scored["anomaly_recall_pct"] == 100.0
     assert scored["reflection_cards"] == 1
+
+    # Zero checked_numbers on a non-empty report must fail (closes fallback false-100% loophole)
+    zero_checked_rep = {
+        **sample_rep,
+        "verification_stats": {
+            "fidelity_score": 100.0,
+            "checked_numbers": 0,
+            "grounded_numbers": 0,
+            "unverified_numbers": [],
+        },
+    }
+    scored_zero = score_autonomous_report(zero_checked_rep, bench["scenarios"][0])
+    assert scored_zero["has_checked_numbers"] is False
+    assert scored_zero["passed"] is False
+
+
+async def test_parse_json_object_repairs_defects_and_synthesizer_retries_once():
+    # Repairs trailing comma + raw newline inside string + prose around fenced JSON
+    messy = (
+        "以下是分析结果：\n"
+        "```json\n"
+        '{\n  "title": "第一行\n第二行",\n  "items": [1, 2,],\n}\n'
+        "```\n完毕。"
+    )
+    parsed = _parse_json_object(messy)
+    assert parsed == {"title": "第一行\n第二行", "items": [1, 2]}
+
+    events: list[dict[str, Any]] = []
+    fast_llm = _QueueLLM(
+        [
+            {
+                "title": "零售体检",
+                "sections": [
+                    {
+                        "id": "m1",
+                        "title": "KPI",
+                        "kind": "kpi",
+                        "span": "full",
+                        "sub_query": "汇总核心KPI",
+                    },
+                ],
+            }
+        ]
+    )
+    strong_llm = _QueueLLM(
+        [
+            {"hypotheses": []},  # hypothesizer succeeds with no hypotheses
+            '{"executive_summary": "损坏的"JSON 输出',  # synthesizer attempt 1 malformed
+            {  # synthesizer attempt 2 succeeds after JSON repair retry
+                "executive_summary": "2025年全年GMV达 1,668,761.96 元，整体经营稳健。",
+                "hypotheses": [],
+                "key_findings": ["全渠道 GMV 为 1,668,761.96 元。"],
+                "action_items": [
+                    {
+                        "priority": "P1",
+                        "title": "持续监控利润率",
+                        "target": "全渠道",
+                        "rationale": "当前总GMV 1,668,761.96 元表现稳定。",
+                        "expected_impact": "保持健康毛利水平",
+                    }
+                ],
+                "follow_up_suggestions": [],
+            },
+        ]
+    )
+    runner, _ = _fake_sql_runner()
+    runtime = SimpleNamespace(
+        stream_writer=events.append,
+        context={"llm": strong_llm, "fast_llm": fast_llm, "sql_runner": runner},
+    )
+    out = await run_autonomous_diagnosis(
+        {
+            "query": "",
+            "knowledge_base_id": "retail_demo",
+            "knowledge_base_name": "全渠道零售经营数据",
+            "catalog_summary": "{}",
+        },
+        runtime,
+    )
+    assert strong_llm.calls == 3
+    report = out["report_payload"]
+    assert "1,668,761.96" in report["executive_summary"]
+    assert report["verification_stats"]["checked_numbers"] > 0
+    assert report["verification_stats"]["fidelity_score"] == 100.0

@@ -83,6 +83,9 @@ def score_autonomous_report(
         for a in actions
     )
 
+    checked_numbers = int(v_stats.get("checked_numbers", 0))
+    has_checked_numbers = (not done_sections) or checked_numbers > 0
+
     min_sql = float(scenario.get("min_sql_success_rate", 80.0))
     min_fidelity = float(scenario.get("min_fidelity_score", 85.0))
     passed = (
@@ -91,6 +94,7 @@ def score_autonomous_report(
         and fidelity_score_pct >= min_fidelity
         and has_verdicts
         and has_p0_p2_actions
+        and has_checked_numbers
     )
 
     return {
@@ -103,11 +107,12 @@ def score_autonomous_report(
         "missed_signals": missed_signals,
         "sql_success_rate_pct": sql_success_rate_pct,
         "fidelity_score_pct": fidelity_score_pct,
-        "checked_numbers": int(v_stats.get("checked_numbers", 0)),
+        "checked_numbers": checked_numbers,
         "grounded_numbers": int(v_stats.get("grounded_numbers", 0)),
         "unverified_numbers": list(v_stats.get("unverified_numbers") or []),
         "has_verdicts": has_verdicts,
         "has_p0_p2_actions": has_p0_p2_actions,
+        "has_checked_numbers": has_checked_numbers,
         "passed": passed,
     }
 

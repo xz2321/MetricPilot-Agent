@@ -153,7 +153,7 @@ metric-pilot/
 │   │   ├── agents/          # SQL Agent、Autonomous Analyst Agent、Report Agent、MCP ReAct、Orchestrator
 │   │   ├── api/             # FastAPI 路由（含 /api/reports 常用报表与零模型刷新）、SSE 与依赖注入
 │   │   └── scripts/         # 原创零售数据生成器 (seed_demo)、全链路评测 (evaluate)、自主体检评测 (eval_autonomous) 与图表评测 (eval_charts)
-│   └── tests/               # 单元测试与 API 冒烟测试 (136 cases)
+│   └── tests/               # 单元测试与 API 冒烟测试 (137 cases)
 ├── frontend/                # React 19 + TypeScript + Vite + Tailwind + ECharts（含 ReportDashboard 看板与共享视图构建器）
 ├── docs/screenshots/        # README 系统效果展示截图
 ├── docker/                  # 单容器 pgvector/pg16 Compose 与扩展初始化 SQL
@@ -261,9 +261,10 @@ uv run python -m metric_pilot.scripts.eval_charts --base-url http://127.0.0.1:80
 uv run python -m metric_pilot.scripts.evaluate --in-process --embedding-provider deterministic --ids agg_total_gmv_orders hitl_vague_request refusal_logistics
 ```
 
-> **150 题全链路实测基准**（`retail_demo`，DeepSeek + Qwen `text-embedding-v4`，由 v2.1 全量 110/110 与 v3.0 增量 39/40 实测合并）：综合通过率 **99.3%（149/150）**，SQL 执行成功率 **100%**，结果集精确匹配率 **99.0%**，图表 / 归因 / HITL 追问 / 时间工具 / 拒答 / 时间越界 / 部分交付准确率均 **100%**；**14/15 大类达 100%**，P50 中位耗时 **3.28s**，并配套 **136 条 pytest 自动化测试**。
-> **AI 自主经营体检评测基准**（`evals/autonomous_benchmark.json`，3 大端到端场景实测）：综合通过率 **100%（3/3）**，埋点异常召回率 **100%**，24/24 张自主取数与多跳反思卡片 SQL 执行成功率 **100%**，报告数字防幻觉忠实度平均 **98.6%**（最高 `100%`）。
-> **专业图表与动态兜底评测基准**（`evals/charts_benchmark.json`，12 题端到端实测）：综合通过率 **100%（12/12）**——Tier 1 确定性专业模板（热力/散点/漏斗/帕累托/堆叠/水平条形）**6/6（100%）**，Tier 2 有界动态绘图（雷达/桑基/玫瑰/单行仪表盘）安全与数值溯源校验 **4/4（100%）**，Tier 3 缺失 GeoJSON/单值防误绘优雅降级 **2/2（100%）**，P50 中位耗时 **4.28s**。
+> **150 题全链路实测基准**（`retail_demo`，DeepSeek + Qwen `text-embedding-v4`，全量 150 题端到端实测）：综合通过率 **99.3%（149/150）**，SQL 执行成功率 **100%**，结果集精确匹配率 **99.0%**，图表 / 归因 / HITL 追问 / 时间工具 / 拒答 / 时间越界 / 部分交付准确率均 **100%**；**14/15 大类达 100%**，P50 中位耗时 **4.32s**，并配套 **137 条 pytest 自动化测试**。
+> **AI 自主经营体检评测基准**（`evals/autonomous_benchmark.json`，3 大端到端场景实测，强制校验 `checked_numbers > 0` 防兜底假满分）：综合通过率 **100%（3/3）**，埋点异常召回均值 **91.7%**，24/24 张自主取数与多跳反思卡片 SQL 执行成功率 **100%**，报告数字防幻觉忠实度平均 **99.0%**（`282/285`，最高 `100%`）。
+> **专业图表与动态兜底评测基准**（`evals/charts_benchmark.json`，12 题端到端实测）：综合通过率 **100%（12/12）**——Tier 1 确定性专业模板（热力/散点/漏斗/帕累托/堆叠/水平条形）**6/6（100%）**，Tier 2 有界动态绘图（雷达/桑基/玫瑰/单行仪表盘）安全与数值溯源校验 **4/4（100%）**，Tier 3 缺失 GeoJSON/单值防误绘优雅降级 **2/2（100%）**，P50 中位耗时 **4.41s**。
+> **三套独立评测合计**：**164 / 165（99.4%）**。
 
 ---
 

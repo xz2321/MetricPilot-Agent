@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any, NotRequired, TypedDict
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.constants import END, START
 from langgraph.graph import StateGraph
@@ -868,26 +868,51 @@ async def synthesize_node(
     mcp_result = dict(state.get("mcp_result") or {})
     assumption_note = state.get("assumption_note", "")
 
+    synth_human = build_synthesizer_human(
+        query=query,
+        assumption_note=assumption_note,
+        sql_results=sql_results,
+        analytics_summary=analytics_summary,
+        mcp_result=mcp_result,
+    )
     try:
-        response = await llm.ainvoke(
-            [
-                SystemMessage(content=SYNTHESIZER_SYSTEM),
-                HumanMessage(
-                    content=build_synthesizer_human(
-                        query=query,
-                        assumption_note=assumption_note,
-                        sql_results=sql_results,
-                        analytics_summary=analytics_summary,
-                        mcp_result=mcp_result,
-                    )
-                ),
-            ]
-        )
-        parsed = SynthesizerOutput.model_validate(
-            _parse_json_object(_extract_text(response.content))
-        )
-        answer = parsed.answer_markdown.strip()
-        suggestions = parsed.follow_up_suggestions[:3]
+        parsed_result: SynthesizerOutput | None = None
+        last_raw_text = ""
+        last_parse_err: Exception | None = None
+        for attempt in range(2):
+            if attempt == 0:
+                messages = [
+                    SystemMessage(content=SYNTHESIZER_SYSTEM),
+                    HumanMessage(content=synth_human),
+                ]
+            else:
+                logger.warning("synthesizer_json_retry", error=str(last_parse_err))
+                messages = [
+                    SystemMessage(content=SYNTHESIZER_SYSTEM),
+                    HumanMessage(content=synth_human),
+                    AIMessage(content=last_raw_text[:6000]),
+                    HumanMessage(
+                        content=(
+                            f"你刚才输出的 JSON 解析或校验失败：{last_parse_err}。"
+                            "请严格修复为合法的 RFC 8259 纯 JSON 对象："
+                            "不要包含多余尾逗号、字符串内的双引号必须转义、不要输出 Markdown 或额外解释。"
+                        )
+                    ),
+                ]
+            response = await llm.ainvoke(messages)
+            last_raw_text = _extract_text(response.content)
+            try:
+                parsed_result = SynthesizerOutput.model_validate(
+                    _parse_json_object(last_raw_text)
+                )
+                break
+            except (json.JSONDecodeError, ValueError) as parse_exc:
+                last_parse_err = parse_exc
+                if attempt == 1:
+                    raise
+        assert parsed_result is not None
+        answer = parsed_result.answer_markdown.strip()
+        suggestions = parsed_result.follow_up_suggestions[:3]
     except Exception as exc:
         logger.warning("synthesizer_fallback", error=str(exc))
         answer = (

@@ -31,6 +31,8 @@ from metric_pilot.security.sql_guard import validate_and_rewrite_sql
 logger = get_logger(__name__)
 
 _CODE_FENCE_RE = re.compile(r"^```(?:json|sql)?\s*|\s*```$", re.IGNORECASE)
+_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*\})\s*```", re.DOTALL | re.IGNORECASE)
+_TRAILING_COMMA_RE = re.compile(r",\s*([}\]])")
 _DATE_LITERAL_RE = re.compile(r"^\d{4}-\d{2}(?:-\d{2})?")
 _YEAR_LITERAL_RE = re.compile(r"^(?:19|20)\d{2}$")
 
@@ -48,21 +50,74 @@ def _extract_text(content: Any) -> str:
     return str(content).strip()
 
 
+def _repair_json_text(text: str) -> str:
+    """Repair common LLM JSON defects: raw control chars inside strings and trailing commas."""
+    out: list[str] = []
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                out.append(ch)
+                escaped = False
+            elif ch == "\\":
+                out.append(ch)
+                escaped = True
+            elif ch == '"':
+                out.append(ch)
+                in_string = False
+            elif ch == "\n":
+                out.append("\\n")
+            elif ch == "\r":
+                out.append("\\r")
+            elif ch == "\t":
+                out.append("\\t")
+            else:
+                out.append(ch)
+        else:
+            if ch == '"':
+                in_string = True
+            out.append(ch)
+    repaired = "".join(out)
+    return _TRAILING_COMMA_RE.sub(r"\1", repaired)
+
+
 def _parse_json_object(raw_text: str) -> dict[str, Any]:
-    cleaned = _CODE_FENCE_RE.sub("", raw_text.strip()).strip()
-    try:
-        parsed = json.loads(cleaned)
-        if isinstance(parsed, dict):
-            return parsed
-    except json.JSONDecodeError:
-        pass
+    stripped = raw_text.strip()
+    cleaned = _CODE_FENCE_RE.sub("", stripped).strip()
+    candidates: list[str] = [cleaned]
+
+    fenced_match = _FENCED_JSON_RE.search(stripped)
+    if fenced_match:
+        candidates.append(fenced_match.group(1).strip())
 
     start = cleaned.find("{")
     end = cleaned.rfind("}")
     if start != -1 and end > start:
-        parsed = json.loads(cleaned[start : end + 1])
-        if isinstance(parsed, dict):
-            return parsed
+        sliced = cleaned[start : end + 1]
+        if sliced not in candidates:
+            candidates.append(sliced)
+
+    last_error: Exception | None = None
+    for candidate in candidates:
+        if not candidate:
+            continue
+        try:
+            parsed = json.loads(candidate)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError as exc:
+            last_error = exc
+        try:
+            repaired = _repair_json_text(candidate)
+            parsed = json.loads(repaired, strict=False)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError as exc:
+            last_error = exc
+
+    if last_error is not None:
+        raise last_error
     raise ValueError("LLM output did not contain a valid JSON object")
 
 
