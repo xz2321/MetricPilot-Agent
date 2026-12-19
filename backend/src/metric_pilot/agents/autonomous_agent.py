@@ -16,6 +16,7 @@ from metric_pilot.analytics.diagnostics import (
     should_trigger_reflection,
     verify_diagnosis_fidelity,
 )
+from metric_pilot.config.errors import reraise_if_fatal_llm_error
 from metric_pilot.config.logging import get_logger
 from metric_pilot.tools.time_tools import format_current_time_context
 
@@ -390,6 +391,7 @@ async def _execute_section_plan(
                         "option": chart_spec.get("echarts_option") or {},
                     }
     except Exception as exc:
+        reraise_if_fatal_llm_error(exc)
         logger.warning("autonomous_section_failed", section_id=plan.id, error=str(exc))
         sec_out["status"] = "error"
         sec_out["error"] = str(exc)
@@ -447,6 +449,7 @@ async def run_autonomous_diagnosis(state: dict[str, Any], runtime: Any) -> dict[
         if not blueprint.sections:
             blueprint = _build_fallback_macro_blueprint(kb_name, query)
     except Exception as exc:
+        reraise_if_fatal_llm_error(exc)
         logger.warning("autonomous_profiler_fallback", error=str(exc))
         blueprint = _build_fallback_macro_blueprint(kb_name, query)
 
@@ -568,6 +571,7 @@ async def run_autonomous_diagnosis(state: dict[str, Any], runtime: Any) -> dict[
             _parse_json_object(_extract_text(hyp_resp.content))
         )
     except Exception as exc:
+        reraise_if_fatal_llm_error(exc)
         logger.warning("autonomous_hypothesizer_fallback", error=str(exc))
         hyp_plan = HypothesisPlanOutput(anomalies_noticed=anomalies, hypotheses=[])
 
@@ -689,6 +693,7 @@ async def run_autonomous_diagnosis(state: dict[str, Any], runtime: Any) -> dict[
                 _parse_json_object(_extract_text(reflect_resp.content))
             )
         except Exception as exc:
+            reraise_if_fatal_llm_error(exc)
             logger.warning("autonomous_reflector_fallback", error=str(exc))
             reflect_plan = ReflectionPlanOutput()
 
@@ -831,6 +836,7 @@ async def run_autonomous_diagnosis(state: dict[str, Any], runtime: Any) -> dict[
         assert diag_result is not None
         diag = diag_result
     except Exception as exc:
+        reraise_if_fatal_llm_error(exc)
         logger.warning("autonomous_synthesizer_fallback", error=str(exc))
         ok_count = sum(1 for s in all_sections if s["status"] == "done")
         diag = AutonomousDiagnosisOutput(

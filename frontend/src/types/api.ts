@@ -280,6 +280,9 @@ export interface ChatMessage {
   canUploadData?: boolean;
   noticeOriginalQuery?: string;
   error?: string;
+  streamDisconnected?: boolean;
+  sessionId?: string;
+  retryQuery?: string;
   elapsedMs?: number;
 }
 

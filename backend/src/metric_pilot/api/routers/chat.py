@@ -24,6 +24,13 @@ from metric_pilot.api.dependencies import (
     get_sql_runner,
 )
 from metric_pilot.api.schemas import ChatRequest, SessionSummary
+from metric_pilot.config.errors import (
+    ExternalDbFriendlyError,
+    LlmFatalApiError,
+    classify_llm_api_error,
+    format_external_db_error,
+    is_external_db_connection_error,
+)
 from metric_pilot.config.logging import get_logger
 from metric_pilot.db.repositories import MetadataRepository
 from metric_pilot.mcp.client import McpClientManager
@@ -186,9 +193,13 @@ async def chat_stream(
                         )
                 elif etype == "notice":
                     notice_msg = str(chunk.get("message", ""))
-                    assistant_payload["notice"] = notice_msg
+                    existing_notice = str(assistant_payload.get("notice") or "")
+                    if not existing_notice:
+                        assistant_payload["notice"] = notice_msg
+                    elif notice_msg and notice_msg not in existing_notice:
+                        assistant_payload["notice"] = f"{existing_notice}\n\n{notice_msg}"
                     if not assistant_summary:
-                        assistant_summary = notice_msg
+                        assistant_summary = assistant_payload["notice"]
                     if chunk.get("suggested_alternatives"):
                         assistant_payload["follow_up_suggestions"] = list(
                             chunk["suggested_alternatives"]
@@ -317,8 +328,32 @@ async def chat_stream(
                     logger.warning("assistant_message_persist_skipped", error=str(persist_exc))
 
         except Exception as exc:
-            logger.error("chat_stream_error", error=str(exc))
-            yield _sse_frame({"type": "error", "message": str(exc)})
+            fatal_llm = (
+                exc if isinstance(exc, LlmFatalApiError) else classify_llm_api_error(exc)
+            )
+            if fatal_llm is not None:
+                friendly_err = fatal_llm.user_message
+            elif isinstance(exc, ExternalDbFriendlyError):
+                friendly_err = exc.user_message
+            elif is_external_db_connection_error(exc):
+                friendly_err = format_external_db_error(exc)
+            else:
+                friendly_err = str(exc)
+            logger.error("chat_stream_error", error=friendly_err, raw_error=str(exc))
+            assistant_payload["error"] = friendly_err
+            if not assistant_summary:
+                assistant_summary = friendly_err
+            if session_id:
+                try:
+                    await repo.append_message(
+                        session_id,
+                        "assistant",
+                        assistant_summary,
+                        payload=assistant_payload,
+                    )
+                except Exception as persist_exc:
+                    logger.warning("assistant_error_persist_skipped", error=str(persist_exc))
+            yield _sse_frame({"type": "error", "message": friendly_err})
 
         yield _sse_frame(
             {

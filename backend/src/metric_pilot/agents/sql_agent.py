@@ -25,6 +25,12 @@ from metric_pilot.agents.prompts import (
     build_plan_retrieval_human,
 )
 from metric_pilot.agents.state import SqlAgentContext, SqlAgentState
+from metric_pilot.config.errors import (
+    ExternalDbFriendlyError,
+    format_external_db_error,
+    is_external_db_connection_error,
+    reraise_if_fatal_llm_error,
+)
 from metric_pilot.config.logging import get_logger
 from metric_pilot.security.sql_guard import validate_and_rewrite_sql
 
@@ -405,6 +411,7 @@ async def plan_retrieval(state: SqlAgentState, runtime: Runtime[SqlAgentContext]
         met_q = plan.metric_queries or [query]
         val_t = plan.value_terms
     except Exception as exc:
+        reraise_if_fatal_llm_error(exc)
         logger.warning("plan_retrieval_fallback", error=str(exc))
         tokens = _fallback_tokens(query)
         col_q = [query, *tokens]
@@ -435,8 +442,27 @@ async def hybrid_retrieve(
         value_terms=state.get("value_terms") or [],
     )
 
-    if not bundle.tables:
+    degraded_notice = str(getattr(bundle, "degraded_notice", "") or "").strip()
+    if degraded_notice:
+        writer(
+            {
+                "type": "step",
+                "step": step,
+                "intent": "向量降级关键词检索",
+                "status": "done",
+            }
+        )
+        writer(
+            {
+                "type": "notice",
+                "kind": "embedding_degraded",
+                "message": degraded_notice,
+            }
+        )
+    else:
         writer({"type": "step", "step": step, "status": "done"})
+
+    if not bundle.tables:
         return {
             "retrieval_context": "",
             "retrieval_round": 0,
@@ -448,7 +474,6 @@ async def hybrid_retrieve(
         }
 
     context_text = bundle.to_prompt_context()
-    writer({"type": "step", "step": step, "status": "done"})
     return {
         "retrieval_context": context_text,
         "retrieval_round": 0,
@@ -581,7 +606,25 @@ async def expand_retrieve(
     changed = bool(bundle.tables and new_context != prev_context)
     next_round = state.get("retrieval_round", 0) + 1
 
-    writer({"type": "step", "step": step, "status": "done"})
+    degraded_notice = str(getattr(bundle, "degraded_notice", "") or "").strip()
+    if degraded_notice:
+        writer(
+            {
+                "type": "step",
+                "step": step,
+                "intent": "向量降级关键词检索",
+                "status": "done",
+            }
+        )
+        writer(
+            {
+                "type": "notice",
+                "kind": "embedding_degraded",
+                "message": degraded_notice,
+            }
+        )
+    else:
+        writer({"type": "step", "step": step, "status": "done"})
     if not changed:
         if state.get("partial_sql", False) and state.get("sql"):
             writer(
@@ -704,6 +747,18 @@ async def validate_and_execute(
             check_truncation=validated.check_truncation,
         )
     except Exception as exc:
+        if (
+            isinstance(exc, ExternalDbFriendlyError) and exc.is_connection_error
+        ) or is_external_db_connection_error(exc):
+            friendly = (
+                exc.user_message
+                if isinstance(exc, ExternalDbFriendlyError)
+                else format_external_db_error(exc, dialect=dialect)
+            )
+            logger.warning("external_db_fatal_error", error=friendly)
+            writer({"type": "step", "step": step, "status": "error"})
+            writer({"type": "error", "message": friendly})
+            return {"validation_error": None}
         logger.info("sql_validation_or_execution_error", error=str(exc))
         writer({"type": "step", "step": step, "status": "retrying"})
         return {"validation_error": str(exc)}

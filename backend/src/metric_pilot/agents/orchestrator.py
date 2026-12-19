@@ -31,6 +31,7 @@ from metric_pilot.agents.report_agent import run_report_pipeline
 from metric_pilot.agents.sql_agent import _extract_text, _parse_json_object, sql_agent_graph
 from metric_pilot.agents.state import SqlAgentContext, SqlAgentState
 from metric_pilot.analytics.charts import detect_custom_chart_request
+from metric_pilot.config.errors import reraise_if_fatal_llm_error
 from metric_pilot.config.logging import get_logger
 from metric_pilot.config.settings import Settings
 from metric_pilot.datasources.external_db import resolve_query_executor
@@ -164,6 +165,8 @@ def make_sql_runner(
                     }
                     if evt.get("model_tier"):
                         step_evt["model_tier"] = evt["model_tier"]
+                    if evt.get("intent"):
+                        step_evt["intent"] = evt["intent"]
                     stream_writer(step_evt)
                 elif etype == "sql":
                     collected["sql"] = evt.get("sql", "")
@@ -177,8 +180,9 @@ def make_sql_runner(
                     collected["sql"] = evt.get("sql", collected["sql"])
                     stream_writer({**evt, "agent": "sql_agent", "sub_query": sub_query})
                 elif etype in {"notice", "error"}:
-                    collected[etype] = evt.get("message", "")
                     if etype == "notice":
+                        if evt.get("kind") != "embedding_degraded":
+                            collected["notice"] = evt.get("message", "")
                         if evt.get("suggested_alternatives"):
                             collected["suggested_alternatives"] = list(
                                 evt["suggested_alternatives"]
@@ -191,6 +195,8 @@ def make_sql_runner(
                             collected["suggested_kbs"] = list(evt["suggested_kbs"])
                         if evt.get("can_upload_data"):
                             collected["can_upload_data"] = True
+                    else:
+                        collected["error"] = evt.get("message", "")
                     stream_writer({**evt, "agent": "sql_agent", "sub_query": sub_query})
             return collected
 
@@ -270,6 +276,7 @@ async def supervisor_route(
             _parse_json_object(_extract_text(response.content))
         )
     except Exception as exc:
+        reraise_if_fatal_llm_error(exc)
         logger.warning("supervisor_route_fallback", error=str(exc))
         decision = SupervisorDecision(
             intent="report_generation" if report_mode else "data_query",
@@ -588,6 +595,7 @@ async def _try_mcp_fallback(
             _parse_json_object(_extract_text(gate_resp.content))
         )
     except Exception as exc:
+        reraise_if_fatal_llm_error(exc)
         logger.warning("mcp_fallback_gate_failed", error=str(exc))
         gate = McpFallbackGateOutput(can_answer=False, reason=str(exc))
 
@@ -673,6 +681,7 @@ async def fast_sql_node(
                 synth_body = parsed_synth.answer_markdown.strip()
                 suggestions = parsed_synth.follow_up_suggestions[:3]
             except Exception as exc:
+                reraise_if_fatal_llm_error(exc)
                 logger.warning("mcp_fallback_synth_fallback", error=str(exc))
                 synth_body = str(mcp_result.get("summary") or "外部 MCP 工具已完成补充查询。")
                 suggestions = list(res.get("suggested_alternatives") or [])[:3]
@@ -914,6 +923,7 @@ async def synthesize_node(
         answer = parsed_result.answer_markdown.strip()
         suggestions = parsed_result.follow_up_suggestions[:3]
     except Exception as exc:
+        reraise_if_fatal_llm_error(exc)
         logger.warning("synthesizer_fallback", error=str(exc))
         answer = (
             json.dumps(analytics_summary, ensure_ascii=False, indent=2)

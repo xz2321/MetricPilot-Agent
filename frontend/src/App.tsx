@@ -375,17 +375,25 @@ export default function App() {
           followUpSuggestions: evt.follow_up_suggestions || [],
         }));
       } else if (evt.type === "notice") {
-        updateAssistant((msg) => ({
-          ...msg,
-          notice: evt.message,
-          suggestedKbs: evt.suggested_kbs?.length ? evt.suggested_kbs : msg.suggestedKbs,
-          canUploadData: evt.can_upload_data ?? msg.canUploadData,
-          noticeOriginalQuery: evt.original_query || msg.noticeOriginalQuery,
-          followUpSuggestions:
-            evt.suggested_alternatives && evt.suggested_alternatives.length > 0
-              ? evt.suggested_alternatives
-              : msg.followUpSuggestions,
-        }));
+        updateAssistant((msg) => {
+          const prev = msg.notice || "";
+          const nextNotice = !prev
+            ? evt.message
+            : evt.message && !prev.includes(evt.message)
+              ? `${prev}\n\n${evt.message}`
+              : prev;
+          return {
+            ...msg,
+            notice: nextNotice,
+            suggestedKbs: evt.suggested_kbs?.length ? evt.suggested_kbs : msg.suggestedKbs,
+            canUploadData: evt.can_upload_data ?? msg.canUploadData,
+            noticeOriginalQuery: evt.original_query || msg.noticeOriginalQuery,
+            followUpSuggestions:
+              evt.suggested_alternatives && evt.suggested_alternatives.length > 0
+                ? evt.suggested_alternatives
+                : msg.followUpSuggestions,
+          };
+        });
       } else if (evt.type === "error") {
         updateAssistant((msg) => ({ ...msg, error: evt.message }));
       } else if (evt.type === "done") {
@@ -393,7 +401,7 @@ export default function App() {
           ...msg,
           streaming: false,
           elapsedMs: evt.elapsed_ms,
-          steps: finalizeSteps(msg.steps, "done"),
+          steps: finalizeSteps(msg.steps, msg.error ? "error" : "done"),
         }));
       }
     };
@@ -415,11 +423,21 @@ export default function App() {
       );
     } catch (err) {
       if ((err as Error).name !== "AbortError") {
+        const rawMsg = err instanceof Error ? err.message : "请求异常";
+        const isDisconnect =
+          err instanceof TypeError ||
+          /fetch|network|stream|aborted|load failed|chunk/i.test(rawMsg);
+        const friendlyErr = isDisconnect
+          ? "与服务端的实时连接已中断（可能因网络波动、设备休眠或长任务超时）。若后台分析仍在运行或已完成，可点击下方「重新拉取会话结果」恢复，或点击「重新提问」。"
+          : rawMsg;
         updateAssistant((msg) => ({
           ...msg,
           streaming: false,
           steps: finalizeSteps(msg.steps, "error"),
-          error: err instanceof Error ? err.message : "请求异常",
+          error: friendlyErr,
+          streamDisconnected: true,
+          sessionId: targetSessionId,
+          retryQuery: params.query,
         }));
       } else {
         updateAssistant((msg) => ({
@@ -467,25 +485,13 @@ export default function App() {
     });
   };
 
-  const handleSelectSession = async (sessionId: string) => {
-    setActiveSavedReport(null);
-    setActiveSessionId(sessionId);
-    const knownSession = sessions.find((s) => s.id === sessionId);
-    if (
-      knownSession?.knowledge_base_id &&
-      knowledgeBases.some((k) => k.id === knownSession.knowledge_base_id)
-    ) {
-      setSelectedKbId(knownSession.knowledge_base_id);
-      saveSelectedKbId(knownSession.knowledge_base_id);
-    }
-
-    if (abortControllersRef.current[sessionId] || messagesBySession[sessionId]) {
-      return;
-    }
-
+  const reloadSessionFromServer = async (
+    sessionId: string,
+    force = false
+  ): Promise<boolean> => {
     try {
       const detail = await fetchSessionDetail(sessionId);
-      if (abortControllersRef.current[sessionId]) return;
+      if (abortControllersRef.current[sessionId]) return false;
       if (
         detail.knowledge_base_id &&
         knowledgeBases.some((k) => k.id === detail.knowledge_base_id)
@@ -558,12 +564,47 @@ export default function App() {
             : undefined,
         };
       });
-      setMessagesBySession((prev) =>
-        prev[sessionId] ? prev : { ...prev, [sessionId]: mapped }
+      const lastMsg = mapped[mapped.length - 1];
+      const hasRecoveredAssistant = Boolean(
+        lastMsg &&
+          lastMsg.role === "assistant" &&
+          (lastMsg.content ||
+            lastMsg.report ||
+            lastMsg.results?.length ||
+            lastMsg.chart ||
+            lastMsg.notice ||
+            lastMsg.clarification ||
+            lastMsg.error)
       );
+      if (force && !hasRecoveredAssistant) {
+        return false;
+      }
+      setMessagesBySession((prev) =>
+        !force && prev[sessionId] ? prev : { ...prev, [sessionId]: mapped }
+      );
+      return force ? hasRecoveredAssistant : true;
     } catch {
-      // ignore
+      return false;
     }
+  };
+
+  const handleSelectSession = async (sessionId: string) => {
+    setActiveSavedReport(null);
+    setActiveSessionId(sessionId);
+    const knownSession = sessions.find((s) => s.id === sessionId);
+    if (
+      knownSession?.knowledge_base_id &&
+      knowledgeBases.some((k) => k.id === knownSession.knowledge_base_id)
+    ) {
+      setSelectedKbId(knownSession.knowledge_base_id);
+      saveSelectedKbId(knownSession.knowledge_base_id);
+    }
+
+    if (abortControllersRef.current[sessionId] || messagesBySession[sessionId]) {
+      return;
+    }
+
+    await reloadSessionFromServer(sessionId, false);
   };
 
   const handleDeleteSession = async (sessionId: string) => {
@@ -784,6 +825,7 @@ export default function App() {
                   onFollowUp={(prompt) =>
                     void runTurn({ displayUserText: prompt, query: prompt })
                   }
+                  onRecoverSession={(sid) => reloadSessionFromServer(sid, true)}
                   onSwitchKbAndRetry={(kbId, prompt) => {
                     setSelectedKbId(kbId);
                     saveSelectedKbId(kbId);

@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from metric_pilot.agents.analysis_agent import run_analysis_and_viz
 from metric_pilot.agents.sql_agent import _extract_text, _parse_json_object
+from metric_pilot.config.errors import reraise_if_fatal_llm_error
 from metric_pilot.config.logging import get_logger
 from metric_pilot.tools.time_tools import format_current_time_context
 
@@ -324,6 +325,7 @@ async def run_report_pipeline(
         if not blueprint.sections:
             blueprint = _build_fallback_blueprint(query, kb_name)
     except Exception as exc:
+        reraise_if_fatal_llm_error(exc)
         logger.warning("report_planner_fallback", error=str(exc))
         blueprint = _build_fallback_blueprint(query, kb_name)
 
@@ -450,6 +452,7 @@ async def run_report_pipeline(
                             "option": chart_spec.get("echarts_option") or {},
                         }
         except Exception as exc:
+            reraise_if_fatal_llm_error(exc)
             logger.warning("report_section_failed", section_id=plan.id, error=str(exc))
             sec_out["status"] = "error"
             sec_out["error"] = str(exc)
@@ -500,6 +503,7 @@ async def run_report_pipeline(
             _parse_json_object(_extract_text(synth_resp.content))
         )
     except Exception as exc:
+        reraise_if_fatal_llm_error(exc)
         logger.warning("report_synthesizer_fallback", error=str(exc))
         ok_count = sum(1 for s in completed_sections if s["status"] == "done")
         synth = ReportSynthesisOutput(

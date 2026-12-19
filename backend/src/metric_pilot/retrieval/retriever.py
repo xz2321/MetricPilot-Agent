@@ -6,6 +6,7 @@ from typing import Any, Protocol
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from metric_pilot.config.logging import get_logger
 from metric_pilot.db.models import (
     ColumnMetaModel,
     EnumValueIndexModel,
@@ -15,6 +16,8 @@ from metric_pilot.db.models import (
     TableMetaModel,
 )
 from metric_pilot.retrieval.embeddings import EmbeddingProvider
+
+logger = get_logger(__name__)
 
 
 @dataclass
@@ -99,6 +102,7 @@ class RetrievalBundle:
     metrics: list[RetrievedMetric]
     join_edges: list[JoinEdge]
     matched_values: list[MatchedEnumValue]
+    degraded_notice: str = ""
 
     @property
     def table_names(self) -> list[str]:
@@ -257,79 +261,101 @@ class PgHybridRetriever:
         candidate_col_ids: dict[str, float] = {}
         candidate_table_ids: set[str] = set()
         candidate_metric_ids: dict[str, float] = {}
+        embedding_degraded = False
+        degraded_notice = ""
 
         if not full_kb_mode:
             unique_texts = list(dict.fromkeys([*clean_col_queries, *clean_metric_queries]))
-            embeddings = (
-                await self.embedding_provider.embed_documents(unique_texts)
-                if unique_texts
-                else []
-            )
-            vec_by_text = dict(zip(unique_texts, embeddings, strict=True))
+            if unique_texts:
+                try:
+                    embeddings = await self.embedding_provider.embed_documents(unique_texts)
+                    vec_by_text = dict(zip(unique_texts, embeddings, strict=True))
 
-            # 1. Vector similarity search for columns & tables
-            for q in clean_col_queries:
-                vec = vec_by_text[q]
-                dist_col = MetadataVectorModel.embedding.cosine_distance(vec).label("distance")
-                rows = (
-                    await self.session.execute(
-                        select(
-                            MetadataVectorModel.entity_type,
-                            MetadataVectorModel.entity_id,
-                            dist_col,
+                    # 1. Vector similarity search for columns & tables
+                    for q in clean_col_queries:
+                        vec = vec_by_text[q]
+                        dist_col = MetadataVectorModel.embedding.cosine_distance(vec).label(
+                            "distance"
                         )
-                        .where(
-                            MetadataVectorModel.knowledge_base_id == kb_id,
-                            MetadataVectorModel.entity_type.in_(["column", "table"]),
+                        rows = (
+                            await self.session.execute(
+                                select(
+                                    MetadataVectorModel.entity_type,
+                                    MetadataVectorModel.entity_id,
+                                    dist_col,
+                                )
+                                .where(
+                                    MetadataVectorModel.knowledge_base_id == kb_id,
+                                    MetadataVectorModel.entity_type.in_(["column", "table"]),
+                                )
+                                .order_by(dist_col)
+                                .limit(top_k_columns)
+                            )
+                        ).all()
+                        for entity_type, entity_id, dist in rows:
+                            score = float(dist)
+                            if entity_type == "column":
+                                if (
+                                    entity_id not in candidate_col_ids
+                                    or score < candidate_col_ids[entity_id]
+                                ):
+                                    candidate_col_ids[entity_id] = score
+                            elif entity_type == "table":
+                                candidate_table_ids.add(entity_id)
+
+                    # 2. Vector similarity search for metrics
+                    for q in clean_metric_queries:
+                        vec = vec_by_text[q]
+                        dist_col = MetadataVectorModel.embedding.cosine_distance(vec).label(
+                            "distance"
                         )
-                        .order_by(dist_col)
-                        .limit(top_k_columns)
+                        rows = (
+                            await self.session.execute(
+                                select(MetadataVectorModel.entity_id, dist_col)
+                                .where(
+                                    MetadataVectorModel.knowledge_base_id == kb_id,
+                                    MetadataVectorModel.entity_type == "metric",
+                                )
+                                .order_by(dist_col)
+                                .limit(top_k_metrics)
+                            )
+                        ).all()
+                        for entity_id, dist in rows:
+                            score = float(dist)
+                            if (
+                                entity_id not in candidate_metric_ids
+                                or score < candidate_metric_ids[entity_id]
+                            ):
+                                candidate_metric_ids[entity_id] = score
+                except Exception as exc:
+                    logger.warning(
+                        "embedding_retrieve_degraded_to_keyword",
+                        kb_id=kb_id,
+                        error=str(exc),
                     )
-                ).all()
-                for entity_type, entity_id, dist in rows:
-                    score = float(dist)
-                    if entity_type == "column":
-                        if (
-                            entity_id not in candidate_col_ids
-                            or score < candidate_col_ids[entity_id]
-                        ):
-                            candidate_col_ids[entity_id] = score
-                    elif entity_type == "table":
-                        candidate_table_ids.add(entity_id)
-
-            # 2. Vector similarity search for metrics
-            for q in clean_metric_queries:
-                vec = vec_by_text[q]
-                dist_col = MetadataVectorModel.embedding.cosine_distance(vec).label("distance")
-                rows = (
-                    await self.session.execute(
-                        select(MetadataVectorModel.entity_id, dist_col)
-                        .where(
-                            MetadataVectorModel.knowledge_base_id == kb_id,
-                            MetadataVectorModel.entity_type == "metric",
-                        )
-                        .order_by(dist_col)
-                        .limit(top_k_metrics)
+                    embedding_degraded = True
+                    degraded_notice = (
+                        "向量检索服务（Embedding）当前不可用或超时，已自动降级为关键词与枚举匹配检索，"
+                        "召回范围可能略有偏差。"
                     )
-                ).all()
-                for entity_id, dist in rows:
-                    score = float(dist)
-                    if (
-                        entity_id not in candidate_metric_ids
-                        or score < candidate_metric_ids[entity_id]
-                    ):
-                        candidate_metric_ids[entity_id] = score
 
-            # Keyword ILIKE fallback for large schemas during expanded retrieval
-            if expand_all_tables and clean_col_queries:
+            # Keyword ILIKE fallback during expanded retrieval or Embedding outage
+            if (expand_all_tables or embedding_degraded) and (
+                clean_col_queries or clean_metric_queries
+            ):
+                kw_terms = list(dict.fromkeys([*clean_col_queries, *clean_metric_queries]))[:8]
                 kw_table_conds = []
                 kw_col_conds = []
-                for term in clean_col_queries[:8]:
+                kw_metric_conds = []
+                for term in kw_terms:
                     like_pat = f"%{term}%"
                     kw_table_conds.append(TableMetaModel.name.ilike(like_pat))
                     kw_table_conds.append(TableMetaModel.description.ilike(like_pat))
                     kw_col_conds.append(ColumnMetaModel.name.ilike(like_pat))
                     kw_col_conds.append(ColumnMetaModel.description.ilike(like_pat))
+                    kw_metric_conds.append(MetricMetaModel.name.ilike(like_pat))
+                    kw_metric_conds.append(MetricMetaModel.description.ilike(like_pat))
+                    kw_metric_conds.append(MetricMetaModel.formula_sql.ilike(like_pat))
                 matched_tbl_ids = (
                     await self.session.execute(
                         select(TableMetaModel.id).where(
@@ -351,6 +377,35 @@ class PgHybridRetriever:
                 ).scalars().all()
                 for cid in matched_col_ids:
                     candidate_col_ids.setdefault(cid, 0.2)
+                if embedding_degraded:
+                    matched_metric_ids = (
+                        await self.session.execute(
+                            select(MetricMetaModel.id)
+                            .where(
+                                MetricMetaModel.knowledge_base_id == kb_id,
+                                or_(*kw_metric_conds),
+                            )
+                            .limit(top_k_metrics)
+                        )
+                    ).scalars().all()
+                    for mid in matched_metric_ids:
+                        candidate_metric_ids.setdefault(mid, 0.2)
+
+            if embedding_degraded and not candidate_table_ids and not candidate_col_ids:
+                all_tbls = list(
+                    (
+                        await self.session.execute(
+                            select(TableMetaModel)
+                            .where(TableMetaModel.knowledge_base_id == kb_id)
+                            .order_by(TableMetaModel.name)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                if 0 < len(all_tbls) <= 30:
+                    full_kb_table_rows = all_tbls
+                    full_kb_mode = True
 
         # 3. Trigram / ILIKE enum value search
         matched_values: list[MatchedEnumValue] = []
@@ -489,6 +544,7 @@ class PgHybridRetriever:
                     metrics=metrics,
                     join_edges=[],
                     matched_values=matched_values,
+                    degraded_notice=degraded_notice,
                 )
 
             # 6. Expand PK/FK columns and optionally 1-hop FK target tables
@@ -635,6 +691,7 @@ class PgHybridRetriever:
             metrics=metrics,
             join_edges=join_edges,
             matched_values=matched_values,
+            degraded_notice=degraded_notice,
         )
 
     async def retrieve_expanded(

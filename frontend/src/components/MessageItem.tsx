@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   AlertTriangle,
   Bot,
@@ -5,6 +6,8 @@ import {
   Database,
   FileSpreadsheet,
   Info,
+  RefreshCw,
+  RotateCcw,
   Server,
   Sparkles,
   User,
@@ -26,6 +29,7 @@ interface MessageItemProps {
   onOpenDataHub?: (tab?: "upload" | "external-db") => void;
   onReportSaved?: (messageId: string, detail: SavedReportDetail) => void;
   onReportRefreshed?: (messageId: string, detail: SavedReportDetail) => void;
+  onRecoverSession?: (sessionId: string) => Promise<boolean> | void;
 }
 
 export function MessageItem({
@@ -38,7 +42,10 @@ export function MessageItem({
   onOpenDataHub,
   onReportSaved,
   onReportRefreshed,
+  onRecoverSession,
 }: MessageItemProps) {
+  const [recovering, setRecovering] = useState(false);
+  const [recoverHint, setRecoverHint] = useState("");
   if (message.role === "user") {
     return (
       <div className="flex justify-end">
@@ -164,9 +171,59 @@ export function MessageItem({
         )}
 
         {message.error && (
-          <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
-            <span>{message.error}</span>
+          <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 space-y-2">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+              <span className="leading-relaxed">{message.error}</span>
+            </div>
+            {message.streamDisconnected &&
+              (Boolean(message.sessionId && onRecoverSession) ||
+                Boolean(message.retryQuery)) && (
+                <div className="flex flex-wrap items-center gap-2 pl-6">
+                  {message.sessionId && onRecoverSession && (
+                    <button
+                      type="button"
+                      disabled={recovering}
+                      onClick={() => {
+                        if (!message.sessionId) return;
+                        setRecovering(true);
+                        setRecoverHint("");
+                        Promise.resolve(onRecoverSession(message.sessionId))
+                          .then((ok) => {
+                            if (ok === false) {
+                              setRecoverHint("暂未在后台发现新的已落库结果，可稍后再试或重新提问。");
+                            }
+                          })
+                          .finally(() => setRecovering(false));
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-medium text-rose-800 shadow-2xs transition hover:bg-rose-100/60 disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`h-3 w-3 ${recovering ? "animate-spin" : ""}`}
+                      />
+                      {recovering ? "正在拉取..." : "重新拉取会话结果"}
+                    </button>
+                  )}
+                  {message.retryQuery && (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => {
+                        if (message.retryQuery) {
+                          onFollowUp(message.retryQuery);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 shadow-2xs transition hover:border-indigo-300 hover:text-indigo-700 disabled:opacity-40"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      重新提问
+                    </button>
+                  )}
+                  {recoverHint && (
+                    <span className="text-[11px] text-rose-700">{recoverHint}</span>
+                  )}
+                </div>
+              )}
           </div>
         )}
 

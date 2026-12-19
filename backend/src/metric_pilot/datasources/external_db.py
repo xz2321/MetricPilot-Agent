@@ -9,6 +9,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from metric_pilot.config.errors import (
+    classify_external_db_error,
+    is_external_db_connection_error,
+)
 from metric_pilot.config.settings import Settings
 from metric_pilot.db.repositories import KnowledgeBaseScope, QueryExecutor
 from metric_pilot.ingestion.profiler import (
@@ -59,11 +63,23 @@ def _quote_table(dialect: str, schema_name: str, table_name: str) -> str:
     return f'"{safe_schema}"."{safe_table}"'
 
 
+def _connect_args_for_uri(uri: str, timeout_seconds: int = 10) -> dict[str, Any]:
+    if uri.startswith("mysql"):
+        return {"connect_timeout": int(timeout_seconds)}
+    return {"timeout": int(timeout_seconds)}
+
+
 class ExternalDbConnector:
     """Test connections, list tables, and introspect external PostgreSQL/MySQL schemas."""
 
     def _create_engine(self, uri: str) -> AsyncEngine:
-        return create_async_engine(uri, pool_pre_ping=True, pool_size=1, max_overflow=0)
+        return create_async_engine(
+            uri,
+            pool_pre_ping=True,
+            pool_size=1,
+            max_overflow=0,
+            connect_args=_connect_args_for_uri(uri, 10),
+        )
 
     async def test_connection(self, uri: str, dialect: str) -> dict[str, Any]:
         """Verify connectivity and return the database server version string."""
@@ -348,7 +364,13 @@ class ExternalQueryExecutor:
         self.timeout_ms = int(timeout_ms)
 
     def _create_engine(self) -> AsyncEngine:
-        return create_async_engine(self.uri, pool_pre_ping=True, pool_size=1, max_overflow=0)
+        return create_async_engine(
+            self.uri,
+            pool_pre_ping=True,
+            pool_size=1,
+            max_overflow=0,
+            connect_args=_connect_args_for_uri(self.uri, 10),
+        )
 
     async def _prepare_connection(
         self, conn: Any, *, timeout_ms: int | None = None
@@ -422,6 +444,12 @@ class ExternalQueryExecutor:
                     async with conn.begin():
                         await self._prepare_connection(conn)
                         await conn.execute(text(f"EXPLAIN {sql}"))
+        except Exception as exc:
+            if is_external_db_connection_error(exc):
+                raise classify_external_db_error(
+                    exc, dialect=self.dialect, operation="连接外部数据库执行 EXPLAIN"
+                ) from exc
+            raise
         finally:
             await engine.dispose()
 
@@ -450,6 +478,12 @@ class ExternalQueryExecutor:
                             effective_limit + 1 if check_truncation else effective_limit
                         )
                         raw_rows = result.mappings().fetchmany(fetch_limit)
+        except Exception as exc:
+            if is_external_db_connection_error(exc):
+                raise classify_external_db_error(
+                    exc, dialect=self.dialect, operation="查询外部数据库"
+                ) from exc
+            raise
         finally:
             await engine.dispose()
 

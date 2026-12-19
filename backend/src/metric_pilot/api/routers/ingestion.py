@@ -17,6 +17,7 @@ from metric_pilot.api.dependencies import (
     get_job_runner,
     get_llm,
 )
+from metric_pilot.config.errors import format_external_db_error
 from metric_pilot.config.settings import Settings
 from metric_pilot.datasources.external_db import (
     ExternalDbConfig,
@@ -245,7 +246,12 @@ async def test_external_datasource(
     try:
         return await connector.test_connection(uri, body.dialect)
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"连接数据库失败: {exc}") from exc
+        raise HTTPException(
+            status_code=400,
+            detail=format_external_db_error(
+                exc, dialect=body.dialect, operation="连接数据库"
+            ),
+        ) from exc
 
 
 @datasource_router.post("", status_code=201)
@@ -312,7 +318,12 @@ async def list_external_tables(
     try:
         return await connector.list_tables(uri, dialect, schema_name)
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"读取表列表失败: {exc}") from exc
+        raise HTTPException(
+            status_code=502,
+            detail=format_external_db_error(
+                exc, dialect=dialect, operation="读取表列表"
+            ),
+        ) from exc
 
 
 @datasource_router.post("/{ds_id}/draft")
@@ -368,7 +379,12 @@ async def create_external_draft(
     try:
         profiles = await connector.introspect_tables(uri, dialect, schema_name, body.tables)
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"抓取表结构失败: {exc}") from exc
+        raise HTTPException(
+            status_code=502,
+            detail=format_external_db_error(
+                exc, dialect=dialect, operation="抓取表结构"
+            ),
+        ) from exc
 
     if not profiles:
         raise HTTPException(status_code=400, detail="未在目标数据源中找到所选数据表")

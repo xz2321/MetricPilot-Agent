@@ -23,6 +23,11 @@ from metric_pilot.analytics.diagnostics import (
     scan_deterministic_anomalies,
 )
 from metric_pilot.api.dependencies import get_app_settings, get_db_manager
+from metric_pilot.config.errors import (
+    ExternalDbFriendlyError,
+    format_external_db_error,
+    is_external_db_connection_error,
+)
 from metric_pilot.config.settings import Settings
 from metric_pilot.datasources.external_db import resolve_query_executor
 from metric_pilot.db.engine import DatabaseManager
@@ -178,7 +183,14 @@ async def refresh_saved_report_sections(
                 )
         except Exception as exc:
             updated["status"] = "error"
-            updated["error"] = str(exc)
+            if isinstance(exc, ExternalDbFriendlyError):
+                updated["error"] = exc.user_message
+            elif is_external_db_connection_error(exc):
+                updated["error"] = format_external_db_error(
+                    exc, dialect=dialect, operation="刷新外部数据库卡片"
+                )
+            else:
+                updated["error"] = str(exc)
             return updated
 
         cols = list(exec_res.get("columns") or [])
