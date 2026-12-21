@@ -32,6 +32,7 @@ import {
   type ChartViewMode,
 } from "../lib/chartBuilder";
 import { formatCellValue } from "../lib/format";
+import { splitBilingualLabel } from "../lib/labels";
 import type { ReportPayload, ReportSection, SavedReportDetail } from "../types/api";
 import { EChartsCanvas } from "./EChartsCanvas";
 
@@ -59,7 +60,7 @@ function SectionCard({
   const hasChart = Boolean(section.chart && section.chart.chart_type !== "table_only");
   const [selectedTab, setTab] = useState<"chart" | "table" | "sql" | null>(null);
   const [chartOverride, setChartOverride] = useState<ChartViewMode>("auto");
-  const tab = selectedTab ?? (section.kind === "chart" && hasChart ? "chart" : "table");
+  const tab = selectedTab ?? (hasChart ? "chart" : "table");
   const [showKpiSql, setShowKpiSql] = useState(false);
 
   const cols =
@@ -297,11 +298,23 @@ function SectionCard({
               <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
                 <thead className="sticky top-0 bg-slate-50 text-slate-600">
                   <tr>
-                    {cols.map((col) => (
-                      <th key={col} className="whitespace-nowrap px-3 py-2 font-semibold">
-                        {col}
-                      </th>
-                    ))}
+                    {cols.map((col) => {
+                      const { zh, raw } = splitBilingualLabel(col);
+                      return (
+                        <th key={col} className="whitespace-nowrap px-3 py-2 font-semibold">
+                          {zh ? (
+                            <div className="leading-tight">
+                              <div className="font-semibold text-slate-800">{zh}</div>
+                              <div className="font-mono text-[10px] font-normal text-slate-400">
+                                {raw}
+                              </div>
+                            </div>
+                          ) : (
+                            raw
+                          )}
+                        </th>
+                      );
+                    })}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 bg-white">

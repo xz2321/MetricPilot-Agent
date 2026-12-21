@@ -13,8 +13,10 @@ MAX_TOOL_RESULT_CHARS = 12000
 
 
 class McpServerConfig(BaseModel):
-    """User-supplied external MCP server connection and tool allowlist."""
+    """User-supplied or DB-backed external MCP server connection and tool allowlist."""
 
+    id: str = ""
+    name: str = ""
     url: str
     token: str | None = None
     enabled_tools: list[str] = Field(default_factory=list)

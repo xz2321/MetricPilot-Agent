@@ -22,7 +22,7 @@ from metric_pilot.analytics.diagnostics import (
     compute_diagnosis_diff,
     scan_deterministic_anomalies,
 )
-from metric_pilot.api.dependencies import get_app_settings, get_db_manager
+from metric_pilot.api.dependencies import get_app_settings, get_current_user, get_db_manager
 from metric_pilot.config.errors import (
     ExternalDbFriendlyError,
     format_external_db_error,
@@ -32,7 +32,8 @@ from metric_pilot.config.settings import Settings
 from metric_pilot.datasources.external_db import resolve_query_executor
 from metric_pilot.db.engine import DatabaseManager
 from metric_pilot.db.models import KnowledgeBaseModel, SavedReportModel
-from metric_pilot.db.repositories import KnowledgeBaseScope, MetadataRepository
+from metric_pilot.db.repositories import KnowledgeBaseScope, MetadataRepository, can_access_kb
+from metric_pilot.security.auth import CurrentUser
 from metric_pilot.security.sql_guard import validate_and_rewrite_sql
 from metric_pilot.tools.time_tools import format_current_time_context
 
@@ -233,12 +234,15 @@ async def refresh_saved_report_sections(
 @reports_router.get("", response_model=list[SavedReportSummary])
 async def list_saved_reports(
     db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
 ) -> list[SavedReportSummary]:
-    """List saved favorite reports ordered by most recently updated."""
+    """List saved favorite reports owned by the current user."""
     async with db_manager.session() as session:
         rows = (
             await session.execute(
-                select(SavedReportModel).order_by(desc(SavedReportModel.updated_at))
+                select(SavedReportModel)
+                .where(SavedReportModel.owner_id == current_user.id)
+                .order_by(desc(SavedReportModel.updated_at))
             )
         ).scalars().all()
         return [
@@ -262,6 +266,7 @@ async def list_saved_reports(
 async def save_report(
     body: SaveReportRequest,
     db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
 ) -> SavedReportDetail:
     """Persist a generated report into Saved Reports for instant zero-LLM refresh."""
     now = datetime.now(timezone.utc)
@@ -273,6 +278,12 @@ async def save_report(
             kb = await session.get(KnowledgeBaseModel, body.knowledge_base_id)
             if kb is None:
                 raise HTTPException(status_code=404, detail="关联的知识库不存在")
+            repo = MetadataRepository(session)
+            scope = await repo.get_knowledge_base_scope(body.knowledge_base_id)
+            if scope is not None and not can_access_kb(
+                scope, current_user.id, current_user.is_admin
+            ):
+                raise HTTPException(status_code=403, detail="无权访问该私有知识库")
 
             kb_name = body.kb_name or kb.name
             report_payload = {
@@ -302,6 +313,7 @@ async def save_report(
                 existing = SavedReportModel(
                     id=report_id,
                     knowledge_base_id=body.knowledge_base_id,
+                    owner_id=current_user.id,
                     title=body.title.strip(),
                     subtitle=body.subtitle.strip(),
                     scope_note=body.scope_note.strip(),
@@ -310,6 +322,9 @@ async def save_report(
                 )
                 session.add(existing)
             else:
+                if existing.owner_id not in (None, current_user.id):
+                    raise HTTPException(status_code=403, detail="无权覆盖他人的常用报表")
+                existing.owner_id = existing.owner_id or current_user.id
                 existing.knowledge_base_id = body.knowledge_base_id
                 existing.title = body.title.strip()
                 existing.subtitle = body.subtitle.strip()
@@ -324,11 +339,12 @@ async def save_report(
 async def get_saved_report(
     report_id: str,
     db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
 ) -> SavedReportDetail:
-    """Return a single saved report payload."""
+    """Return a single saved report payload owned by the current user."""
     async with db_manager.session() as session:
         row = await session.get(SavedReportModel, report_id)
-        if row is None:
+        if row is None or row.owner_id != current_user.id:
             raise HTTPException(status_code=404, detail="常用报表不存在")
         return _serialize_detail(row)
 
@@ -337,12 +353,13 @@ async def get_saved_report(
 async def delete_saved_report(
     report_id: str,
     db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
 ) -> dict[str, str]:
-    """Delete a saved report."""
+    """Delete a saved report owned by the current user."""
     async with db_manager.session() as session:
         async with session.begin():
             row = await session.get(SavedReportModel, report_id)
-            if row is None:
+            if row is None or row.owner_id != current_user.id:
                 raise HTTPException(status_code=404, detail="常用报表不存在")
             await session.delete(row)
         return {"status": "ok"}
@@ -353,13 +370,14 @@ async def refresh_saved_report(
     report_id: str,
     db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
     settings: Annotated[Settings, Depends(get_app_settings)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
 ) -> SavedReportDetail:
     """Re-execute saved SQL cards concurrently with zero LLM calls and return updated data."""
     started = time.perf_counter()
 
     async with db_manager.session() as session:
         row = await session.get(SavedReportModel, report_id)
-        if row is None:
+        if row is None or row.owner_id != current_user.id:
             raise HTTPException(status_code=404, detail="常用报表不存在")
         kb_id = row.knowledge_base_id
         current_report = dict(row.report_json or {})
@@ -367,6 +385,8 @@ async def refresh_saved_report(
         scope = await repo.get_knowledge_base_scope(kb_id)
         if scope is None:
             raise HTTPException(status_code=404, detail="关联的知识库不存在")
+        if not can_access_kb(scope, current_user.id, current_user.is_admin):
+            raise HTTPException(status_code=403, detail="无权刷新该私有知识库报表")
 
     prev_report = dict(current_report)
     sections = list(current_report.get("sections") or [])
@@ -425,8 +445,12 @@ def _auto_fit_sheet(ws: Any, max_col: int) -> None:
 
 
 @reports_router.post("/export-xlsx")
-async def export_report_xlsx(body: ReportExportRequest) -> Response:
+async def export_report_xlsx(
+    body: ReportExportRequest,
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+) -> Response:
     """Export a generated multi-card report into a styled multi-sheet Excel workbook."""
+    del current_user
     wb = Workbook()
     used_titles: set[str] = set()
 

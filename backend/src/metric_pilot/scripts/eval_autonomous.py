@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 
 from metric_pilot.analytics.diagnostics import verify_diagnosis_fidelity
+from metric_pilot.scripts._auth_helper import fetch_auth_headers
 
 
 def _collect_report_corpus(report_payload: dict[str, Any]) -> str:
@@ -209,7 +210,8 @@ async def run_autonomous_evaluation(
     scenarios = list(raw.get("scenarios") or [])
 
     results: list[dict[str, Any]] = []
-    async with httpx.AsyncClient(base_url=base_url) as client:
+    auth_headers = await fetch_auth_headers(base_url)
+    async with httpx.AsyncClient(base_url=base_url, headers=auth_headers) as client:
         for scenario in scenarios:
             res = await _run_single_scenario(
                 client,

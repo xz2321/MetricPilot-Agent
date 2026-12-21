@@ -19,6 +19,7 @@ from sqlalchemy import text
 
 from metric_pilot.config.settings import get_settings
 from metric_pilot.db.engine import DatabaseManager
+from metric_pilot.scripts._auth_helper import fetch_auth_headers
 
 _YM_DATETIME_RE = re.compile(r"^(\d{4}-\d{2})-01T00:00:00")
 _ISO_DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})T00:00:00")
@@ -361,6 +362,18 @@ async def run_evaluation(
         from metric_pilot.api.main import create_app
 
         with TestClient(create_app()) as client:
+            cfg = get_settings()
+            login_resp = client.post(
+                "/api/auth/login",
+                json={
+                    "username": cfg.default_admin_username or "admin",
+                    "password": cfg.default_admin_password or "admin123456",
+                },
+            )
+            if login_resp.status_code == 200:
+                tok = login_resp.json().get("access_token")
+                if tok:
+                    client.headers["Authorization"] = f"Bearer {tok}"
             for case in cases:
                 session_id = f"eval_{run_tag}_{case['id']}"[:64]
                 for setup_q in case.get("setup_queries") or []:
@@ -485,8 +498,9 @@ async def run_evaluation(
             max_connections=max(20, worker_count * 4),
             max_keepalive_connections=max(10, worker_count * 2),
         )
+        auth_headers = await fetch_auth_headers(base_url)
         async with httpx.AsyncClient(
-            timeout=240.0, limits=limits, trust_env=False
+            timeout=240.0, limits=limits, trust_env=False, headers=auth_headers
         ) as client:
             await asyncio.gather(
                 *(_run_one(client, idx, case) for idx, case in enumerate(cases))

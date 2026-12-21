@@ -71,7 +71,7 @@ def create_mcp_server() -> MCPServer:
         rt = _require_runtime()
         async with rt.db_manager.session() as session:
             repo = MetadataRepository(session)
-            items = await repo.list_knowledge_bases()
+            items = await repo.list_knowledge_bases(public_only=True)
             return json.dumps(items, ensure_ascii=False, default=str)
 
     @server.tool()
@@ -81,8 +81,11 @@ def create_mcp_server() -> MCPServer:
         async with rt.db_manager.session() as meta_session, rt.db_manager.session() as dw_session:
             repo = MetadataRepository(meta_session)
             scope = await repo.get_knowledge_base_scope(knowledge_base_id)
-            if scope is None:
-                return json.dumps({"error": f"知识库 {knowledge_base_id!r} 不存在"}, ensure_ascii=False)
+            if scope is None or scope.visibility != "public":
+                return json.dumps(
+                    {"error": f"知识库 {knowledge_base_id!r} 不存在或未对外公开"},
+                    ensure_ascii=False,
+                )
 
             retriever = PgHybridRetriever(meta_session, rt.embedding_provider)
             executor = resolve_query_executor(scope, dw_session, rt.settings)
@@ -137,6 +140,12 @@ def create_mcp_server() -> MCPServer:
         rt = _require_runtime()
         async with rt.db_manager.session() as meta_session:
             repo = MetadataRepository(meta_session)
+            scope = await repo.get_knowledge_base_scope(knowledge_base_id)
+            if scope is None or scope.visibility != "public":
+                return json.dumps(
+                    {"error": f"知识库 {knowledge_base_id!r} 不存在或未对外公开"},
+                    ensure_ascii=False,
+                )
             catalog = await repo.get_knowledge_base_catalog(knowledge_base_id)
             if catalog is None:
                 return json.dumps({"error": f"知识库 {knowledge_base_id!r} 不存在"}, ensure_ascii=False)
@@ -214,6 +223,12 @@ def create_mcp_server() -> MCPServer:
         rt = _require_runtime()
         async with rt.db_manager.session() as session:
             repo = MetadataRepository(session)
+            scope = await repo.get_knowledge_base_scope(kb_id)
+            if scope is None or scope.visibility != "public":
+                return json.dumps(
+                    {"error": f"知识库 {kb_id!r} 不存在或未对外公开"},
+                    ensure_ascii=False,
+                )
             catalog = await repo.get_knowledge_base_catalog(kb_id)
             if catalog is None:
                 return json.dumps({"error": f"知识库 {kb_id!r} 不存在"}, ensure_ascii=False)

@@ -4,6 +4,69 @@ export interface HealthStatus {
   embedding_provider: string;
 }
 
+export interface UserProfile {
+  id: string;
+  username: string;
+  display_name: string;
+  role: "admin" | "user";
+  is_active: boolean;
+}
+
+export interface AuthResponse {
+  access_token: string;
+  token_type: string;
+  user: UserProfile;
+}
+
+export interface AdminOverview {
+  total_users: number;
+  active_users: number;
+  admin_count: number;
+  total_kbs: number;
+  public_kbs: number;
+  private_kbs: number;
+  total_sessions: number;
+  total_saved_reports: number;
+  total_mcp_servers?: number;
+  public_mcp_servers?: number;
+}
+
+export interface AuditLogStats {
+  total_queries: number;
+  today_queries: number;
+  error_count: number;
+  avg_elapsed_ms: number;
+  success_rate: number;
+}
+
+export interface AuditLogItem {
+  id: string;
+  user_id?: string | null;
+  username: string;
+  knowledge_base_id: string;
+  session_id?: string | null;
+  mode: string;
+  query_text: string;
+  sql_count: number;
+  sql_preview: string;
+  status: string;
+  error_message?: string | null;
+  elapsed_ms: number;
+  created_at: string;
+}
+
+export interface AuditLogResponse {
+  stats: AuditLogStats;
+  items: AuditLogItem[];
+}
+
+export interface AdminUserSummary extends UserProfile {
+  kb_count: number;
+  session_count: number;
+  report_count: number;
+  created_at: string;
+}
+
 export interface KnowledgeBaseSummary {
   id: string;
   name: string;
@@ -13,6 +76,10 @@ export interface KnowledgeBaseSummary {
   tables: string[];
   datasource_id?: string;
   datasource_kind?: string;
+  owner_id?: string | null;
+  owner_name?: string;
+  visibility?: "public" | "private";
+  can_edit?: boolean;
 }
 
 export interface KnowledgeBaseCatalog {
@@ -20,6 +87,7 @@ export interface KnowledgeBaseCatalog {
   name: string;
   description: string;
   dialect: string;
+  column_labels?: Record<string, string>;
   tables: Array<{
     id: string;
     name: string;
@@ -50,6 +118,24 @@ export interface McpToolDef {
   name: string;
   description: string;
   input_schema: Record<string, unknown>;
+}
+
+export interface McpServerSummary {
+  id: string;
+  name: string;
+  description: string;
+  url: string;
+  has_token: boolean;
+  discovered_tools: McpToolDef[];
+  enabled_tools: string[];
+  is_enabled: boolean;
+  owner_id?: string | null;
+  owner_name?: string;
+  visibility: "public" | "private";
+  can_edit: boolean;
+  last_discovered_at?: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface AgentStepEvent {

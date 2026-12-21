@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from langchain_core.language_models.chat_models import BaseChatModel
 from langgraph.types import Command
+from pydantic import BaseModel, Field
 
 from metric_pilot.agents.orchestrator import (
     OrchestratorContext,
@@ -16,6 +17,9 @@ from metric_pilot.agents.orchestrator import (
     SqlRunnerFn,
 )
 from metric_pilot.api.dependencies import (
+    get_app_settings,
+    get_current_user,
+    get_db_manager,
     get_fast_llm,
     get_llm,
     get_mcp_client,
@@ -23,6 +27,7 @@ from metric_pilot.api.dependencies import (
     get_orchestrator_graph,
     get_sql_runner,
 )
+from metric_pilot.api.routers.mcp import resolve_user_mcp_configs
 from metric_pilot.api.schemas import ChatRequest, SessionSummary
 from metric_pilot.config.errors import (
     ExternalDbFriendlyError,
@@ -32,8 +37,12 @@ from metric_pilot.config.errors import (
     is_external_db_connection_error,
 )
 from metric_pilot.config.logging import get_logger
-from metric_pilot.db.repositories import MetadataRepository
+from metric_pilot.config.settings import Settings
+from metric_pilot.db.engine import DatabaseManager
+from metric_pilot.db.models import QueryAuditLogModel
+from metric_pilot.db.repositories import MetadataRepository, can_access_kb
 from metric_pilot.mcp.client import McpClientManager
+from metric_pilot.security.auth import CurrentUser
 
 logger = get_logger(__name__)
 
@@ -51,8 +60,11 @@ async def chat_stream(
     orchestrator_graph: Annotated[Any, Depends(get_orchestrator_graph)],
     sql_runner: Annotated[SqlRunnerFn, Depends(get_sql_runner)],
     mcp_client: Annotated[McpClientManager, Depends(get_mcp_client)],
+    db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
+    settings: Annotated[Settings, Depends(get_app_settings)],
     llm: Annotated[BaseChatModel, Depends(get_llm)],
     fast_llm: Annotated[BaseChatModel, Depends(get_fast_llm)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
 ) -> StreamingResponse:
     """Stream Multi-Agent steps, HITL clarifications, SQL, charts, and answers via SSE."""
 
@@ -63,6 +75,20 @@ async def chat_stream(
         assistant_summary = ""
 
         try:
+            scope = await repo.get_knowledge_base_scope(body.knowledge_base_id)
+            if scope is not None and not can_access_kb(
+                scope, current_user.id, current_user.is_admin
+            ):
+                yield _sse_frame({"type": "error", "message": "无权访问该私有知识库"})
+                yield _sse_frame(
+                    {
+                        "type": "done",
+                        "session_id": session_id,
+                        "elapsed_ms": int((time.perf_counter() - started) * 1000),
+                    }
+                )
+                return
+
             catalog = await repo.get_knowledge_base_catalog(body.knowledge_base_id)
             if catalog is None:
                 yield _sse_frame({"type": "error", "message": "所选知识库不存在"})
@@ -83,14 +109,39 @@ async def chat_stream(
             )
             recent_history: list[dict[str, str]] = []
             try:
+                session_id = await repo.ensure_session(
+                    session_id,
+                    body.knowledge_base_id,
+                    title=user_text,
+                    owner_id=current_user.id,
+                )
                 if body.session_id:
                     recent_history = await repo.get_recent_messages(session_id, limit=8)
-                session_id = await repo.ensure_session(
-                    session_id, body.knowledge_base_id, title=user_text
-                )
                 await repo.append_message(session_id, "user", user_text)
+            except PermissionError as perm_exc:
+                yield _sse_frame({"type": "error", "message": str(perm_exc)})
+                yield _sse_frame(
+                    {
+                        "type": "done",
+                        "session_id": session_id,
+                        "elapsed_ms": int((time.perf_counter() - started) * 1000),
+                    }
+                )
+                return
             except Exception as persist_exc:
                 logger.warning("session_persist_skipped", error=str(persist_exc))
+
+            resolved_mcp_configs = []
+            if body.mcp_server_ids:
+                resolved_mcp_configs = await resolve_user_mcp_configs(
+                    db_manager,
+                    settings,
+                    current_user,
+                    body.mcp_server_ids,
+                    tool_overrides=body.mcp_tool_overrides or None,
+                )
+            if body.mcp_server and body.mcp_server.enabled_tools:
+                resolved_mcp_configs.append(body.mcp_server)
 
             config = {"configurable": {"thread_id": session_id}}
             ctx = OrchestratorContext(
@@ -98,23 +149,29 @@ async def chat_stream(
                 fast_llm=fast_llm,
                 sql_runner=sql_runner,
                 mcp_client=mcp_client,
+                mcp_configs=resolved_mcp_configs,
                 max_clarification_rounds=2,
             )
 
             if body.resume_input and body.resume_input.strip():
                 graph_input: Any = Command(resume=body.resume_input.strip())
             else:
-                mcp_cfg_dict = body.mcp_server.model_dump() if body.mcp_server else None
-                enabled_tools = (
-                    list(body.mcp_server.enabled_tools) if body.mcp_server else []
-                )
+                enabled_tools: list[str] = []
+                seen_tool_names: set[str] = set()
+                for cfg in resolved_mcp_configs:
+                    for tname in cfg.enabled_tools:
+                        if tname not in seen_tool_names:
+                            seen_tool_names.add(tname)
+                            enabled_tools.append(tname)
                 graph_input = OrchestratorState(
                     query=body.query.strip(),
                     knowledge_base_id=catalog["id"],
                     knowledge_base_name=catalog["name"],
                     catalog_summary=json.dumps(catalog, ensure_ascii=False, default=str),
                     conversation_history=recent_history,
-                    mcp_config=mcp_cfg_dict,
+                    user_id=current_user.id,
+                    is_admin=current_user.is_admin,
+                    mcp_config=None,
                     enabled_mcp_tools=enabled_tools,
                     allow_clarification=True,
                     clarification_round=0,
@@ -355,11 +412,55 @@ async def chat_stream(
                     logger.warning("assistant_error_persist_skipped", error=str(persist_exc))
             yield _sse_frame({"type": "error", "message": friendly_err})
 
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        try:
+            sql_list = list(assistant_payload.get("sqls") or [])
+            rep_obj = assistant_payload.get("report")
+            if isinstance(rep_obj, dict):
+                for sec in rep_obj.get("sections") or []:
+                    if isinstance(sec, dict) and sec.get("sql"):
+                        sql_list.append({"sql": sec["sql"]})
+            first_sql = ""
+            if sql_list and isinstance(sql_list[0], dict):
+                first_sql = str(sql_list[0].get("sql") or "")[:600]
+            err_text = assistant_payload.get("error")
+            if err_text:
+                audit_status = "error"
+            elif assistant_payload.get("clarification"):
+                audit_status = "clarification"
+            else:
+                audit_status = "ok"
+            query_preview = (
+                body.resume_input.strip()
+                if body.resume_input and body.resume_input.strip()
+                else body.query.strip()
+            )
+            async with db_manager.session() as audit_session:
+                async with audit_session.begin():
+                    audit_session.add(
+                        QueryAuditLogModel(
+                            id=f"aud_{uuid.uuid4().hex[:16]}",
+                            user_id=current_user.id,
+                            username=current_user.username,
+                            knowledge_base_id=body.knowledge_base_id,
+                            session_id=session_id,
+                            mode=body.mode,
+                            query_text=query_preview[:1000],
+                            sql_count=len(sql_list),
+                            sql_preview=first_sql,
+                            status=audit_status,
+                            error_message=str(err_text)[:500] if err_text else None,
+                            elapsed_ms=elapsed_ms,
+                        )
+                    )
+        except Exception as audit_exc:
+            logger.warning("audit_log_persist_skipped", error=str(audit_exc))
+
         yield _sse_frame(
             {
                 "type": "done",
                 "session_id": session_id,
-                "elapsed_ms": int((time.perf_counter() - started) * 1000),
+                "elapsed_ms": elapsed_ms,
             }
         )
 
@@ -369,9 +470,10 @@ async def chat_stream(
 @chat_router.get("/sessions", response_model=list[SessionSummary])
 async def list_sessions(
     repo: Annotated[MetadataRepository, Depends(get_metadata_repository)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
 ) -> list[SessionSummary]:
-    """List persisted conversation sessions."""
-    rows = await repo.list_sessions()
+    """List persisted conversation sessions owned by the current user."""
+    rows = await repo.list_sessions(owner_id=current_user.id)
     return [SessionSummary(**row) for row in rows]
 
 
@@ -379,9 +481,10 @@ async def list_sessions(
 async def get_session_detail(
     session_id: str,
     repo: Annotated[MetadataRepository, Depends(get_metadata_repository)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
 ) -> SessionSummary:
     """Return a single persisted session with its message history."""
-    detail = await repo.get_session_messages(session_id)
+    detail = await repo.get_session_messages(session_id, owner_id=current_user.id)
     if detail is None:
         raise HTTPException(status_code=404, detail="会话不存在")
     return SessionSummary(**detail)
@@ -391,9 +494,62 @@ async def get_session_detail(
 async def remove_session(
     session_id: str,
     repo: Annotated[MetadataRepository, Depends(get_metadata_repository)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
 ) -> dict[str, str]:
     """Delete a persisted session, its messages, and its LangGraph checkpoints."""
-    deleted = await repo.delete_session(session_id)
+    deleted = await repo.delete_session(session_id, owner_id=current_user.id)
     if not deleted:
         raise HTTPException(status_code=404, detail="会话不存在")
     return {"status": "ok"}
+
+
+class SessionRenameRequest(BaseModel):
+    """Rename payload for a persisted conversation session."""
+
+    title: str = Field(..., min_length=1, max_length=120)
+
+
+class SessionBatchDeleteRequest(BaseModel):
+    """Batch deletion payload for conversation sessions."""
+
+    session_ids: list[str] = Field(..., min_length=1, max_length=200)
+
+
+@chat_router.patch("/sessions/{session_id}")
+async def rename_session_endpoint(
+    session_id: str,
+    body: SessionRenameRequest,
+    repo: Annotated[MetadataRepository, Depends(get_metadata_repository)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+) -> dict[str, str]:
+    """Rename a conversation session owned by the current user."""
+    cleaned = body.title.strip()
+    if not cleaned:
+        raise HTTPException(status_code=400, detail="会话标题不能为空")
+    updated = await repo.rename_session(session_id, cleaned, owner_id=current_user.id)
+    if not updated:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    return {"id": session_id, "title": cleaned}
+
+
+@chat_router.post("/sessions/batch-delete")
+async def batch_delete_sessions_endpoint(
+    body: SessionBatchDeleteRequest,
+    repo: Annotated[MetadataRepository, Depends(get_metadata_repository)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+) -> dict[str, Any]:
+    """Delete selected conversation sessions owned by the current user."""
+    count = await repo.delete_sessions_bulk(
+        owner_id=current_user.id, session_ids=body.session_ids
+    )
+    return {"status": "deleted", "deleted_count": count}
+
+
+@chat_router.delete("/sessions")
+async def clear_all_sessions_endpoint(
+    repo: Annotated[MetadataRepository, Depends(get_metadata_repository)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+) -> dict[str, Any]:
+    """Delete all conversation sessions owned by the current user."""
+    count = await repo.delete_sessions_bulk(owner_id=current_user.id, session_ids=None)
+    return {"status": "deleted", "deleted_count": count}

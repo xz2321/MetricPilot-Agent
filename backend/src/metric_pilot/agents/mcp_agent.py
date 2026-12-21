@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from metric_pilot.agents.sql_agent import _extract_text, _parse_json_object
 from metric_pilot.config.logging import get_logger
-from metric_pilot.mcp.client import McpClientManager, McpServerConfig
+from metric_pilot.mcp.client import McpClientManager, McpServerConfig, McpToolDef
 
 logger = get_logger(__name__)
 
@@ -64,7 +64,7 @@ def _noop_writer(_event: dict[str, Any]) -> None:
 
 async def run_mcp_react_agent(
     query: str,
-    mcp_config: McpServerConfig,
+    mcp_config: McpServerConfig | list[McpServerConfig],
     llm: BaseChatModel,
     mcp_client: McpClientManager,
     *,
@@ -72,10 +72,11 @@ async def run_mcp_react_agent(
     max_calls_per_step: int = 4,
     stream_writer: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
-    """Run a bounded ReAct loop over allowlisted external MCP tools."""
+    """Run a bounded ReAct loop over allowlisted external MCP tools across one or more servers."""
     writer = stream_writer or _noop_writer
-    enabled_set = set(mcp_config.enabled_tools)
-    if not enabled_set:
+    raw_configs = [mcp_config] if isinstance(mcp_config, McpServerConfig) else list(mcp_config)
+    configs = [c for c in raw_configs if c.enabled_tools]
+    if not configs:
         return {"summary": "", "tool_trace": [], "error": "未启用任何外部 MCP 工具"}
 
     writer(
@@ -86,31 +87,72 @@ async def run_mcp_react_agent(
             "status": "running",
         }
     )
-    try:
-        all_tools = await mcp_client.list_tools(mcp_config)
-    except Exception as exc:
-        logger.warning("mcp_list_tools_failed", error=str(exc))
-        writer(
-            {
-                "type": "agent_step",
-                "agent": "mcp_agent",
-                "step": "加载外部 MCP 工具",
-                "status": "error",
-            }
-        )
-        return {"summary": "", "tool_trace": [], "error": f"连接外部 MCP 服务失败: {exc}"}
+    discovered_entries: list[tuple[int, McpServerConfig, McpToolDef]] = []
+    errors: list[str] = []
+    for idx, cfg in enumerate(configs):
+        enabled_set = set(cfg.enabled_tools)
+        try:
+            all_tools = await mcp_client.list_tools(cfg)
+        except Exception as exc:
+            logger.warning("mcp_list_tools_failed", server=cfg.name or cfg.url, error=str(exc))
+            errors.append(f"{cfg.name or cfg.url}: {exc}")
+            continue
+        for tool in all_tools:
+            if tool.name in enabled_set:
+                discovered_entries.append((idx, cfg, tool))
 
-    active_tools = [t for t in all_tools if t.name in enabled_set]
-    if not active_tools:
+    if not discovered_entries:
+        status = "error" if errors and len(errors) == len(configs) else "done"
         writer(
             {
                 "type": "agent_step",
                 "agent": "mcp_agent",
                 "step": "加载外部 MCP 工具",
-                "status": "done",
+                "status": status,
             }
         )
+        if errors and len(errors) == len(configs):
+            return {
+                "summary": "",
+                "tool_trace": [],
+                "error": f"连接外部 MCP 服务失败: {'; '.join(errors)}",
+            }
         return {"summary": "", "tool_trace": [], "error": "所选外部 MCP 工具在服务端不可用"}
+
+    name_counts: dict[str, int] = {}
+    for _, _, tool in discovered_entries:
+        name_counts[tool.name] = name_counts.get(tool.name, 0) + 1
+
+    active_tools: list[McpToolDef] = []
+    tool_route: dict[str, tuple[McpServerConfig, str]] = {}
+    for idx, cfg, tool in discovered_entries:
+        exposed_name = (
+            tool.name
+            if name_counts[tool.name] == 1
+            else f"{cfg.id or idx}__{tool.name}"
+        )
+        if exposed_name in tool_route:
+            exposed_name = f"{cfg.id or idx}_{len(active_tools)}__{tool.name}"
+        tool_route[exposed_name] = (cfg, tool.name)
+        desc = tool.description
+        if cfg.name and len(configs) > 1:
+            desc = f"[{cfg.name}] {desc}" if desc else f"[{cfg.name}]"
+        active_tools.append(
+            McpToolDef(
+                name=exposed_name,
+                description=desc,
+                input_schema=tool.input_schema,
+            )
+        )
+
+    writer(
+        {
+            "type": "agent_step",
+            "agent": "mcp_agent",
+            "step": "加载外部 MCP 工具",
+            "status": "done",
+        }
+    )
 
     tool_catalog = json.dumps(
         [t.model_dump() for t in active_tools], ensure_ascii=False
@@ -171,13 +213,15 @@ async def run_mcp_react_agent(
                     "args": call.args,
                 }
             )
-            if call.name not in enabled_set:
+            route = tool_route.get(call.name)
+            if route is None:
                 output = f"工具 {call.name!r} 未启用，已拒绝执行。"
                 is_err = True
             else:
+                owner_cfg, real_name = route
                 try:
                     output, is_err = await mcp_client.call_tool(
-                        mcp_config, call.name, call.args
+                        owner_cfg, real_name, call.args
                     )
                 except Exception as exc:
                     output = f"工具调用异常: {exc}"

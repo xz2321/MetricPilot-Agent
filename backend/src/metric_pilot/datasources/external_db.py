@@ -1,9 +1,11 @@
 """External read-only PostgreSQL and MySQL database connector and query executor."""
 
+import ipaddress
+import socket
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlparse
 
 from pydantic import BaseModel, Field
 from sqlalchemy import text
@@ -20,8 +22,80 @@ from metric_pilot.ingestion.profiler import (
     TableProfile,
     _to_iso_date_str,
 )
-from metric_pilot.security.crypto import SecretBox
+from metric_pilot.security.crypto import build_secret_box
 from metric_pilot.security.sql_guard import build_safe_probe_sql, validate_identifier
+
+_BLOCKED_METADATA_HOSTS = frozenset(
+    {"metadata.google.internal", "metadata.internal", "metadata"}
+)
+_LOOPBACK_HOSTS = frozenset({"localhost", "localhost.localdomain", "127.0.0.1", "::1"})
+_ALWAYS_BLOCKED_NETWORKS = (
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("fe80::/10"),
+    ipaddress.ip_network("0.0.0.0/32"),
+    ipaddress.ip_network("::/128"),
+)
+
+
+def _is_always_blocked_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return any(ip_obj in net for net in _ALWAYS_BLOCKED_NETWORKS)
+
+
+def validate_external_db_host(host: str, port: int, settings: Settings) -> None:
+    """Validate an external database host/port against SSRF and self-DB rules."""
+    cleaned = (host or "").strip().strip("[]").rstrip(".").lower()
+    if not cleaned:
+        raise ValueError("外部数据库主机地址不能为空")
+    if cleaned in _BLOCKED_METADATA_HOSTS:
+        raise ValueError("禁止连接云元数据服务地址")
+
+    # Always block connecting to the platform's own metadata/DW database
+    try:
+        platform_parsed = urlparse(settings.database_url or "")
+        platform_host = (platform_parsed.hostname or "").strip().strip("[]").rstrip(".").lower()
+        platform_port = platform_parsed.port or 5432
+    except Exception:
+        platform_host = ""
+        platform_port = 5432
+
+    same_host = cleaned == platform_host or (
+        cleaned in _LOOPBACK_HOSTS and platform_host in _LOOPBACK_HOSTS
+    )
+    if platform_host and same_host and int(port) == int(platform_port):
+        raise ValueError("禁止将平台自身数据库作为外部数据源直连")
+
+    allow_private = bool(getattr(settings, "allow_private_external_db", False))
+    if not allow_private and cleaned in _LOOPBACK_HOSTS:
+        raise ValueError("禁止连接本机回环地址；如确需内网直连请设置 ALLOW_PRIVATE_EXTERNAL_DB=true")
+
+    try:
+        ip_literal = ipaddress.ip_address(cleaned)
+    except ValueError:
+        ip_literal = None
+
+    if ip_literal is not None:
+        if _is_always_blocked_ip(ip_literal):
+            raise ValueError("禁止连接云元数据、链路本地或未指定 IP 地址")
+        if not allow_private and not ip_literal.is_global:
+            raise ValueError("禁止连接私有网络或回环地址；如确需内网直连请设置 ALLOW_PRIVATE_EXTERNAL_DB=true")
+        return
+
+    try:
+        infos = socket.getaddrinfo(cleaned, int(port), type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        if not allow_private:
+            raise ValueError(f"无法解析外部数据库主机地址: {cleaned}") from exc
+        return
+
+    addresses = {item[4][0].split("%", 1)[0] for item in infos if item[4]}
+    if not addresses and not allow_private:
+        raise ValueError(f"未能解析到有效 IP 地址: {cleaned}")
+    for addr in addresses:
+        ip_val = ipaddress.ip_address(addr)
+        if _is_always_blocked_ip(ip_val):
+            raise ValueError("目标域名解析到云元数据或受限地址，已拦截")
+        if not allow_private and not ip_val.is_global:
+            raise ValueError("目标域名解析到私有网络或回环地址，已拦截")
 
 
 class ExternalDbConfig(BaseModel):
@@ -507,7 +581,9 @@ def resolve_query_executor(
 ) -> QueryExecutor | ExternalQueryExecutor:
     """Return local DW QueryExecutor or decrypted ExternalQueryExecutor for a KB scope."""
     if scope.datasource_kind != "local_dw" and scope.connection_uri_encrypted:
-        uri = SecretBox(settings.app_secret_key).decrypt(scope.connection_uri_encrypted)
+        uri = build_secret_box(settings.app_secret_key or settings.jwt_secret_key).decrypt(
+            scope.connection_uri_encrypted
+        )
         dialect: Literal["postgres", "mysql"] = (
             "mysql" if scope.dialect == "mysql" else "postgres"
         )

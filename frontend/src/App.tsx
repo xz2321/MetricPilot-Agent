@@ -1,39 +1,68 @@
-import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, BookmarkCheck, Menu } from "lucide-react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { ArrowLeft, BookmarkCheck, Loader2, Menu } from "lucide-react";
+import { AuthScreen } from "./components/AuthScreen";
 import { Composer } from "./components/Composer";
 import { EmptyState } from "./components/EmptyState";
-import { McpSettingsModal } from "./components/McpSettingsModal";
 import { MessageItem } from "./components/MessageItem";
 import { ReportDashboard } from "./components/ReportDashboard";
 import { Sidebar } from "./components/Sidebar";
-import { DataHubModal, type HubTab } from "./components/data-hub/DataHubModal";
+import type { HubTab } from "./components/data-hub/DataHubModal";
 import {
+  batchDeleteSessions,
+  clearAllSessions,
   deleteSavedReport,
   deleteSession,
+  fetchCurrentUser,
+  fetchDrafts,
   fetchHealth,
+  fetchKbCatalog,
   fetchKnowledgeBases,
+  fetchMcpServers,
   fetchSavedReportDetail,
   fetchSavedReports,
   fetchSessionDetail,
   fetchSessions,
+  renameSession,
   streamChat,
 } from "./lib/api";
+import { setDynamicColumnLabels } from "./lib/labels";
+
+const DataHubModal = lazy(() =>
+  import("./components/data-hub/DataHubModal").then((m) => ({ default: m.DataHubModal }))
+);
+const AdminModal = lazy(() =>
+  import("./components/AdminModal").then((m) => ({ default: m.AdminModal }))
+);
+const McpSettingsModal = lazy(() =>
+  import("./components/McpSettingsModal").then((m) => ({ default: m.McpSettingsModal }))
+);
+const ChangePasswordModal = lazy(() =>
+  import("./components/ChangePasswordModal").then((m) => ({
+    default: m.ChangePasswordModal,
+  }))
+);
 import {
-  loadMcpConfig,
+  AUTH_UNAUTHORIZED_EVENT,
+  clearAuthToken,
+  getAuthToken,
+} from "./lib/auth";
+import {
   loadSelectedKbId,
-  saveMcpConfig,
+  loadSelectedMcpTools,
   saveSelectedKbId,
+  saveSelectedMcpTools,
 } from "./lib/storage";
 import type {
   AgentStepEvent,
   ChatMessage,
   HealthStatus,
   KnowledgeBaseSummary,
-  McpServerConfig,
+  McpServerSummary,
   SavedReportDetail,
   SavedReportSummary,
   SessionSummary,
   SseEvent,
+  UserProfile,
 } from "./types/api";
 
 const EMPTY_MESSAGES: ChatMessage[] = [];
@@ -62,7 +91,12 @@ function finalizeSteps(
 }
 
 export default function App() {
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [pwdModalOpen, setPwdModalOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [knowledgeBases, setKnowledgeBases] = useState<KnowledgeBaseSummary[]>([]);
   const [selectedKbId, setSelectedKbId] = useState<string>(loadSelectedKbId);
@@ -73,8 +107,10 @@ export default function App() {
   const [streamingSessions, setStreamingSessions] = useState<Record<string, boolean>>({});
   const [dataHubOpen, setDataHubOpen] = useState(false);
   const [dataHubInitialTab, setDataHubInitialTab] = useState<HubTab>("knowledge-bases");
+  const [pendingDraftCount, setPendingDraftCount] = useState(0);
   const [mcpOpen, setMcpOpen] = useState(false);
-  const [mcpConfig, setMcpConfig] = useState<McpServerConfig>(loadMcpConfig);
+  const [mcpServers, setMcpServers] = useState<McpServerSummary[]>([]);
+  const [selectedMcpTools, setSelectedMcpTools] = useState<Record<string, string[]>>({});
   const [reportMode, setReportMode] = useState(false);
   const [savedReports, setSavedReports] = useState<SavedReportSummary[]>([]);
   const [activeSavedReport, setActiveSavedReport] = useState<SavedReportDetail | null>(null);
@@ -123,12 +159,130 @@ export default function App() {
     }
   };
 
+  const resetUserWorkspace = () => {
+    for (const ctrl of Object.values(abortControllersRef.current)) {
+      ctrl.abort();
+    }
+    abortControllersRef.current = {};
+    setSessions([]);
+    setMessagesBySession({});
+    setStreamingSessions({});
+    setSavedReports([]);
+    setActiveSavedReport(null);
+    setActiveSessionId(null);
+    setKnowledgeBases([]);
+    setPendingDraftCount(0);
+    setMcpServers([]);
+    setSelectedMcpTools({});
+    setDataHubOpen(false);
+    setAdminOpen(false);
+    setPwdModalOpen(false);
+    setMcpOpen(false);
+    setDynamicColumnLabels({});
+  };
+
+  const handleLogout = () => {
+    clearAuthToken();
+    resetUserWorkspace();
+    setCurrentUser(null);
+  };
+
   useEffect(() => {
+    let active = true;
+    const token = getAuthToken();
+    if (!token) {
+      setAuthChecking(false);
+      return;
+    }
+    fetchCurrentUser()
+      .then((user) => {
+        if (active) setCurrentUser(user);
+      })
+      .catch(() => {
+        clearAuthToken();
+        if (active) setCurrentUser(null);
+      })
+      .finally(() => {
+        if (active) setAuthChecking(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const onUnauthorized = () => {
+      clearAuthToken();
+      resetUserWorkspace();
+      setCurrentUser(null);
+    };
+    window.addEventListener(AUTH_UNAUTHORIZED_EVENT, onUnauthorized);
+    return () => window.removeEventListener(AUTH_UNAUTHORIZED_EVENT, onUnauthorized);
+  }, []);
+
+  const refreshMcpServers = async () => {
+    try {
+      const list = await fetchMcpServers();
+      setMcpServers(list);
+      const serverById = new Map(
+        list.filter((s) => s.is_enabled && s.enabled_tools.length > 0).map((s) => [s.id, s])
+      );
+      setSelectedMcpTools((prev) => {
+        const next: Record<string, string[]> = {};
+        let changed = false;
+        for (const [sid, tools] of Object.entries(prev)) {
+          const srv = serverById.get(sid);
+          if (!srv) {
+            changed = true;
+            continue;
+          }
+          const allowed = new Set(srv.enabled_tools);
+          const filtered = tools.filter((t) => allowed.has(t));
+          if (filtered.length !== tools.length) changed = true;
+          if (filtered.length > 0) next[sid] = filtered;
+        }
+        if (currentUser?.id && changed) {
+          saveSelectedMcpTools(currentUser.id, next);
+        }
+        return changed ? next : prev;
+      });
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    if (!currentUser) return;
+    setSelectedMcpTools(loadSelectedMcpTools(currentUser.id));
     fetchHealth().then(setHealth).catch(() => undefined);
     void refreshKbs().catch(() => undefined);
+    void refreshMcpServers();
+    void fetchDrafts()
+      .then((list) => setPendingDraftCount(list.length))
+      .catch(() => undefined);
     void refreshSessions();
     void refreshSavedReportsList();
-  }, []);
+  }, [currentUser?.id]);
+
+  useEffect(() => {
+    if (!currentUser || !selectedKbId) {
+      setDynamicColumnLabels({});
+      return;
+    }
+    let alive = true;
+    fetchKbCatalog(selectedKbId)
+      .then((catalog) => {
+        if (alive) {
+          setDynamicColumnLabels(catalog.column_labels || {});
+        }
+      })
+      .catch(() => {
+        if (alive) setDynamicColumnLabels({});
+      });
+    return () => {
+      alive = false;
+    };
+  }, [currentUser?.id, selectedKbId]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -407,8 +561,17 @@ export default function App() {
     };
 
     try {
-      const mcpPayload =
-        mcpConfig.url && mcpConfig.enabled_tools.length > 0 ? mcpConfig : null;
+      const activeMcpIds: string[] = [];
+      const activeToolOverrides: Record<string, string[]> = {};
+      for (const srv of mcpServers) {
+        if (!srv.is_enabled) continue;
+        const allowed = new Set(srv.enabled_tools);
+        const picked = (selectedMcpTools[srv.id] || []).filter((t) => allowed.has(t));
+        if (picked.length > 0) {
+          activeMcpIds.push(srv.id);
+          activeToolOverrides[srv.id] = picked;
+        }
+      }
       await streamChat(
         {
           query: params.query,
@@ -416,7 +579,8 @@ export default function App() {
           session_id: targetSessionId,
           resume_input: params.resumeInput ?? null,
           mode: params.mode ?? (reportMode ? "report" : "auto"),
-          mcp_server: mcpPayload,
+          mcp_server_ids: activeMcpIds,
+          mcp_tool_overrides: activeToolOverrides,
         },
         handleEvent,
         controller.signal
@@ -692,11 +856,91 @@ export default function App() {
     void refreshSavedReportsList();
   };
 
+  const handleRenameSession = async (sessionId: string, title: string) => {
+    try {
+      await renameSession(sessionId, title);
+      setSessions((prev) =>
+        prev.map((s) => (s.id === sessionId ? { ...s, title } : s))
+      );
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "重命名失败");
+    }
+  };
+
+  const handleBatchDeleteSessions = async (sessionIds: string[]) => {
+    try {
+      await batchDeleteSessions(sessionIds);
+      const removed = new Set(sessionIds);
+      for (const sid of removed) {
+        abortControllersRef.current[sid]?.abort();
+        delete abortControllersRef.current[sid];
+      }
+      setSessions((prev) => prev.filter((s) => !removed.has(s.id)));
+      setMessagesBySession((prev) => {
+        const next = { ...prev };
+        for (const sid of removed) delete next[sid];
+        return next;
+      });
+      if (activeSessionId && removed.has(activeSessionId)) {
+        setActiveSessionId(null);
+      }
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "批量删除失败");
+    }
+  };
+
+  const handleClearAllSessions = async () => {
+    try {
+      await clearAllSessions();
+      for (const ctrl of Object.values(abortControllersRef.current)) {
+        ctrl.abort();
+      }
+      abortControllersRef.current = {};
+      setSessions([]);
+      setMessagesBySession({});
+      setStreamingSessions({});
+      setActiveSessionId(null);
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "清空会话失败");
+    }
+  };
+
+  const enabledMcpCount = mcpServers
+    .filter((s) => s.is_enabled)
+    .reduce((sum, s) => {
+      const allowed = new Set(s.enabled_tools);
+      return sum + (selectedMcpTools[s.id] || []).filter((t) => allowed.has(t)).length;
+    }, 0);
+
+  if (authChecking) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-slate-500">
+        <div className="flex items-center gap-2 text-sm">
+          <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
+          <span>正在校验登录状态...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <AuthScreen
+        onAuthenticated={(user) => {
+          resetUserWorkspace();
+          setCurrentUser(user);
+        }}
+      />
+    );
+  }
+
   return (
     <div className="flex h-screen overflow-hidden bg-slate-50">
       <Sidebar
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
         health={health}
         knowledgeBases={knowledgeBases}
         selectedKbId={selectedKbId}
@@ -717,13 +961,25 @@ export default function App() {
         }}
         onSelectSession={(id) => void handleSelectSession(id)}
         onDeleteSession={(id) => void handleDeleteSession(id)}
+        onRenameSession={handleRenameSession}
+        onBatchDeleteSessions={handleBatchDeleteSessions}
+        onClearAllSessions={handleClearAllSessions}
         deletingSessionId={deletingSessionId}
         onOpenDataHub={() => {
           setDataHubInitialTab("knowledge-bases");
           setDataHubOpen(true);
         }}
+        onOpenDrafts={() => {
+          setDataHubInitialTab("drafts");
+          setDataHubOpen(true);
+        }}
+        pendingDraftCount={pendingDraftCount}
         onOpenMcp={() => setMcpOpen(true)}
-        enabledMcpCount={mcpConfig.enabled_tools.length}
+        enabledMcpCount={enabledMcpCount}
+        currentUser={currentUser}
+        onOpenAdmin={currentUser.role === "admin" ? () => setAdminOpen(true) : undefined}
+        onOpenChangePassword={() => setPwdModalOpen(true)}
+        onLogout={handleLogout}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -731,12 +987,31 @@ export default function App() {
           <button
             type="button"
             onClick={() => setSidebarOpen(true)}
-            className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100"
+            className="relative rounded-lg p-1.5 text-slate-600 hover:bg-slate-100"
+            aria-label="打开侧边栏"
           >
             <Menu className="h-5 w-5" />
+            {pendingDraftCount > 0 && (
+              <span className="absolute -top-0.5 -right-0.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold leading-none text-white ring-2 ring-white">
+                {pendingDraftCount}
+              </span>
+            )}
           </button>
           <span className="text-sm font-semibold text-slate-900">MetricPilot</span>
-          <div className="w-8" />
+          {pendingDraftCount > 0 ? (
+            <button
+              type="button"
+              onClick={() => {
+                setDataHubInitialTab("drafts");
+                setDataHubOpen(true);
+              }}
+              className="rounded-full bg-rose-500 px-2 py-0.5 text-[10px] font-bold text-white transition hover:bg-rose-600"
+            >
+              待审核 {pendingDraftCount}
+            </button>
+          ) : (
+            <div className="w-8" />
+          )}
         </header>
 
         <main className="flex-1 overflow-y-auto px-4 py-6">
@@ -860,7 +1135,7 @@ export default function App() {
 
         <Composer
           kbName={activeKb?.name || selectedKbId}
-          enabledMcpCount={mcpConfig.enabled_tools.length}
+          enabledMcpCount={enabledMcpCount}
           streaming={streaming}
           reportMode={reportMode}
           onToggleReportMode={() => setReportMode((v) => !v)}
@@ -882,23 +1157,55 @@ export default function App() {
         />
       </div>
 
-      <DataHubModal
-        open={dataHubOpen}
-        initialTab={dataHubInitialTab}
-        onClose={() => setDataHubOpen(false)}
-        knowledgeBases={knowledgeBases}
-        onRefreshKbs={refreshKbs}
-      />
+      <Suspense fallback={null}>
+        {dataHubOpen && (
+          <DataHubModal
+            open={dataHubOpen}
+            initialTab={dataHubInitialTab}
+            isAdmin={currentUser.role === "admin"}
+            onClose={() => setDataHubOpen(false)}
+            knowledgeBases={knowledgeBases}
+            onRefreshKbs={refreshKbs}
+            onDraftCountChange={setPendingDraftCount}
+          />
+        )}
 
-      <McpSettingsModal
-        open={mcpOpen}
-        onClose={() => setMcpOpen(false)}
-        config={mcpConfig}
-        onSave={(next) => {
-          setMcpConfig(next);
-          saveMcpConfig(next);
-        }}
-      />
+        {currentUser.role === "admin" && adminOpen && (
+          <AdminModal
+            open={adminOpen}
+            onClose={() => setAdminOpen(false)}
+            currentUser={currentUser}
+            knowledgeBases={knowledgeBases}
+            onRefreshKbs={() => refreshKbs()}
+            mcpServers={mcpServers}
+            onRefreshMcpServers={refreshMcpServers}
+          />
+        )}
+
+        {mcpOpen && (
+          <McpSettingsModal
+            open={mcpOpen}
+            onClose={() => setMcpOpen(false)}
+            isAdmin={currentUser.role === "admin"}
+            servers={mcpServers}
+            selectedToolsByServer={selectedMcpTools}
+            onChangeSelectedTools={(next) => {
+              setSelectedMcpTools(next);
+              if (currentUser?.id) {
+                saveSelectedMcpTools(currentUser.id, next);
+              }
+            }}
+            onRefresh={refreshMcpServers}
+          />
+        )}
+
+        {pwdModalOpen && (
+          <ChangePasswordModal
+            open={pwdModalOpen}
+            onClose={() => setPwdModalOpen(false)}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }

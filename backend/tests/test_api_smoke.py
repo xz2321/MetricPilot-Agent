@@ -10,6 +10,7 @@ from test_orchestrator_multi_agent import QueueLLM, _fake_sql_runner
 
 from metric_pilot.agents.orchestrator import build_orchestrator_graph
 from metric_pilot.api.dependencies import (
+    get_current_user,
     get_db_manager,
     get_llm,
     get_mcp_client,
@@ -18,6 +19,15 @@ from metric_pilot.api.dependencies import (
     get_sql_runner,
 )
 from metric_pilot.api.main import create_app
+from metric_pilot.db.repositories import KnowledgeBaseScope
+from metric_pilot.security.auth import CurrentUser
+
+TEST_ADMIN = CurrentUser(
+    id="user_admin",
+    username="admin",
+    display_name="测试管理员",
+    role="admin",
+)
 
 
 class FakeDbManager:
@@ -39,7 +49,8 @@ class FakeMetadataRepo:
         }
         self.appended_messages: list[dict[str, Any]] = []
 
-    async def list_knowledge_bases(self) -> list[dict[str, Any]]:
+    async def list_knowledge_bases(self, **kwargs: Any) -> list[dict[str, Any]]:
+        del kwargs
         return [
             {
                 "id": "retail_demo",
@@ -48,8 +59,26 @@ class FakeMetadataRepo:
                 "dialect": "postgres",
                 "table_count": 1,
                 "tables": ["fact_orders"],
+                "owner_id": "user_admin",
+                "owner_name": "测试管理员",
+                "visibility": "public",
+                "can_edit": True,
             }
         ]
+
+    async def get_knowledge_base_scope(self, kb_id: str) -> KnowledgeBaseScope | None:
+        if kb_id != "retail_demo":
+            return None
+        return KnowledgeBaseScope(
+            id="retail_demo",
+            name="全渠道零售经营数据",
+            description="演示数据集",
+            dialect="postgres",
+            schema_name="dw",
+            allowed_tables={"fact_orders"},
+            owner_id="user_admin",
+            visibility="public",
+        )
 
     async def get_knowledge_base_catalog(self, kb_id: str) -> dict[str, Any] | None:
         if kb_id != "retail_demo":
@@ -67,8 +96,13 @@ class FakeMetadataRepo:
         return []
 
     async def ensure_session(
-        self, session_id: str | None, knowledge_base_id: str | None, title: str
+        self,
+        session_id: str | None,
+        knowledge_base_id: str | None,
+        title: str,
+        **kwargs: Any,
     ) -> str:
+        del kwargs
         return session_id or "sess_test_1"
 
     async def append_message(
@@ -84,16 +118,21 @@ class FakeMetadataRepo:
         )
         return "msg_1"
 
-    async def list_sessions(self) -> list[dict[str, Any]]:
+    async def list_sessions(self, **kwargs: Any) -> list[dict[str, Any]]:
+        del kwargs
         return [
             {k: v for k, v in item.items() if k != "messages"}
             for item in self.sessions.values()
         ]
 
-    async def get_session_messages(self, session_id: str) -> dict[str, Any] | None:
+    async def get_session_messages(
+        self, session_id: str, **kwargs: Any
+    ) -> dict[str, Any] | None:
+        del kwargs
         return self.sessions.get(session_id)
 
-    async def delete_session(self, session_id: str) -> bool:
+    async def delete_session(self, session_id: str, **kwargs: Any) -> bool:
+        del kwargs
         return self.sessions.pop(session_id, None) is not None
 
 
@@ -110,6 +149,7 @@ def _collect_sse(client: TestClient, payload: dict[str, Any]) -> list[dict[str, 
 def test_api_health_kb_docs_and_mcp_validation():
     test_app = create_app()
     test_app.dependency_overrides[get_db_manager] = lambda: FakeDbManager()
+    test_app.dependency_overrides[get_current_user] = lambda: TEST_ADMIN
     test_app.dependency_overrides[get_metadata_repository] = lambda: FakeMetadataRepo()
     test_app.dependency_overrides[get_mcp_client] = lambda: FakeMcpClient()
 
@@ -164,6 +204,7 @@ def test_api_chat_hitl_clarify_and_resume():
     runner, _ = _fake_sql_runner({})
 
     test_app.dependency_overrides[get_db_manager] = lambda: FakeDbManager()
+    test_app.dependency_overrides[get_current_user] = lambda: TEST_ADMIN
     test_app.dependency_overrides[get_metadata_repository] = lambda: repo
     test_app.dependency_overrides[get_orchestrator_graph] = lambda: graph
     test_app.dependency_overrides[get_sql_runner] = lambda: runner
@@ -215,6 +256,7 @@ def test_api_delete_session():
     test_app = create_app()
     repo = FakeMetadataRepo()
     test_app.dependency_overrides[get_db_manager] = lambda: FakeDbManager()
+    test_app.dependency_overrides[get_current_user] = lambda: TEST_ADMIN
     test_app.dependency_overrides[get_metadata_repository] = lambda: repo
 
     try:
@@ -255,6 +297,7 @@ def test_api_chat_persists_tool_traces():
     runner, _ = _fake_sql_runner({})
 
     test_app.dependency_overrides[get_db_manager] = lambda: FakeDbManager()
+    test_app.dependency_overrides[get_current_user] = lambda: TEST_ADMIN
     test_app.dependency_overrides[get_metadata_repository] = lambda: repo
     test_app.dependency_overrides[get_orchestrator_graph] = lambda: graph
     test_app.dependency_overrides[get_sql_runner] = lambda: runner

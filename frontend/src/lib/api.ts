@@ -1,4 +1,8 @@
 import type {
+  AdminOverview,
+  AdminUserSummary,
+  AuditLogResponse,
+  AuthResponse,
   DataSourceSummary,
   DraftDetail,
   DraftSummary,
@@ -9,6 +13,7 @@ import type {
   KnowledgeBaseEditorDetail,
   KnowledgeBaseSummary,
   McpServerConfig,
+  McpServerSummary,
   McpToolDef,
   ReportPayload,
   SavedReportDetail,
@@ -16,11 +21,32 @@ import type {
   SessionDetail,
   SessionSummary,
   SseEvent,
+  UserProfile,
 } from "../types/api";
+import { getAuthToken, notifyUnauthorized } from "./auth";
+
+function buildHeaders(extra?: HeadersInit): Headers {
+  const headers = new Headers(extra);
+  const token = getAuthToken();
+  if (token && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  return headers;
+}
 
 async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
-  const resp = await fetch(url, init);
+  const resp = await fetch(url, {
+    ...init,
+    headers: buildHeaders(init?.headers),
+  });
   if (!resp.ok) {
+    if (
+      resp.status === 401 &&
+      !url.startsWith("/api/auth/login") &&
+      !url.startsWith("/api/auth/register")
+    ) {
+      notifyUnauthorized();
+    }
     let detail = `请求失败 (${resp.status})`;
     try {
       const err = (await resp.json()) as { detail?: string };
@@ -31,6 +57,108 @@ async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
     throw new Error(detail);
   }
   return (await resp.json()) as T;
+}
+
+export function loginUser(username: string, password: string): Promise<AuthResponse> {
+  return jsonRequest<AuthResponse>("/api/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password }),
+  });
+}
+
+export function registerUser(
+  username: string,
+  password: string,
+  displayName?: string
+): Promise<AuthResponse> {
+  return jsonRequest<AuthResponse>("/api/auth/register", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password, display_name: displayName || "" }),
+  });
+}
+
+export function fetchCurrentUser(): Promise<UserProfile> {
+  return jsonRequest<UserProfile>("/api/auth/me");
+}
+
+export function changeOwnPassword(
+  oldPassword: string,
+  newPassword: string
+): Promise<{ status: string; access_token?: string }> {
+  return jsonRequest("/api/auth/password", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ old_password: oldPassword, new_password: newPassword }),
+  });
+}
+
+export function updateKbVisibility(
+  kbId: string,
+  visibility: "public" | "private"
+): Promise<{ id: string; visibility: "public" | "private" }> {
+  return jsonRequest(`/api/knowledge-bases/${encodeURIComponent(kbId)}/visibility`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ visibility }),
+  });
+}
+
+export function fetchAdminOverview(): Promise<AdminOverview> {
+  return jsonRequest<AdminOverview>("/api/admin/overview");
+}
+
+export function fetchAdminAuditLogs(params?: {
+  limit?: number;
+  status?: string;
+  keyword?: string;
+}): Promise<AuditLogResponse> {
+  const qs = new URLSearchParams();
+  if (params?.limit) qs.set("limit", String(params.limit));
+  if (params?.status) qs.set("status", params.status);
+  if (params?.keyword?.trim()) qs.set("keyword", params.keyword.trim());
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return jsonRequest<AuditLogResponse>(`/api/admin/audit-logs${suffix}`);
+}
+
+export function fetchAdminUsers(): Promise<AdminUserSummary[]> {
+  return jsonRequest<AdminUserSummary[]>("/api/admin/users");
+}
+
+export function adminCreateUser(payload: {
+  username: string;
+  password: string;
+  display_name: string;
+  role: "admin" | "user";
+}): Promise<AdminUserSummary> {
+  return jsonRequest<AdminUserSummary>("/api/admin/users", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function adminUpdateUser(
+  userId: string,
+  payload: { display_name?: string; role?: "admin" | "user"; is_active?: boolean }
+): Promise<UserProfile> {
+  return jsonRequest<UserProfile>(`/api/admin/users/${encodeURIComponent(userId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function adminResetUserPassword(
+  userId: string,
+  newPassword: string
+): Promise<{ status: string }> {
+  return jsonRequest(`/api/admin/users/${encodeURIComponent(userId)}/reset-password`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ new_password: newPassword }),
+  });
 }
 
 export function fetchHealth(): Promise<HealthStatus> {
@@ -99,6 +227,33 @@ export function deleteSession(sessionId: string): Promise<{ status: string }> {
   });
 }
 
+export function renameSession(
+  sessionId: string,
+  title: string
+): Promise<{ id: string; title: string }> {
+  return jsonRequest(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title }),
+  });
+}
+
+export function batchDeleteSessions(
+  sessionIds: string[]
+): Promise<{ status: string; deleted_count: number }> {
+  return jsonRequest("/api/sessions/batch-delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_ids: sessionIds }),
+  });
+}
+
+export function clearAllSessions(): Promise<{ status: string; deleted_count: number }> {
+  return jsonRequest("/api/sessions", {
+    method: "DELETE",
+  });
+}
+
 export async function streamChat(
   body: {
     query: string;
@@ -107,17 +262,22 @@ export async function streamChat(
     resume_input?: string | null;
     mode?: "auto" | "report" | "autonomous";
     mcp_server?: McpServerConfig | null;
+    mcp_server_ids?: string[];
+    mcp_tool_overrides?: Record<string, string[]>;
   },
   onEvent: (evt: SseEvent) => void,
   signal?: AbortSignal
 ): Promise<void> {
   const resp = await fetch("/api/chat", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: buildHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(body),
     signal,
   });
   if (!resp.ok || !resp.body) {
+    if (resp.status === 401) {
+      notifyUnauthorized();
+    }
     throw new Error(`问数接口请求失败 (${resp.status})`);
   }
 
@@ -162,6 +322,64 @@ export async function discoverMcpTools(
   return res.tools;
 }
 
+export function fetchMcpServers(): Promise<McpServerSummary[]> {
+  return jsonRequest<McpServerSummary[]>("/api/mcp/servers");
+}
+
+export function createMcpServer(payload: {
+  name: string;
+  description?: string;
+  url: string;
+  token?: string | null;
+  discovered_tools?: McpToolDef[];
+  enabled_tools?: string[];
+  is_enabled?: boolean;
+  visibility?: "public" | "private";
+}): Promise<McpServerSummary> {
+  return jsonRequest<McpServerSummary>("/api/mcp/servers", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateMcpServer(
+  serverId: string,
+  payload: {
+    name?: string;
+    description?: string;
+    url?: string;
+    token?: string | null;
+    clear_token?: boolean;
+    discovered_tools?: McpToolDef[];
+    enabled_tools?: string[];
+    is_enabled?: boolean;
+    visibility?: "public" | "private";
+  }
+): Promise<McpServerSummary> {
+  return jsonRequest<McpServerSummary>(
+    `/api/mcp/servers/${encodeURIComponent(serverId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function discoverSavedMcpServer(serverId: string): Promise<McpServerSummary> {
+  return jsonRequest<McpServerSummary>(
+    `/api/mcp/servers/${encodeURIComponent(serverId)}/discover`,
+    { method: "POST" }
+  );
+}
+
+export function deleteMcpServer(serverId: string): Promise<{ status: string }> {
+  return jsonRequest(`/api/mcp/servers/${encodeURIComponent(serverId)}`, {
+    method: "DELETE",
+  });
+}
+
 export function uploadDataFile(
   file: File,
   kbName?: string,
@@ -188,6 +406,18 @@ export function fetchJobs(): Promise<IngestionJob[]> {
 export function retryJob(jobId: string): Promise<IngestionJob> {
   return jsonRequest<IngestionJob>(`/api/ingestion/jobs/${encodeURIComponent(jobId)}/retry`, {
     method: "POST",
+  });
+}
+
+export function deleteJob(jobId: string): Promise<{ status: string }> {
+  return jsonRequest(`/api/ingestion/jobs/${encodeURIComponent(jobId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function clearJobs(): Promise<{ status: string; deleted_count: number }> {
+  return jsonRequest("/api/ingestion/jobs", {
+    method: "DELETE",
   });
 }
 
@@ -245,6 +475,12 @@ export function deleteDraft(draftId: string): Promise<{ status: string }> {
   });
 }
 
+export function clearDrafts(): Promise<{ status: string; deleted_count: number }> {
+  return jsonRequest("/api/ingestion/drafts", {
+    method: "DELETE",
+  });
+}
+
 export function fetchDatasources(): Promise<DataSourceSummary[]> {
   return jsonRequest<DataSourceSummary[]>("/api/datasources");
 }
@@ -297,10 +533,13 @@ export function createExternalDraft(
 export async function exportReportXlsx(report: ReportPayload): Promise<Blob> {
   const resp = await fetch("/api/reports/export-xlsx", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: buildHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(report),
   });
   if (!resp.ok) {
+    if (resp.status === 401) {
+      notifyUnauthorized();
+    }
     throw new Error(`导出报表失败 (${resp.status})`);
   }
   return await resp.blob();

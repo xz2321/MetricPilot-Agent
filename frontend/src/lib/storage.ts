@@ -35,3 +35,61 @@ export function loadSelectedKbId(): string {
 export function saveSelectedKbId(kbId: string): void {
   localStorage.setItem(KB_KEY, kbId);
 }
+
+function mcpSelectedKey(userId: string): string {
+  return `metricpilot.mcp_selected.v2.${userId || "anon"}`;
+}
+
+export function loadSelectedMcpIds(userId: string): string[] {
+  try {
+    const raw = localStorage.getItem(mcpSelectedKey(userId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is string => typeof x === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveSelectedMcpIds(userId: string, ids: string[]): void {
+  try {
+    localStorage.setItem(mcpSelectedKey(userId), JSON.stringify(ids));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function mcpToolsKey(userId: string): string {
+  return `metricpilot.mcp_tools.v3.${userId || "anon"}`;
+}
+
+export function loadSelectedMcpTools(userId: string): Record<string, string[]> {
+  try {
+    const raw = localStorage.getItem(mcpToolsKey(userId));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const result: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (Array.isArray(v)) {
+        result[k] = v.filter((x): x is string => typeof x === "string");
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+export function saveSelectedMcpTools(
+  userId: string,
+  map: Record<string, string[]>
+): void {
+  try {
+    localStorage.setItem(mcpToolsKey(userId), JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}

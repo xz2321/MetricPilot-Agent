@@ -3,9 +3,10 @@
 import uuid
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from typing import Any
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, or_, select, text, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from metric_pilot.datasources.file_parser import ParsedSheet, slugify_identifier
@@ -15,6 +16,7 @@ from metric_pilot.db.models import (
     DataSourceModel,
     EnumValueIndexModel,
     IngestionDraftModel,
+    IngestionJobModel,
     KnowledgeBaseModel,
     MetadataVectorModel,
     MetricMetaModel,
@@ -372,6 +374,10 @@ async def publish_draft_atomically(
     embedding_provider: EmbeddingProvider,
     draft_id: str,
     review: DraftReviewPayload,
+    *,
+    owner_id: str | None = None,
+    visibility: str = "private",
+    is_admin: bool = False,
 ) -> dict[str, Any]:
     """Atomically publish or append reviewed tables, columns, metrics, vectors, and enums."""
     kb_name = review.knowledge_base_name.strip()
@@ -410,6 +416,8 @@ async def publish_draft_atomically(
             target_kb = await session.get(KnowledgeBaseModel, target_kb_id)
             if target_kb is None:
                 raise ValueError("目标知识库不存在")
+            if owner_id is not None and not is_admin and target_kb.owner_id != owner_id:
+                raise PermissionError("无权向他人的知识库追加数据")
             if target_kb.datasource_id != datasource_id:
                 raise ValueError("目标知识库与当前数据源不一致，无法跨数据源追加")
             kb_name = target_kb.name
@@ -484,6 +492,8 @@ async def publish_draft_atomically(
                         name=kb_name,
                         description=review.knowledge_base_description,
                         datasource_id=datasource_id,
+                        owner_id=owner_id or draft.owner_id,
+                        visibility=visibility if visibility in {"public", "private"} else "private",
                     )
                 )
             elif not is_append:
@@ -615,6 +625,16 @@ async def publish_draft_atomically(
             draft.knowledge_base_id = target_kb_id
             draft.knowledge_base_name = kb_name
             draft.draft_json = review.model_dump()
+            await session.execute(
+                update(IngestionJobModel)
+                .where(IngestionJobModel.draft_id == draft_id)
+                .values(
+                    stage="已发布",
+                    knowledge_base_id=target_kb_id,
+                    knowledge_base_name=kb_name,
+                    draft_id=None,
+                )
+            )
 
     return {
         "knowledge_base_id": target_kb_id,
@@ -1013,14 +1033,24 @@ async def update_knowledge_base_atomically(
 
 
 async def discard_draft(db_manager: DatabaseManager, draft_id: str) -> bool:
-    """Delete a draft and safely drop only its own staged upload tables in dw."""
+    """Delete a draft, its linked upload jobs, and only its own staged tables in dw."""
     staging_tables: list[str] = []
+    file_paths: list[str] = []
     async with db_manager.session() as session:
         async with session.begin():
             draft = await session.get(IngestionDraftModel, draft_id)
             if draft is None:
                 return False
             staging_tables = list(draft.staging_tables_json or [])
+            job_rows = (
+                await session.execute(
+                    select(IngestionJobModel).where(IngestionJobModel.draft_id == draft_id)
+                )
+            ).scalars().all()
+            file_paths = [j.file_path for j in job_rows if j.file_path]
+            await session.execute(
+                delete(IngestionJobModel).where(IngestionJobModel.draft_id == draft_id)
+            )
             await session.delete(draft)
 
     if staging_tables:
@@ -1029,12 +1059,19 @@ async def discard_draft(db_manager: DatabaseManager, draft_id: str) -> bool:
                 safe_name = validate_identifier(str(tbl_name))
                 await conn.execute(text(f'DROP TABLE IF EXISTS dw."{safe_name}" CASCADE'))
 
+    for fp in file_paths:
+        try:
+            Path(fp).unlink(missing_ok=True)
+        except OSError:
+            pass
+
     return True
 
 
 async def delete_knowledge_base(db_manager: DatabaseManager, kb_id: str) -> bool:
-    """Delete a knowledge base and drop only physical dw tables created via file upload."""
+    """Delete a knowledge base, its linked drafts/jobs, and upload-managed physical dw tables."""
     managed_tables: list[str] = []
+    file_paths: list[str] = []
     async with db_manager.session() as session:
         async with session.begin():
             kb = await session.get(KnowledgeBaseModel, kb_id)
@@ -1048,6 +1085,30 @@ async def delete_knowledge_base(db_manager: DatabaseManager, kb_id: str) -> bool
             for tbl in tbl_rows:
                 if (tbl.profile_json or {}).get("managed_upload") is True:
                     managed_tables.append(tbl.name)
+            draft_ids = list(
+                (
+                    await session.execute(
+                        select(IngestionDraftModel.id).where(
+                            IngestionDraftModel.knowledge_base_id == kb_id
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            job_filter = (
+                or_(
+                    IngestionJobModel.knowledge_base_id == kb_id,
+                    IngestionJobModel.draft_id.in_(draft_ids),
+                )
+                if draft_ids
+                else (IngestionJobModel.knowledge_base_id == kb_id)
+            )
+            job_rows = (
+                await session.execute(select(IngestionJobModel).where(job_filter))
+            ).scalars().all()
+            file_paths = [j.file_path for j in job_rows if j.file_path]
+            await session.execute(delete(IngestionJobModel).where(job_filter))
             await session.execute(
                 delete(IngestionDraftModel).where(
                     IngestionDraftModel.knowledge_base_id == kb_id
@@ -1060,5 +1121,11 @@ async def delete_knowledge_base(db_manager: DatabaseManager, kb_id: str) -> bool
             for tbl_name in managed_tables:
                 safe_name = validate_identifier(tbl_name)
                 await conn.execute(text(f'DROP TABLE IF EXISTS dw."{safe_name}" CASCADE'))
+
+    for fp in file_paths:
+        try:
+            Path(fp).unlink(missing_ok=True)
+        except OSError:
+            pass
 
     return True

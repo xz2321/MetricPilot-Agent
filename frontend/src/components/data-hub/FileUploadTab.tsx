@@ -1,28 +1,51 @@
-import { useEffect, useState } from "react";
-import { FileSpreadsheet, Loader2, RefreshCw, Upload } from "lucide-react";
-import { fetchJobs, retryJob, uploadDataFile } from "../../lib/api";
+import { useEffect, useRef, useState } from "react";
+import { FileSpreadsheet, Loader2, RefreshCw, Trash2, Upload } from "lucide-react";
+import { clearJobs, deleteJob, fetchJobs, retryJob, uploadDataFile } from "../../lib/api";
 import type { IngestionJob, KnowledgeBaseSummary } from "../../types/api";
 
 interface FileUploadTabProps {
   knowledgeBases: KnowledgeBaseSummary[];
   onOpenDraft: (draftId: string) => void;
+  onJobsChanged?: () => void;
 }
 
-export function FileUploadTab({ knowledgeBases, onOpenDraft }: FileUploadTabProps) {
+export function FileUploadTab({
+  knowledgeBases,
+  onOpenDraft,
+  onJobsChanged,
+}: FileUploadTabProps) {
   const [targetKbId, setTargetKbId] = useState("");
   const [kbName, setKbName] = useState("");
   const [uploading, setUploading] = useState(false);
+  const [clearing, setClearing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [jobs, setJobs] = useState<IngestionJob[]>([]);
+  const [selectedJobIds, setSelectedJobIds] = useState<string[]>([]);
+  const prevDraftIdsRef = useRef<string>("");
 
   const localKbs = knowledgeBases.filter(
     (kb) => !kb.datasource_kind || kb.datasource_kind === "local_dw"
   );
 
-  const loadJobs = async () => {
+  const loadJobs = async (forceNotify = false) => {
     try {
       const list = await fetchJobs();
       setJobs(list);
+      const validIds = new Set(
+        list
+          .filter((j) => j.status !== "queued" && j.status !== "running")
+          .map((j) => j.id)
+      );
+      setSelectedJobIds((prev) => prev.filter((id) => validIds.has(id)));
+      const nextKey = list
+        .filter((j) => j.status === "succeeded" && j.draft_id)
+        .map((j) => j.draft_id as string)
+        .sort()
+        .join(",");
+      if (forceNotify || nextKey !== prevDraftIdsRef.current) {
+        prevDraftIdsRef.current = nextKey;
+        onJobsChanged?.();
+      }
     } catch {
       // ignore background poll errors
     }
@@ -69,6 +92,86 @@ export function FileUploadTab({ knowledgeBases, onOpenDraft }: FileUploadTabProp
       await loadJobs();
     } catch (err) {
       setError(err instanceof Error ? err.message : "重试失败");
+    }
+  };
+
+  const handleDelete = async (job: IngestionJob) => {
+    if (!window.confirm(`确认删除导入记录「${job.filename}」？若关联未发布草稿也会一并清理。`)) {
+      return;
+    }
+    setError(null);
+    try {
+      await deleteJob(job.id);
+      await loadJobs();
+      onJobsChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "删除失败");
+    }
+  };
+
+  const deletableJobs = jobs.filter(
+    (j) => j.status !== "queued" && j.status !== "running"
+  );
+  const deletableCount = deletableJobs.length;
+  const allJobsSelected =
+    deletableCount > 0 && selectedJobIds.length === deletableCount;
+  const someJobsSelected = selectedJobIds.length > 0 && !allJobsSelected;
+
+  const toggleJobSelect = (jobId: string) => {
+    setSelectedJobIds((prev) =>
+      prev.includes(jobId) ? prev.filter((id) => id !== jobId) : [...prev, jobId]
+    );
+  };
+
+  const handleToggleAllJobs = () => {
+    if (allJobsSelected) {
+      setSelectedJobIds([]);
+    } else {
+      setSelectedJobIds(deletableJobs.map((j) => j.id));
+    }
+  };
+
+  const handleDeleteSelected = async () => {
+    if (selectedJobIds.length === 0) return;
+    if (
+      !window.confirm(
+        `确认删除选中的 ${selectedJobIds.length} 条导入记录？未发布草稿与暂存表将同步清理。`
+      )
+    ) {
+      return;
+    }
+    setClearing(true);
+    setError(null);
+    try {
+      await Promise.all(selectedJobIds.map((id) => deleteJob(id)));
+      setSelectedJobIds([]);
+      await loadJobs(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "批量删除失败");
+    } finally {
+      setClearing(false);
+    }
+  };
+
+  const handleClearAll = async () => {
+    if (deletableCount === 0) return;
+    if (
+      !window.confirm(
+        `确认一键清空 ${deletableCount} 条导入记录？未发布草稿与暂存表将同步清理。`
+      )
+    ) {
+      return;
+    }
+    setClearing(true);
+    setError(null);
+    try {
+      await clearJobs();
+      await loadJobs();
+      onJobsChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "一键清空失败");
+    } finally {
+      setClearing(false);
     }
   };
 
@@ -144,16 +247,64 @@ export function FileUploadTab({ knowledgeBases, onOpenDraft }: FileUploadTabProp
       )}
 
       <div className="space-y-2">
-        <div className="flex items-center justify-between text-xs font-medium text-slate-600">
-          <span>近期导入任务</span>
-          <button
-            type="button"
-            onClick={() => void loadJobs()}
-            className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-800"
-          >
-            <RefreshCw className="h-3 w-3" />
-            刷新
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-600">
+          <div className="flex items-center gap-2.5">
+            {deletableCount > 0 && (
+              <label className="inline-flex cursor-pointer items-center gap-1.5 font-normal text-slate-600">
+                <input
+                  type="checkbox"
+                  checked={allJobsSelected}
+                  ref={(el) => {
+                    if (el) el.indeterminate = someJobsSelected;
+                  }}
+                  onChange={handleToggleAllJobs}
+                  className="cursor-pointer"
+                />
+                <span>全选</span>
+              </label>
+            )}
+            <span>近期导入任务</span>
+          </div>
+          <div className="flex items-center gap-2">
+            {selectedJobIds.length > 0 && (
+              <button
+                type="button"
+                disabled={clearing}
+                onClick={() => void handleDeleteSelected()}
+                className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-rose-500 disabled:opacity-50"
+              >
+                {clearing ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Trash2 className="h-3 w-3" />
+                )}
+                删除所选 ({selectedJobIds.length})
+              </button>
+            )}
+            {deletableCount > 0 && (
+              <button
+                type="button"
+                disabled={clearing}
+                onClick={() => void handleClearAll()}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-rose-600 transition hover:bg-rose-50 disabled:opacity-50"
+              >
+                {clearing ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Trash2 className="h-3 w-3" />
+                )}
+                一键清空 ({deletableCount})
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void loadJobs(true)}
+              className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-800"
+            >
+              <RefreshCw className="h-3 w-3" />
+              刷新
+            </button>
+          </div>
         </div>
 
         {jobs.length === 0 ? (
@@ -162,13 +313,28 @@ export function FileUploadTab({ knowledgeBases, onOpenDraft }: FileUploadTabProp
           </div>
         ) : (
           <div className="space-y-2">
-            {jobs.map((job) => (
+            {jobs.map((job) => {
+              const canDelete = job.status !== "queued" && job.status !== "running";
+              const isSelected = canDelete && selectedJobIds.includes(job.id);
+              return (
               <div
                 key={job.id}
-                className="rounded-xl border border-slate-200 bg-white p-3.5"
+                className={`rounded-xl border p-3.5 transition ${
+                  isSelected
+                    ? "border-rose-300 bg-rose-50/30"
+                    : "border-slate-200 bg-white"
+                }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      disabled={!canDelete}
+                      checked={isSelected}
+                      onChange={() => toggleJobSelect(job.id)}
+                      aria-label={`勾选导入记录 ${job.filename}`}
+                      className="cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+                    />
                     <FileSpreadsheet className="h-4 w-4 text-indigo-600" />
                     <span className="text-xs font-semibold text-slate-900">
                       {job.filename}
@@ -205,6 +371,17 @@ export function FileUploadTab({ knowledgeBases, onOpenDraft }: FileUploadTabProp
                         审核并发布
                       </button>
                     )}
+                    {job.status !== "queued" && job.status !== "running" && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDelete(job)}
+                        title="删除导入记录"
+                        aria-label="删除导入记录"
+                        className="rounded-lg border border-slate-200 p-1.5 text-slate-400 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -226,7 +403,8 @@ export function FileUploadTab({ knowledgeBases, onOpenDraft }: FileUploadTabProp
                   </div>
                 )}
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

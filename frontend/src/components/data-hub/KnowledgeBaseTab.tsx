@@ -1,16 +1,22 @@
 import { useState } from "react";
-import { Check, Pencil, SlidersHorizontal, Trash2, X } from "lucide-react";
-import { deleteKnowledgeBase, renameKnowledgeBase } from "../../lib/api";
+import { Check, Globe, Lock, Pencil, SlidersHorizontal, Trash2, X } from "lucide-react";
+import {
+  deleteKnowledgeBase,
+  renameKnowledgeBase,
+  updateKbVisibility,
+} from "../../lib/api";
 import type { KnowledgeBaseSummary } from "../../types/api";
 
 interface KnowledgeBaseTabProps {
   knowledgeBases: KnowledgeBaseSummary[];
+  isAdmin?: boolean;
   onRefresh: () => Promise<void>;
   onEditKb: (kbId: string) => void;
 }
 
 export function KnowledgeBaseTab({
   knowledgeBases,
+  isAdmin = false,
   onRefresh,
   onEditKb,
 }: KnowledgeBaseTabProps) {
@@ -46,6 +52,20 @@ export function KnowledgeBaseTab({
       await onRefresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "删除失败");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleToggleVisibility = async (kb: KnowledgeBaseSummary) => {
+    const nextVis = kb.visibility === "public" ? "private" : "public";
+    setBusyId(kb.id);
+    setError(null);
+    try {
+      await updateKbVisibility(kb.id, nextVis);
+      await onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "切换可见性失败");
     } finally {
       setBusyId(null);
     }
@@ -97,7 +117,7 @@ export function KnowledgeBaseTab({
                         </button>
                       </div>
                     ) : (
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="text-sm font-semibold text-slate-900">
                           {kb.name}
                         </span>
@@ -107,6 +127,30 @@ export function KnowledgeBaseTab({
                         <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
                           {kb.table_count} 张表
                         </span>
+                        <span
+                          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                            kb.visibility === "public"
+                              ? "bg-emerald-50 text-emerald-700"
+                              : "bg-amber-50 text-amber-700"
+                          }`}
+                        >
+                          {kb.visibility === "public" ? (
+                            <>
+                              <Globe className="h-2.5 w-2.5" />
+                              公共
+                            </>
+                          ) : (
+                            <>
+                              <Lock className="h-2.5 w-2.5" />
+                              私有
+                            </>
+                          )}
+                        </span>
+                        {kb.owner_name && (
+                          <span className="text-[11px] text-slate-400">
+                            所有者：{kb.owner_name}
+                          </span>
+                        )}
                       </div>
                     )}
                     <p className="mt-1 text-xs text-slate-500">
@@ -124,38 +168,71 @@ export function KnowledgeBaseTab({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={busyId === kb.id}
-                      onClick={() => onEditKb(kb.id)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50/70 px-2 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100"
-                      title="编辑表、字段与指标"
-                    >
-                      <SlidersHorizontal className="h-3 w-3" />
-                      编辑表与指标
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busyId === kb.id}
-                      onClick={() => {
-                        setEditingId(kb.id);
-                        setDraftName(kb.name);
-                      }}
-                      className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-50 hover:text-slate-800"
-                      title="重命名"
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busyId === kb.id}
-                      onClick={() => void handleDelete(kb)}
-                      className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
-                      title="删除知识库"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        disabled={busyId === kb.id}
+                        onClick={() => void handleToggleVisibility(kb)}
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+                          kb.visibility === "public"
+                            ? "border-amber-200 bg-amber-50/70 text-amber-700 hover:bg-amber-100"
+                            : "border-emerald-200 bg-emerald-50/70 text-emerald-700 hover:bg-emerald-100"
+                        }`}
+                        title={kb.visibility === "public" ? "设为仅自己/管理员可见" : "设为全员可读"}
+                      >
+                        {kb.visibility === "public" ? (
+                          <>
+                            <Lock className="h-3 w-3" />
+                            设为私有
+                          </>
+                        ) : (
+                          <>
+                            <Globe className="h-3 w-3" />
+                            设为公共
+                          </>
+                        )}
+                      </button>
+                    )}
+                    {kb.can_edit !== false ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={busyId === kb.id}
+                          onClick={() => onEditKb(kb.id)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50/70 px-2 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100"
+                          title="编辑表、字段与指标"
+                        >
+                          <SlidersHorizontal className="h-3 w-3" />
+                          编辑表与指标
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyId === kb.id}
+                          onClick={() => {
+                            setEditingId(kb.id);
+                            setDraftName(kb.name);
+                          }}
+                          className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-50 hover:text-slate-800"
+                          title="重命名"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyId === kb.id}
+                          onClick={() => void handleDelete(kb)}
+                          className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
+                          title="删除知识库"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </>
+                    ) : (
+                      <span className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] text-slate-500">
+                        只读公共库
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>

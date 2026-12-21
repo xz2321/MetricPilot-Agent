@@ -676,13 +676,24 @@ async def _build_insufficient_notice_payload(
     alt_fn = getattr(runtime.context["retriever"], "find_alternative_kbs", None)
     if callable(alt_fn):
         try:
-            suggested_kbs = list(
-                await alt_fn(
-                    exclude_kb_id=state["knowledge_base_id"],
-                    query=state["query"],
-                    missing_concepts=list(state.get("missing_concepts") or []),
+            try:
+                suggested_kbs = list(
+                    await alt_fn(
+                        exclude_kb_id=state["knowledge_base_id"],
+                        query=state["query"],
+                        missing_concepts=list(state.get("missing_concepts") or []),
+                        user_id=state.get("user_id"),
+                        is_admin=bool(state.get("is_admin", False)),
+                    )
                 )
-            )
+            except TypeError:
+                suggested_kbs = list(
+                    await alt_fn(
+                        exclude_kb_id=state["knowledge_base_id"],
+                        query=state["query"],
+                        missing_concepts=list(state.get("missing_concepts") or []),
+                    )
+                )
         except Exception as exc:
             logger.warning("cross_kb_probe_skipped", error=str(exc))
             suggested_kbs = []

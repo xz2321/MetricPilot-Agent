@@ -28,6 +28,9 @@ MetricPilot-Agent 是一套从零构建的企业级智能数据分析与问数�
 - **全链路容错与友好告警体系**：Embedding 服务异常或超时时自动降级为 PostgreSQL 关键词 `ILIKE` + `pg_trgm` 枚举检索（小/中库兜底全表加载）并在前端醒目提示；大模型 `401 / 402 / 403 / 429` 致命接口错误统一分类、立即早停并推送清晰中文告警（杜绝无效重试与占位兜底文案）；外部 PostgreSQL / MySQL 连接配置 10s 超时、连接/认证/权限/SSL/查询超时故障自动脱敏转为中文提示且零无效 SQL 重写；前端配备顶层 React `ErrorBoundary` 防白屏与长流 SSE 断连一键恢复（`重新拉取会话结果` / `重新提问`）。
 - **双向 MCP（`mcp 2.x`）**：内置 SSRF 防护的 MCP 客户端供智能体调用外部工具；同时通过 `MCPServer` 在 `/mcp` 暴露 `list_knowledge_bases`、`query_data`、`analyze_question` 工具与 `kb://{kb_id}/schema` 只读资源。
 - **多方言 SQL 安全护栏**：基于 `sqlglot` AST 校验（支持 `postgres` / `mysql`），仅允许单条只读 `SELECT` / CTE / 集合查询，拦截 DML/DDL/危险系统函数，强制 Schema 与知识库表白名单、行数 `LIMIT` 上限与只读事务超时保护。
+- **多用户 RBAC 隔离与管理员后台**：内置零依赖 `scrypt` 密码哈希 + HS256 JWT（支持 `token_version` 改密/重置密码即时踢下线）与滑动窗口防爆破限流（可配置 `TRUST_PROXY_HEADERS`）；知识库 / 会话 / 报表 / 导入任务 / 草稿全面支持 `owner_id` 与 `public`/`private` 隔离；管理员后台提供用户管理、全局 **「查询审计日志」**（统计、耗时与 SQL 预览筛选）以及 **「MCP 工具」** 集中下发。
+- **加密多 MCP 管理与细粒度工具授权**：外部 MCP Token 通过 `build_secret_box` 对称加密存储，支持公共下发 + 个人私有、单工具独立勾选与 `mcp_tool_overrides` 白名单交集、多服务 ReAct 冲突消歧路由；对外 `/mcp` 服务端仅暴露 `public` 知识库，并支持可选 `MCP_SERVER_API_KEY` Bearer 鉴权。
+- **生产级安全加固与部署体验**：严格 CORS 域名白名单、外部数据库直连 SSRF 与平台自身库防护（`ALLOW_PRIVATE_EXTERNAL_DB`）、双语中英文表头/图表动态标签同步、防重叠高清宽幅导出 PNG、可收起侧边栏与待审核草稿红点角标、历史会话搜索/重命名/批量清理、前端 `manualChunks` + `React.lazy` 按需拆包（入口包 `125.84 kB`），以及根目录 `docker-compose.yml` 一键全栈启动（PostgreSQL + FastAPI + Nginx）。
 
 ---
 
@@ -142,22 +145,23 @@ metric-pilot/
 ├── backend/
 │   ├── pyproject.toml
 │   ├── src/metric_pilot/
-│   │   ├── config/          # Pydantic Settings + structlog 请求日志
-│   │   ├── security/        # Fernet SecretBox + 多方言 sqlglot AST 护栏
-│   │   ├── db/              # PG 引擎、ORM 模型、异步 Checkpointer、仓储与只读执行器
+│   │   ├── config/          # Pydantic Settings + structlog 请求日志 + 故障友好分类
+│   │   ├── security/        # scrypt/JWT (token_version)、SecretBox、限流器与多方言 sqlglot AST 护栏
+│   │   ├── db/              # PG 引擎、ORM 模型 (含用户/MCP/审计日志)、异步 Checkpointer、仓储与只读执行器
 │   │   ├── retrieval/       # 可插拔 Embedding + PG 混合检索 (pgvector + pg_trgm)
-│   │   ├── datasources/     # CSV/XLSX 解析器 + 外部 MySQL/PG 连接与执行器
+│   │   ├── datasources/     # CSV/XLSX 解析器 + SSRF 防护外部 MySQL/PG 连接与执行器
 │   │   ├── ingestion/       # Profiler 画像、LLM 增强、原子发布/编辑、异步任务队列
 │   │   ├── analytics/       # 确定性时序、跨期归因、异常诊断/数字核验、专业图表模板与有界动态绘图 (dynamic_charts)
 │   │   ├── tools/           # 内置时间工具与系统时间 Prompt 注入
 │   │   ├── mcp/             # SSRF 防护、MCP Client、MCPServer (/mcp)
 │   │   ├── agents/          # SQL Agent、Autonomous Analyst Agent、Report Agent、MCP ReAct、Orchestrator
-│   │   ├── api/             # FastAPI 路由（含 /api/reports 常用报表与零模型刷新）、SSE 与依赖注入
+│   │   ├── api/             # FastAPI 路由（含 /api/auth、/api/admin、/api/reports、CORS 与 MCP 鉴权中间件）
 │   │   └── scripts/         # 原创零售数据生成器 (seed_demo)、全链路评测 (evaluate)、自主体检评测 (eval_autonomous) 与图表评测 (eval_charts)
-│   └── tests/               # 单元测试与 API 冒烟测试 (142 cases)
-├── frontend/                # React 19 + TypeScript + Vite + Tailwind + ECharts（含 ReportDashboard 看板与共享视图构建器）
+│   └── tests/               # 单元测试、RBAC/MCP/安全加固与 API 冒烟测试 (158 cases)
+├── frontend/                # React 19 + TypeScript + Vite + Tailwind + ECharts（代码拆包、双语标签、管理后台）
 ├── docs/screenshots/        # README 系统效果展示截图
 ├── docker/                  # 单容器 pgvector/pg16 Compose 与扩展初始化 SQL
+├── docker-compose.yml       # 一键全栈部署编排（PostgreSQL + Backend + Frontend Nginx）
 ├── evals/                   # 12 题冒烟集 + 100/110 题基准 + 150 题完整评测集 (v3.0) + 自主体检评测集 + 12 题专业图表与动态兜底评测集 (charts_benchmark)
 ├── .env.example
 ├── LICENSE
@@ -185,6 +189,9 @@ cp .env.example .env
 - `LLM_API_KEY`、`LLM_MODEL`、`LLM_BASE_URL`：OpenAI 兼容强模型接口（默认 `deepseek-v4-pro`）
 - `LLM_FAST_MODEL`（可选，建议 `deepseek-chat`）：低延迟快模型，启用“快写强修 + 规划/摘要分层”提速；留空则自动复用 `LLM_MODEL`
 - `EMBEDDING_PROVIDER`：支持 `tei`、`openai_compatible`（如阿里云百炼 `text-embedding-v4`）或无外部模型依赖的 `deterministic`
+- 安全与生产配置（可选，详见 `.env.example`）：`JWT_SECRET_KEY`、`DEFAULT_ADMIN_USERNAME` / `DEFAULT_ADMIN_PASSWORD`、`CORS_ALLOWED_ORIGINS`、`MCP_SERVER_API_KEY`、`TRUST_PROXY_HEADERS`、`ALLOW_PRIVATE_EXTERNAL_DB` 与限流窗口参数
+
+> 如需一键拉起全栈（PostgreSQL + 后端 + 前端 Nginx），可直接执行：`docker compose up -d --build`（默认访问 `http://127.0.0.1:8080`）。
 
 ### 3. 启动 PostgreSQL（`pgvector` + `pg_trgm`）
 
@@ -262,7 +269,7 @@ uv run python -m metric_pilot.scripts.eval_charts --base-url http://127.0.0.1:80
 uv run python -m metric_pilot.scripts.evaluate --in-process --embedding-provider deterministic --ids agg_total_gmv_orders hitl_vague_request refusal_logistics
 ```
 
-> **150 题全链路实测基准**（`retail_demo`，DeepSeek + Qwen `text-embedding-v4`，全量 150 题端到端实测）：综合通过率 **99.3%（149/150）**，SQL 执行成功率 **100%**，结果集精确匹配率 **99.0%**，图表 / 归因 / HITL 追问 / 时间工具 / 拒答 / 时间越界 / 部分交付准确率均 **100%**；**14/15 大类达 100%**，P50 中位耗时 **4.32s**，并配套 **142 条 pytest 自动化测试**。
+> **150 题全链路实测基准**（`retail_demo`，DeepSeek + Qwen `text-embedding-v4`，全量 150 题端到端实测）：综合通过率 **99.3%（149/150）**，SQL 执行成功率 **100%**，结果集精确匹配率 **99.0%**，图表 / 归因 / HITL 追问 / 时间工具 / 拒答 / 时间越界 / 部分交付准确率均 **100%**；**14/15 大类达 100%**，P50 中位耗时 **4.32s**，并配套 **158 条 pytest 自动化测试**。
 > **AI 自主经营体检评测基准**（`evals/autonomous_benchmark.json`，3 大端到端场景实测，强制校验 `checked_numbers > 0` 防兜底假满分）：综合通过率 **100%（3/3）**，埋点异常召回均值 **91.7%**，24/24 张自主取数与多跳反思卡片 SQL 执行成功率 **100%**，报告数字防幻觉忠实度平均 **99.0%**（`282/285`，最高 `100%`）。
 > **专业图表与动态兜底评测基准**（`evals/charts_benchmark.json`，12 题端到端实测）：综合通过率 **100%（12/12）**——Tier 1 确定性专业模板（热力/散点/漏斗/帕累托/堆叠/水平条形）**6/6（100%）**，Tier 2 有界动态绘图（雷达/桑基/玫瑰/单行仪表盘）安全与数值溯源校验 **4/4（100%）**，Tier 3 缺失 GeoJSON/单值防误绘优雅降级 **2/2（100%）**，P50 中位耗时 **4.41s**。
 > **三套独立评测合计**：**164 / 165（99.4%）**。

@@ -8,6 +8,7 @@ import {
   RefreshCw,
   Wrench,
 } from "lucide-react";
+import { formatBilingualLabel } from "../lib/labels";
 import type { AgentStepEvent, ToolTraceItem } from "../types/api";
 
 interface AgentStepRailProps {
@@ -208,7 +209,7 @@ export function AgentStepRail({
                   <div className="flex shrink-0 items-center gap-1">
                     {g.intent && (
                       <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] text-indigo-700">
-                        {g.intent}
+                        {formatBilingualLabel(g.intent)}
                       </span>
                     )}
                     <span className="text-[10px] text-slate-400">{g.items.length}步</span>
@@ -250,7 +251,7 @@ export function AgentStepRail({
                     )}
                     {s.intent && (
                       <span className="ml-1.5 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] text-indigo-700">
-                        {s.intent}
+                        {formatBilingualLabel(s.intent)}
                       </span>
                     )}
                     {s.model_tier && (

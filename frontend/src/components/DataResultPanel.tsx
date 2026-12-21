@@ -15,6 +15,7 @@ import {
   type ChartViewMode,
 } from "../lib/chartBuilder";
 import { exportRowsToCsv, formatCellValue, isNumericValue } from "../lib/format";
+import { splitBilingualLabel } from "../lib/labels";
 import type { ChartPayload, ResultPayload, SqlEntry } from "../types/api";
 import { EChartsCanvas } from "./EChartsCanvas";
 
@@ -247,6 +248,7 @@ export function DataResultPanel({
                     {currentResult.columns.map((col) => {
                       const numericCol =
                         sortedRows.length > 0 && isNumericValue(sortedRows[0][col]);
+                      const { zh, raw } = splitBilingualLabel(col);
                       return (
                         <th
                           key={col}
@@ -256,8 +258,17 @@ export function DataResultPanel({
                           }`}
                         >
                           <span className="inline-flex items-center gap-1">
-                            {col}
-                            <ArrowDownUp className="h-3 w-3 text-slate-400" />
+                            {zh ? (
+                              <span className="leading-tight">
+                                <span className="block font-semibold text-slate-800">{zh}</span>
+                                <span className="block font-mono text-[10px] font-normal text-slate-400">
+                                  {raw}
+                                </span>
+                              </span>
+                            ) : (
+                              raw
+                            )}
+                            <ArrowDownUp className="h-3 w-3 shrink-0 text-slate-400" />
                           </span>
                         </th>
                       );

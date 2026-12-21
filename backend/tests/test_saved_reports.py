@@ -5,8 +5,9 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi.testclient import TestClient
+from test_api_smoke import TEST_ADMIN
 
-from metric_pilot.api.dependencies import get_db_manager, get_llm
+from metric_pilot.api.dependencies import get_current_user, get_db_manager, get_llm
 from metric_pilot.api.main import create_app
 from metric_pilot.api.routers import reports as reports_router_mod
 from metric_pilot.db.models import KnowledgeBaseModel, SavedReportModel
@@ -142,6 +143,8 @@ def _build_client(monkeypatch: Any) -> tuple[TestClient, _FakeDbManager, _FakeQu
         schema_name="dw",
         datasource_kind="local_dw",
         allowed_tables={"fact_orders"},
+        owner_id="user_admin",
+        visibility="public",
     )
 
     async def _fake_get_scope(self: MetadataRepository, kb_id: str) -> KnowledgeBaseScope | None:
@@ -156,6 +159,7 @@ def _build_client(monkeypatch: Any) -> tuple[TestClient, _FakeDbManager, _FakeQu
 
     app = create_app()
     app.dependency_overrides[get_db_manager] = lambda: fake_db
+    app.dependency_overrides[get_current_user] = lambda: TEST_ADMIN
     app.dependency_overrides[get_llm] = lambda: _BoomLLM()
     return TestClient(app, raise_server_exceptions=False), fake_db, fake_exec
 

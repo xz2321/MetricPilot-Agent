@@ -1,13 +1,17 @@
 """FastAPI application entrypoint, lifespan management, and MCP mounting."""
 
+import hmac
 import uuid
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from metric_pilot.agents.llm import create_chat_model, create_fast_chat_model
 from metric_pilot.agents.orchestrator import build_orchestrator_graph, make_sql_runner
+from metric_pilot.api.routers.admin import admin_router
+from metric_pilot.api.routers.auth import auth_router
 from metric_pilot.api.routers.chat import chat_router
 from metric_pilot.api.routers.health import health_router
 from metric_pilot.api.routers.ingestion import datasource_router, ingestion_router
@@ -15,14 +19,39 @@ from metric_pilot.api.routers.knowledge_bases import kb_router
 from metric_pilot.api.routers.mcp import mcp_router
 from metric_pilot.api.routers.reports import reports_router
 from metric_pilot.config.logging import configure_logging, request_id_var
-from metric_pilot.config.settings import get_settings
+from metric_pilot.config.settings import Settings, get_settings
 from metric_pilot.datasources.external_db import ExternalDbConnector
+from metric_pilot.db.bootstrap import ensure_default_admin_and_backfill
 from metric_pilot.db.checkpointer import PostgresCheckpointSaver
 from metric_pilot.db.engine import DatabaseManager
 from metric_pilot.ingestion.job_runner import IngestionJobRunner
 from metric_pilot.mcp.client import McpClientManager
 from metric_pilot.mcp.server import configure_mcp_runtime, create_mcp_server
 from metric_pilot.retrieval.embeddings import create_embedding_provider
+
+_DEFAULT_CORS_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:5174",
+    "http://127.0.0.1:5174",
+    "http://localhost:5175",
+    "http://127.0.0.1:5175",
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
+]
+
+
+def _parse_cors_origins(settings: Settings) -> list[str]:
+    """Return an explicit CORS origin whitelist (never wildcard with credentials)."""
+    raw = (settings.cors_allowed_origins or "").strip()
+    if not raw:
+        return list(_DEFAULT_CORS_ORIGINS)
+    origins = [
+        item.strip().rstrip("/")
+        for item in raw.split(",")
+        if item.strip() and item.strip() != "*"
+    ]
+    return origins or list(_DEFAULT_CORS_ORIGINS)
 
 
 def create_app() -> FastAPI:
@@ -39,6 +68,7 @@ def create_app() -> FastAPI:
         db_manager.init()
         try:
             await db_manager.init_schema()
+            await ensure_default_admin_and_backfill(db_manager, settings)
         except Exception:
             # Allow test environments without live PostgreSQL to still boot FastAPI TestClient
             pass
@@ -90,13 +120,31 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
+    cors_origins = _parse_cors_origins(get_settings())
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=cors_origins,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Request-ID", "Accept"],
     )
+
+    @application.middleware("http")
+    async def protect_mcp_endpoint(request: Request, call_next):
+        path = request.url.path
+        if request.method != "OPTIONS" and (path == "/mcp" or path.startswith("/mcp/")):
+            runtime_settings = getattr(request.app.state, "settings", None) or get_settings()
+            expected_key = (getattr(runtime_settings, "mcp_server_api_key", "") or "").strip()
+            if expected_key:
+                auth_header = (request.headers.get("Authorization") or "").strip()
+                provided = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+                if not provided or not hmac.compare_digest(provided, expected_key):
+                    return JSONResponse(
+                        status_code=401,
+                        content={"detail": "MCP API Key 缺失或无效"},
+                        headers={"WWW-Authenticate": "Bearer"},
+                    )
+        return await call_next(request)
 
     @application.middleware("http")
     async def attach_request_id(request: Request, call_next):
@@ -110,6 +158,8 @@ def create_app() -> FastAPI:
             request_id_var.reset(token)
 
     application.include_router(health_router)
+    application.include_router(auth_router)
+    application.include_router(admin_router)
     application.include_router(kb_router)
     application.include_router(chat_router)
     application.include_router(mcp_router)

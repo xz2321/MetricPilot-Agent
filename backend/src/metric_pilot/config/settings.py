@@ -20,6 +20,17 @@ class Settings(BaseSettings):
 
     app_env: str = "development"
     app_secret_key: str = ""
+    jwt_secret_key: str = ""
+    jwt_expire_hours: int = 168
+    default_admin_username: str = "admin"
+    default_admin_password: str = "admin123456"
+    auth_rate_window_seconds: int = 300
+    auth_login_max_attempts: int = 10
+    auth_register_max_attempts: int = 10
+    cors_allowed_origins: str = ""
+    mcp_server_api_key: str = ""
+    trust_proxy_headers: bool = False
+    allow_private_external_db: bool = False
     database_url: str = (
         "postgresql+asyncpg://metricpilot:metricpilot123@localhost:5433/metricpilot"
     )

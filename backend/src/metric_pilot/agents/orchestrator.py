@@ -58,6 +58,8 @@ class OrchestratorState(TypedDict, total=False):
     knowledge_base_name: str
     catalog_summary: str
     conversation_history: list[dict[str, str]]
+    user_id: NotRequired[str]
+    is_admin: NotRequired[bool]
 
     mcp_config: dict[str, Any] | None
     enabled_mcp_tools: list[str]
@@ -95,7 +97,23 @@ class OrchestratorContext(TypedDict):
     fast_llm: NotRequired[BaseChatModel]
     sql_runner: SqlRunnerFn
     mcp_client: McpClientManager
+    mcp_configs: NotRequired[list[McpServerConfig]]
     max_clarification_rounds: int
+
+
+def _resolve_runtime_mcp_configs(
+    state: OrchestratorState, runtime: Runtime[OrchestratorContext]
+) -> list[McpServerConfig]:
+    """Resolve active MCP server configs from runtime context (preferred) or legacy state."""
+    ctx_configs = list(runtime.context.get("mcp_configs") or [])
+    if ctx_configs:
+        return [c for c in ctx_configs if c.enabled_tools]
+    mcp_raw = state.get("mcp_config")
+    if mcp_raw:
+        cfg = McpServerConfig.model_validate(mcp_raw)
+        if cfg.enabled_tools:
+            return [cfg]
+    return []
 
 
 def make_sql_runner(
@@ -129,6 +147,8 @@ def make_sql_runner(
                 dialect="mysql" if scope.dialect == "mysql" else "postgres",
                 allowed_tables=sorted(scope.allowed_tables),
                 allowed_schema=scope.schema_name,
+                user_id=state.get("user_id", ""),
+                is_admin=bool(state.get("is_admin", False)),
                 max_retries=settings.max_sql_retries,
                 retry_count=0,
             )
@@ -523,18 +543,14 @@ async def _try_mcp_fallback(
     runtime: Runtime[OrchestratorContext],
 ) -> dict[str, Any] | None:
     """Run a fast relevance gate and safely fall back to external MCP tools when DB lacks data."""
-    mcp_raw = state.get("mcp_config")
-    enabled_tools = list(state.get("enabled_mcp_tools") or [])
-    if not mcp_raw or not enabled_tools:
+    mcp_cfgs = _resolve_runtime_mcp_configs(state, runtime)
+    if not mcp_cfgs:
         return None
 
     writer = runtime.stream_writer
     fast_llm = runtime.context.get("fast_llm") or runtime.context["llm"]
     mcp_client = runtime.context["mcp_client"]
-    mcp_cfg = McpServerConfig.model_validate(mcp_raw)
-    enabled_set = set(mcp_cfg.enabled_tools) & set(enabled_tools)
-    if not enabled_set:
-        return None
+    state_enabled = set(state.get("enabled_mcp_tools") or [])
 
     gate_step = "评估外部 MCP 工具兜底"
     writer(
@@ -546,22 +562,29 @@ async def _try_mcp_fallback(
             "model_tier": "fast",
         }
     )
-    try:
-        all_tools = await mcp_client.list_tools(mcp_cfg)
-    except Exception as exc:
-        logger.warning("mcp_fallback_list_failed", error=str(exc))
-        writer(
-            {
-                "type": "agent_step",
-                "agent": "mcp_agent",
-                "step": gate_step,
-                "status": "done",
-                "model_tier": "fast",
-            }
-        )
-        return None
+    active_tools: list[dict[str, str]] = []
+    for cfg in mcp_cfgs:
+        allowed = set(cfg.enabled_tools)
+        if state_enabled:
+            allowed &= state_enabled
+        if not allowed:
+            continue
+        try:
+            all_tools = await mcp_client.list_tools(cfg)
+        except Exception as exc:
+            logger.warning("mcp_fallback_list_failed", server=cfg.name or cfg.url, error=str(exc))
+            continue
+        for t in all_tools:
+            if t.name in allowed:
+                active_tools.append(
+                    {
+                        "name": t.name,
+                        "description": f"[{cfg.name}] {t.description}"
+                        if cfg.name and len(mcp_cfgs) > 1
+                        else t.description,
+                    }
+                )
 
-    active_tools = [t for t in all_tools if t.name in enabled_set]
     if not active_tools:
         writer(
             {
@@ -583,10 +606,7 @@ async def _try_mcp_fallback(
                         query=query,
                         missing_reason=missing_reason,
                         missing_concepts=missing_concepts,
-                        tools=[
-                            {"name": t.name, "description": t.description}
-                            for t in active_tools
-                        ],
+                        tools=active_tools,
                     )
                 ),
             ]
@@ -613,7 +633,7 @@ async def _try_mcp_fallback(
 
     return await run_mcp_react_agent(
         query,
-        mcp_cfg,
+        mcp_cfgs,
         fast_llm,
         mcp_client,
         stream_writer=writer,
@@ -778,15 +798,13 @@ async def run_specialists_node(
         for sq in sub_queries[:3]:
             tasks.append(sql_runner(sq, state, writer))
 
-    run_mcp = (intent == "mcp_only" or state.get("use_mcp", False)) and state.get(
-        "mcp_config"
-    )
+    mcp_cfgs = _resolve_runtime_mcp_configs(state, runtime)
+    run_mcp = (intent == "mcp_only" or state.get("use_mcp", False)) and bool(mcp_cfgs)
     if run_mcp:
-        mcp_cfg = McpServerConfig.model_validate(state["mcp_config"])
         tasks.append(
             run_mcp_react_agent(
                 state.get("rewritten_query") or state["query"],
-                mcp_cfg,
+                mcp_cfgs,
                 llm,
                 mcp_client,
                 stream_writer=writer,

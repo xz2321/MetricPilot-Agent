@@ -110,14 +110,18 @@ def _format_dim_label(row: dict[str, Any], dim_cols: list[str]) -> str:
 
 
 def _axis_label_style(labels: list[str]) -> dict[str, Any]:
-    """Rotate dense or long X-axis labels without truncating text."""
+    """Rotate dense or long X-axis labels cleanly while preventing overlap."""
     max_len = max((len(lbl) for lbl in labels), default=0)
     if len(labels) >= 6 or max_len >= 8:
-        return {
-            "interval": 0,
-            "rotate": 22,
+        style: dict[str, Any] = {
+            "rotate": 38,
             "fontSize": 11,
+            "hideOverlap": True,
+            "margin": 10,
         }
+        if len(labels) <= 10:
+            style["interval"] = 0
+        return style
     return {}
 
 

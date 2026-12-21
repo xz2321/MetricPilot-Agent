@@ -23,6 +23,28 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from metric_pilot.db.base import Base
 
 
+class UserModel(Base):
+    """Registered user account supporting role-based access control."""
+
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    username: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    display_name: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    password_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False, default="user")
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    token_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
 class DataSourceModel(Base):
     """Registered analytical data source (local DW or external read-only DB)."""
 
@@ -35,6 +57,7 @@ class DataSourceModel(Base):
     schema_name: Mapped[str] = mapped_column(String(64), nullable=False, default="dw")
     connection_uri_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_read_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    owner_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -53,6 +76,10 @@ class KnowledgeBaseModel(Base):
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     datasource_id: Mapped[str] = mapped_column(
         String(64), ForeignKey("app.datasources.id", ondelete="RESTRICT"), nullable=False
+    )
+    owner_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    visibility: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="private", server_default="private"
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -188,6 +215,7 @@ class SessionModel(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     title: Mapped[str] = mapped_column(String(256), nullable=False, default="新会话")
     knowledge_base_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    owner_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -260,6 +288,7 @@ class IngestionDraftModel(Base):
     datasource_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     knowledge_base_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     knowledge_base_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    owner_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending_review")
     draft_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     staging_tables_json: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
@@ -282,6 +311,7 @@ class IngestionJobModel(Base):
     file_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
     knowledge_base_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     knowledge_base_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    owner_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued")
     stage: Mapped[str] = mapped_column(String(64), nullable=False, default="排队中")
     progress: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -304,6 +334,7 @@ class SavedReportModel(Base):
     knowledge_base_id: Mapped[str] = mapped_column(
         String(64), ForeignKey("app.knowledge_bases.id", ondelete="CASCADE"), index=True
     )
+    owner_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     title: Mapped[str] = mapped_column(String(256), nullable=False)
     subtitle: Mapped[str] = mapped_column(String(512), nullable=False, default="")
     scope_note: Mapped[str] = mapped_column(Text, nullable=False, default="")
@@ -316,4 +347,61 @@ class SavedReportModel(Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+class McpServerModel(Base):
+    """Persisted external MCP server with encrypted bearer token and public/private isolation."""
+
+    __tablename__ = "mcp_servers"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    url: Mapped[str] = mapped_column(String(512), nullable=False)
+    token_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    discovered_tools_json: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, default=list
+    )
+    enabled_tools_json: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list
+    )
+    is_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
+    owner_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    visibility: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="private", server_default="private"
+    )
+    last_discovered_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class QueryAuditLogModel(Base):
+    """Audit trail for every chat/NL2SQL execution supporting admin observability."""
+
+    __tablename__ = "query_audit_logs"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    username: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    knowledge_base_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="", index=True
+    )
+    session_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    mode: Mapped[str] = mapped_column(String(24), nullable=False, default="auto")
+    query_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    sql_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    sql_preview: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="ok")
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    elapsed_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
     )

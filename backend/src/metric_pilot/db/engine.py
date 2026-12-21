@@ -78,6 +78,36 @@ class DatabaseManager:
                     "ADD COLUMN IF NOT EXISTS knowledge_base_name VARCHAR(128)"
                 )
             )
+            for tbl in (
+                "app.datasources",
+                "app.knowledge_bases",
+                "app.sessions",
+                "app.saved_reports",
+                "app.ingestion_drafts",
+                "app.ingestion_jobs",
+            ):
+                await conn.execute(
+                    text(f"ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS owner_id VARCHAR(64)")
+                )
+                short_name = tbl.split(".")[1]
+                await conn.execute(
+                    text(
+                        f"CREATE INDEX IF NOT EXISTS idx_{short_name}_owner_id "
+                        f"ON {tbl} (owner_id)"
+                    )
+                )
+            await conn.execute(
+                text(
+                    "ALTER TABLE app.knowledge_bases "
+                    "ADD COLUMN IF NOT EXISTS visibility VARCHAR(16) NOT NULL DEFAULT 'private'"
+                )
+            )
+            await conn.execute(
+                text(
+                    "ALTER TABLE app.users "
+                    "ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 1"
+                )
+            )
             await conn.execute(
                 text(
                     "CREATE INDEX IF NOT EXISTS idx_metadata_vectors_embedding_hnsw "

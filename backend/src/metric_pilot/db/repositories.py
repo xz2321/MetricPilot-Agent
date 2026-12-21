@@ -1,22 +1,25 @@
 """Repositories for knowledge base metadata, sessions, and read-only SQL execution."""
 
+import re
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import delete, desc, select, text
+from sqlalchemy import delete, desc, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from metric_pilot.db.models import (
     CheckpointModel,
     CheckpointWriteModel,
+    ColumnMetaModel,
     KnowledgeBaseModel,
     MessageModel,
     MetricMetaModel,
     SessionModel,
     TableMetaModel,
+    UserModel,
 )
 from metric_pilot.security.sql_guard import build_safe_probe_sql, validate_identifier
 
@@ -34,6 +37,30 @@ class KnowledgeBaseScope:
     datasource_id: str = "local_retail_dw"
     datasource_kind: str = "local_dw"
     connection_uri_encrypted: str | None = None
+    owner_id: str | None = None
+    visibility: str = "private"
+
+
+def can_access_kb(
+    scope: KnowledgeBaseScope,
+    user_id: str | None,
+    is_admin: bool = False,
+) -> bool:
+    """Return True when the user can read/query the given knowledge base."""
+    if is_admin or scope.visibility == "public":
+        return True
+    return bool(user_id and scope.owner_id == user_id)
+
+
+def can_manage_kb(
+    scope: KnowledgeBaseScope,
+    user_id: str | None,
+    is_admin: bool = False,
+) -> bool:
+    """Return True when the user can edit, rename, append to, or delete the KB."""
+    if is_admin:
+        return True
+    return bool(user_id and scope.owner_id == user_id)
 
 
 def _serialize_value(value: Any) -> Any:
@@ -50,21 +77,46 @@ class MetadataRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
-    async def list_knowledge_bases(self) -> list[dict[str, Any]]:
-        """List all knowledge bases along with their table counts and datasource dialect."""
-        kbs = (
-            await self.session.execute(
-                select(KnowledgeBaseModel).order_by(KnowledgeBaseModel.created_at)
+    async def list_knowledge_bases(
+        self,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+        public_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        """List visible knowledge bases along with table counts, dialect, and ownership."""
+        stmt = select(KnowledgeBaseModel).order_by(KnowledgeBaseModel.created_at)
+        if public_only:
+            stmt = stmt.where(KnowledgeBaseModel.visibility == "public")
+        elif user_id is not None and not is_admin:
+            stmt = stmt.where(
+                or_(
+                    KnowledgeBaseModel.visibility == "public",
+                    KnowledgeBaseModel.owner_id == user_id,
+                )
             )
-        ).scalars().all()
+        kbs = (await self.session.execute(stmt)).scalars().all()
         tables = (await self.session.execute(select(TableMetaModel))).scalars().all()
         tables_by_kb: dict[str, list[TableMetaModel]] = {}
         for table in tables:
             tables_by_kb.setdefault(table.knowledge_base_id, []).append(table)
 
+        owner_ids = list({kb.owner_id for kb in kbs if kb.owner_id})
+        owner_names: dict[str, str] = {}
+        if owner_ids:
+            owner_rows = (
+                await self.session.execute(
+                    select(UserModel).where(UserModel.id.in_(owner_ids))
+                )
+            ).scalars().all()
+            owner_names = {u.id: (u.display_name or u.username) for u in owner_rows}
+
         items: list[dict[str, Any]] = []
         for kb in kbs:
             kb_tables = tables_by_kb.get(kb.id, [])
+            vis = "public" if getattr(kb, "visibility", "private") == "public" else "private"
+            owner_id = getattr(kb, "owner_id", None)
+            can_edit = bool(is_admin or (user_id and owner_id == user_id))
             items.append(
                 {
                     "id": kb.id,
@@ -75,6 +127,10 @@ class MetadataRepository:
                     "tables": [t.name for t in kb_tables],
                     "datasource_id": kb.datasource_id,
                     "datasource_kind": kb.datasource.kind,
+                    "owner_id": owner_id,
+                    "owner_name": owner_names.get(owner_id or "", ""),
+                    "visibility": vis,
+                    "can_edit": can_edit,
                 }
             )
         return items
@@ -105,6 +161,8 @@ class MetadataRepository:
             datasource_id=kb.datasource_id,
             datasource_kind=kb.datasource.kind,
             connection_uri_encrypted=kb.datasource.connection_uri_encrypted,
+            owner_id=getattr(kb, "owner_id", None),
+            visibility="public" if getattr(kb, "visibility", "private") == "public" else "private",
         )
 
     async def knowledge_base_name_exists(
@@ -149,12 +207,46 @@ class MetadataRepository:
                 .order_by(MetricMetaModel.name)
             )
         ).scalars().all()
+        columns = (
+            await self.session.execute(
+                select(ColumnMetaModel).where(ColumnMetaModel.knowledge_base_id == kb_id)
+            )
+        ).scalars().all()
+
+        cjk_re = re.compile(r"[\u4e00-\u9fff]")
+        desc_split_re = re.compile(r"[，。；：,.;:(（]")
+        column_labels: dict[str, str] = {}
+        for col in columns:
+            key = col.name.lower()
+            if key in column_labels:
+                continue
+            label: str | None = None
+            for alias in col.aliases or []:
+                s = str(alias or "").strip()
+                if s and len(s) <= 16 and cjk_re.search(s):
+                    label = s
+                    break
+            if label is None and col.description:
+                head = desc_split_re.split(col.description.strip(), 1)[0].strip()
+                if head and len(head) <= 18 and cjk_re.search(head):
+                    label = head
+            if label:
+                column_labels[key] = label
+
+        for m in metrics:
+            m_name = str(m.name or "").strip()
+            if m_name and cjk_re.search(m_name):
+                for alias in m.aliases or []:
+                    a = str(alias or "").strip().lower()
+                    if a and not cjk_re.search(a) and a not in column_labels:
+                        column_labels[a] = m_name
 
         return {
             "id": scope.id,
             "name": scope.name,
             "description": scope.description,
             "dialect": scope.dialect,
+            "column_labels": column_labels,
             "tables": [
                 {
                     "id": t.id,
@@ -182,9 +274,14 @@ class MetadataRepository:
         }
 
     async def ensure_session(
-        self, session_id: str | None, knowledge_base_id: str | None, title: str
+        self,
+        session_id: str | None,
+        knowledge_base_id: str | None,
+        title: str,
+        *,
+        owner_id: str | None = None,
     ) -> str:
-        """Create a new session if absent or update its timestamp."""
+        """Create a new session if absent or update its timestamp, enforcing ownership."""
         sid = session_id or uuid.uuid4().hex
         existing = (
             await self.session.execute(select(SessionModel).where(SessionModel.id == sid))
@@ -195,9 +292,15 @@ class MetadataRepository:
                     id=sid,
                     title=title[:80] or "新会话",
                     knowledge_base_id=knowledge_base_id,
+                    owner_id=owner_id,
                 )
             )
         else:
+            existing_owner = getattr(existing, "owner_id", None)
+            if owner_id is not None and existing_owner not in (None, owner_id):
+                raise PermissionError("无权访问他人的会话")
+            if existing_owner is None and owner_id is not None:
+                existing.owner_id = owner_id
             if knowledge_base_id:
                 existing.knowledge_base_id = knowledge_base_id
         await self.session.commit()
@@ -224,13 +327,14 @@ class MetadataRepository:
         await self.session.commit()
         return msg_id
 
-    async def list_sessions(self, limit: int = 50) -> list[dict[str, Any]]:
-        """List recent sessions ordered by latest update."""
-        rows = (
-            await self.session.execute(
-                select(SessionModel).order_by(desc(SessionModel.updated_at)).limit(limit)
-            )
-        ).scalars().all()
+    async def list_sessions(
+        self, limit: int = 50, *, owner_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        """List recent sessions ordered by latest update, scoped to owner when provided."""
+        stmt = select(SessionModel).order_by(desc(SessionModel.updated_at)).limit(limit)
+        if owner_id is not None:
+            stmt = stmt.where(SessionModel.owner_id == owner_id)
+        rows = (await self.session.execute(stmt)).scalars().all()
         return [
             {
                 "id": row.id,
@@ -242,13 +346,14 @@ class MetadataRepository:
             for row in rows
         ]
 
-    async def get_session_messages(self, session_id: str) -> dict[str, Any] | None:
-        """Fetch session metadata and ordered message turns."""
-        session_row = (
-            await self.session.execute(
-                select(SessionModel).where(SessionModel.id == session_id)
-            )
-        ).scalar_one_or_none()
+    async def get_session_messages(
+        self, session_id: str, *, owner_id: str | None = None
+    ) -> dict[str, Any] | None:
+        """Fetch session metadata and ordered message turns, enforcing ownership."""
+        stmt = select(SessionModel).where(SessionModel.id == session_id)
+        if owner_id is not None:
+            stmt = stmt.where(SessionModel.owner_id == owner_id)
+        session_row = (await self.session.execute(stmt)).scalar_one_or_none()
         if session_row is None:
             return None
 
@@ -291,13 +396,12 @@ class MetadataRepository:
         ).scalars().all()
         return [{"role": row.role, "content": row.content} for row in reversed(rows)]
 
-    async def delete_session(self, session_id: str) -> bool:
+    async def delete_session(self, session_id: str, *, owner_id: str | None = None) -> bool:
         """Delete a conversation session along with its messages and LangGraph checkpoints."""
-        session_row = (
-            await self.session.execute(
-                select(SessionModel).where(SessionModel.id == session_id)
-            )
-        ).scalar_one_or_none()
+        stmt = select(SessionModel).where(SessionModel.id == session_id)
+        if owner_id is not None:
+            stmt = stmt.where(SessionModel.owner_id == owner_id)
+        session_row = (await self.session.execute(stmt)).scalar_one_or_none()
         if session_row is None:
             return False
 
@@ -313,6 +417,51 @@ class MetadataRepository:
         await self.session.delete(session_row)
         await self.session.commit()
         return True
+
+    async def rename_session(
+        self, session_id: str, new_title: str, *, owner_id: str | None = None
+    ) -> bool:
+        """Rename a conversation session owned by owner_id."""
+        stmt = select(SessionModel).where(SessionModel.id == session_id)
+        if owner_id is not None:
+            stmt = stmt.where(SessionModel.owner_id == owner_id)
+        session_row = (await self.session.execute(stmt)).scalar_one_or_none()
+        if session_row is None:
+            return False
+        session_row.title = new_title.strip()[:120]
+        await self.session.commit()
+        return True
+
+    async def delete_sessions_bulk(
+        self,
+        *,
+        owner_id: str,
+        session_ids: list[str] | None = None,
+    ) -> int:
+        """Delete multiple or all sessions owned by owner_id along with messages/checkpoints."""
+        stmt = select(SessionModel.id).where(SessionModel.owner_id == owner_id)
+        if session_ids is not None:
+            cleaned = [sid.strip() for sid in session_ids if sid and sid.strip()]
+            if not cleaned:
+                return 0
+            stmt = stmt.where(SessionModel.id.in_(cleaned))
+        target_ids = list((await self.session.execute(stmt)).scalars().all())
+        if not target_ids:
+            return 0
+        await self.session.execute(
+            delete(CheckpointWriteModel).where(CheckpointWriteModel.thread_id.in_(target_ids))
+        )
+        await self.session.execute(
+            delete(CheckpointModel).where(CheckpointModel.thread_id.in_(target_ids))
+        )
+        await self.session.execute(
+            delete(MessageModel).where(MessageModel.session_id.in_(target_ids))
+        )
+        await self.session.execute(
+            delete(SessionModel).where(SessionModel.id.in_(target_ids))
+        )
+        await self.session.commit()
+        return len(target_ids)
 
 
 class QueryExecutor:

@@ -7,7 +7,7 @@ from typing import Any
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import MemorySaver
-from test_api_smoke import FakeDbManager, FakeMetadataRepo, _collect_sse
+from test_api_smoke import TEST_ADMIN, FakeDbManager, FakeMetadataRepo, _collect_sse
 from test_mcp_security_and_client import FakeMcpClient
 
 from metric_pilot.agents.autonomous_agent import (
@@ -22,6 +22,7 @@ from metric_pilot.analytics.diagnostics import (
     verify_diagnosis_fidelity,
 )
 from metric_pilot.api.dependencies import (
+    get_current_user,
     get_db_manager,
     get_fast_llm,
     get_llm,
@@ -356,6 +357,7 @@ def test_api_chat_autonomous_mode_with_empty_query_and_persistence():
     runner, _ = _fake_sql_runner()
 
     test_app.dependency_overrides[get_db_manager] = lambda: FakeDbManager()
+    test_app.dependency_overrides[get_current_user] = lambda: TEST_ADMIN
     test_app.dependency_overrides[get_metadata_repository] = lambda: repo
     test_app.dependency_overrides[get_orchestrator_graph] = lambda: graph
     test_app.dependency_overrides[get_sql_runner] = lambda: runner

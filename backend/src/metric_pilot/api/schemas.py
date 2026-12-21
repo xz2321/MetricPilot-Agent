@@ -28,6 +28,10 @@ class KnowledgeBaseSummary(BaseModel):
     tables: list[str] = Field(default_factory=list)
     datasource_id: str = "local_retail_dw"
     datasource_kind: str = "local_dw"
+    owner_id: str | None = None
+    owner_name: str = ""
+    visibility: str = "private"
+    can_edit: bool = False
 
 
 class ChatRequest(BaseModel):
@@ -39,6 +43,8 @@ class ChatRequest(BaseModel):
     resume_input: str | None = Field(default=None, max_length=2000)
     mode: Literal["auto", "report", "autonomous"] = "auto"
     mcp_server: McpServerConfig | None = None
+    mcp_server_ids: list[str] = Field(default_factory=list)
+    mcp_tool_overrides: dict[str, list[str]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _validate_query_or_resume(self) -> "ChatRequest":

@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import MemorySaver
-from test_api_smoke import FakeDbManager, FakeMetadataRepo, _collect_sse
+from test_api_smoke import TEST_ADMIN, FakeDbManager, FakeMetadataRepo, _collect_sse
 from test_mcp_security_and_client import FakeMcpClient
 
 from metric_pilot.agents.autonomous_agent import run_autonomous_diagnosis
@@ -15,6 +15,7 @@ from metric_pilot.agents.orchestrator import build_orchestrator_graph
 from metric_pilot.agents.sql_agent import sql_agent_graph
 from metric_pilot.agents.state import SqlAgentContext, SqlAgentState
 from metric_pilot.api.dependencies import (
+    get_current_user,
     get_db_manager,
     get_fast_llm,
     get_llm,
@@ -392,6 +393,7 @@ async def test_autonomous_agent_and_chat_api_fail_fast_on_402():
     graph = build_orchestrator_graph(MemorySaver())
 
     app.dependency_overrides[get_db_manager] = lambda: fake_db
+    app.dependency_overrides[get_current_user] = lambda: TEST_ADMIN
     app.dependency_overrides[get_metadata_repository] = lambda: fake_repo
     app.dependency_overrides[get_llm] = lambda: fake_llm
     app.dependency_overrides[get_fast_llm] = lambda: fake_llm

@@ -15,6 +15,7 @@ from metric_pilot.analytics.dynamic_charts import (
     _contains_unsafe_js,
     sanitize_and_validate_echarts_option,
 )
+from metric_pilot.scripts._auth_helper import fetch_auth_headers
 
 
 def score_chart_case(
@@ -244,7 +245,8 @@ async def run_chart_evaluation(
     cases = list(raw.get("cases") or [])
 
     sem = asyncio.Semaphore(max(1, concurrency))
-    async with httpx.AsyncClient(base_url=base_url) as client:
+    auth_headers = await fetch_auth_headers(base_url)
+    async with httpx.AsyncClient(base_url=base_url, headers=auth_headers) as client:
         kb_id = await _resolve_kb_id(client, target_kb_name)
 
         async def _bounded(case: dict[str, Any]) -> dict[str, Any]:

@@ -6,7 +6,7 @@ from typing import Any
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import MemorySaver
-from test_api_smoke import FakeDbManager, FakeMetadataRepo, _collect_sse
+from test_api_smoke import TEST_ADMIN, FakeDbManager, FakeMetadataRepo, _collect_sse
 from test_mcp_security_and_client import FakeMcpClient
 from test_sql_agent_flow import FakeExecutor, _sample_bundle
 
@@ -20,6 +20,7 @@ from metric_pilot.agents.sql_agent import sql_agent_graph
 from metric_pilot.agents.state import SqlAgentContext, SqlAgentState
 from metric_pilot.analytics.charts import build_chart_spec
 from metric_pilot.api.dependencies import (
+    get_current_user,
     get_db_manager,
     get_llm,
     get_mcp_client,
@@ -784,6 +785,7 @@ def test_api_chat_persists_notice_meta_for_cross_kb_and_upload():
         }
 
     test_app.dependency_overrides[get_db_manager] = lambda: FakeDbManager()
+    test_app.dependency_overrides[get_current_user] = lambda: TEST_ADMIN
     test_app.dependency_overrides[get_metadata_repository] = lambda: repo
     test_app.dependency_overrides[get_orchestrator_graph] = lambda: graph
     test_app.dependency_overrides[get_sql_runner] = lambda: _notice_runner

@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from sqlalchemy import desc, select, update
+from sqlalchemy import delete, desc, select, update
 
 from metric_pilot.config.logging import get_logger
 from metric_pilot.datasources.file_parser import parse_uploaded_file, slugify_identifier
@@ -16,6 +16,7 @@ from metric_pilot.ingestion.enricher import enrich_profiles_with_llm
 from metric_pilot.ingestion.profiler import TableProfile, profile_parsed_sheet, recommend_joins
 from metric_pilot.ingestion.publisher import (
     LOCAL_DATASOURCE_ID,
+    discard_draft,
     get_knowledge_base_editor_payload,
     stage_sheets_to_dw,
 )
@@ -40,7 +41,7 @@ class IngestionJobRunner:
         self._tasks: dict[str, asyncio.Task[None]] = {}
 
     async def start(self) -> None:
-        """Mark any interrupted queued/running jobs from prior restarts as failed."""
+        """Mark interrupted jobs as failed and purge succeeded jobs whose drafts were deleted."""
         self.uploads_dir.mkdir(parents=True, exist_ok=True)
         async with self.db_manager.session() as session:
             async with session.begin():
@@ -51,6 +52,13 @@ class IngestionJobRunner:
                         status="failed",
                         stage="服务重启中断",
                         error_message="服务在任务执行期间重启，请点击重试继续导入。",
+                    )
+                )
+                await session.execute(
+                    delete(IngestionJobModel).where(
+                        IngestionJobModel.status == "succeeded",
+                        IngestionJobModel.draft_id.is_not(None),
+                        ~IngestionJobModel.draft_id.in_(select(IngestionDraftModel.id)),
                     )
                 )
 
@@ -70,6 +78,7 @@ class IngestionJobRunner:
         *,
         knowledge_base_id: str | None = None,
         knowledge_base_name: str | None = None,
+        owner_id: str | None = None,
     ) -> dict[str, Any]:
         """Persist upload bytes, create job record, and schedule async ingestion."""
         if not content:
@@ -101,6 +110,7 @@ class IngestionJobRunner:
                     file_path=str(file_path),
                     knowledge_base_id=clean_kb_id,
                     knowledge_base_name=(knowledge_base_name or "").strip() or None,
+                    owner_id=owner_id,
                     status="queued",
                     stage="已接收文件",
                     progress=5,
@@ -146,17 +156,107 @@ class IngestionJobRunner:
         )
         return await self.get_job(job_id) or {"id": job_id, "status": "queued"}
 
-    async def list_jobs(self, limit: int = 30) -> list[dict[str, Any]]:
-        """List recent file ingestion jobs."""
+    async def list_jobs(
+        self,
+        limit: int = 30,
+        *,
+        owner_id: str | None = None,
+        is_admin: bool = False,
+    ) -> list[dict[str, Any]]:
+        """List recent file ingestion jobs scoped to owner, hiding orphaned deleted-draft jobs."""
         async with self.db_manager.session() as session:
+            stmt = select(IngestionJobModel)
+            if owner_id is not None and not is_admin:
+                stmt = stmt.where(IngestionJobModel.owner_id == owner_id)
             rows = (
                 await session.execute(
-                    select(IngestionJobModel)
-                    .order_by(desc(IngestionJobModel.created_at))
-                    .limit(limit)
+                    stmt.order_by(desc(IngestionJobModel.created_at)).limit(limit)
                 )
             ).scalars().all()
-            return [self._serialize_job(row) for row in rows]
+            draft_ids = list({row.draft_id for row in rows if row.draft_id})
+            draft_status_map: dict[str, str] = {}
+            if draft_ids:
+                draft_rows = (
+                    await session.execute(
+                        select(IngestionDraftModel.id, IngestionDraftModel.status).where(
+                            IngestionDraftModel.id.in_(draft_ids)
+                        )
+                    )
+                ).all()
+                draft_status_map = {str(did): str(st) for did, st in draft_rows}
+
+            items: list[dict[str, Any]] = []
+            for row in rows:
+                if row.status == "succeeded" and row.draft_id:
+                    draft_status = draft_status_map.get(row.draft_id)
+                    if draft_status is None:
+                        continue
+                    item = self._serialize_job(row)
+                    if draft_status == "published":
+                        item["draft_id"] = None
+                        item["stage"] = "已发布"
+                    items.append(item)
+                    continue
+                items.append(self._serialize_job(row))
+            return items
+
+    async def delete_job(self, job_id: str) -> bool:
+        """Delete a non-running ingestion job and discard its pending draft/staging tables."""
+        file_path: str | None = None
+        pending_draft_id: str | None = None
+        async with self.db_manager.session() as session:
+            job = await session.get(IngestionJobModel, job_id)
+            if job is None:
+                return False
+            if job.status in {"queued", "running"}:
+                raise ValueError("任务正在执行中，暂不可删除")
+            file_path = job.file_path
+            if job.draft_id:
+                draft = await session.get(IngestionDraftModel, job.draft_id)
+                if draft is not None and draft.status == "pending_review":
+                    pending_draft_id = draft.id
+
+        if pending_draft_id is not None:
+            await discard_draft(self.db_manager, pending_draft_id)
+            return True
+
+        async with self.db_manager.session() as session:
+            async with session.begin():
+                job = await session.get(IngestionJobModel, job_id)
+                if job is None:
+                    return False
+                await session.delete(job)
+
+        if file_path:
+            try:
+                Path(file_path).unlink(missing_ok=True)
+            except OSError:
+                pass
+        return True
+
+    async def clear_jobs(
+        self,
+        *,
+        owner_id: str | None = None,
+        is_admin: bool = False,
+    ) -> int:
+        """Delete all non-running ingestion jobs scoped to owner (and their pending drafts)."""
+        async with self.db_manager.session() as session:
+            stmt = select(IngestionJobModel.id).where(
+                IngestionJobModel.status.notin_(["queued", "running"])
+            )
+            if owner_id is not None and not is_admin:
+                stmt = stmt.where(IngestionJobModel.owner_id == owner_id)
+            job_ids = list((await session.execute(stmt)).scalars().all())
+
+        deleted_count = 0
+        for jid in job_ids:
+            try:
+                if await self.delete_job(str(jid)):
+                    deleted_count += 1
+            except ValueError:
+                continue
+        return deleted_count
 
     async def get_job(self, job_id: str) -> dict[str, Any] | None:
         """Fetch a single ingestion job status payload."""
@@ -171,6 +271,7 @@ class IngestionJobRunner:
             "filename": row.filename,
             "knowledge_base_id": row.knowledge_base_id,
             "knowledge_base_name": row.knowledge_base_name,
+            "owner_id": row.owner_id,
             "status": row.status,
             "stage": row.stage,
             "progress": row.progress,
@@ -277,6 +378,8 @@ class IngestionJobRunner:
             draft_id = job_id
             async with self.db_manager.session() as session:
                 async with session.begin():
+                    job_row = await session.get(IngestionJobModel, job_id)
+                    job_owner_id = job_row.owner_id if job_row is not None else None
                     existing = await session.get(IngestionDraftModel, draft_id)
                     if existing is None:
                         session.add(
@@ -287,6 +390,7 @@ class IngestionJobRunner:
                                 datasource_id=LOCAL_DATASOURCE_ID,
                                 knowledge_base_id=review.knowledge_base_id,
                                 knowledge_base_name=review.knowledge_base_name,
+                                owner_id=job_owner_id,
                                 status="pending_review",
                                 draft_json=review.model_dump(),
                                 staging_tables_json=staged_tables,

@@ -17,6 +17,8 @@ class SqlAgentState(TypedDict, total=False):
     dialect: Literal["postgres", "mysql"]
     allowed_tables: list[str]
     allowed_schema: str
+    user_id: NotRequired[str]
+    is_admin: NotRequired[bool]
 
     column_queries: list[str]
     metric_queries: list[str]

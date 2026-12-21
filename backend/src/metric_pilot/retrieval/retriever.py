@@ -729,13 +729,22 @@ class PgHybridRetriever:
         query: str,
         missing_concepts: list[str],
         limit: int = 3,
+        user_id: str | None = None,
+        is_admin: bool = False,
     ) -> list[dict[str, Any]]:
-        """Probe other knowledge bases for tables/columns/metrics matching missing concepts."""
-        other_kbs = (
-            await self.session.execute(
-                select(KnowledgeBaseModel).where(KnowledgeBaseModel.id != exclude_kb_id)
-            )
-        ).scalars().all()
+        """Probe other accessible knowledge bases for tables/columns/metrics matching missing concepts."""
+        stmt = select(KnowledgeBaseModel).where(KnowledgeBaseModel.id != exclude_kb_id)
+        if not is_admin:
+            if user_id:
+                stmt = stmt.where(
+                    or_(
+                        KnowledgeBaseModel.visibility == "public",
+                        KnowledgeBaseModel.owner_id == user_id,
+                    )
+                )
+            else:
+                stmt = stmt.where(KnowledgeBaseModel.visibility == "public")
+        other_kbs = (await self.session.execute(stmt)).scalars().all()
         if not other_kbs:
             return []
 
