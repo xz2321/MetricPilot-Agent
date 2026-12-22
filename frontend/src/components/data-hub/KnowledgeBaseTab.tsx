@@ -1,11 +1,24 @@
 import { useState } from "react";
-import { Check, Globe, Lock, Pencil, SlidersHorizontal, Trash2, X } from "lucide-react";
 import {
+  Activity,
+  Building2,
+  Check,
+  CheckCircle2,
+  Globe,
+  Loader2,
+  Lock,
+  Pencil,
+  SlidersHorizontal,
+  Trash2,
+  X,
+} from "lucide-react";
+import {
+  checkKbSchemaDrift,
   deleteKnowledgeBase,
   renameKnowledgeBase,
   updateKbVisibility,
 } from "../../lib/api";
-import type { KnowledgeBaseSummary } from "../../types/api";
+import type { KnowledgeBaseSummary, SchemaDriftReport } from "../../types/api";
 
 interface KnowledgeBaseTabProps {
   knowledgeBases: KnowledgeBaseSummary[];
@@ -24,6 +37,20 @@ export function KnowledgeBaseTab({
   const [draftName, setDraftName] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [driftByKb, setDriftByKb] = useState<Record<string, SchemaDriftReport>>({});
+
+  const handleCheckDrift = async (kbId: string) => {
+    setBusyId(`drift-${kbId}`);
+    setError(null);
+    try {
+      const report = await checkKbSchemaDrift(kbId);
+      setDriftByKb((prev) => ({ ...prev, [kbId]: report }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "表结构巡检失败");
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const handleRename = async (kbId: string) => {
     const trimmed = draftName.trim();
@@ -131,13 +158,20 @@ export function KnowledgeBaseTab({
                           className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
                             kb.visibility === "public"
                               ? "bg-emerald-50 text-emerald-700"
-                              : "bg-amber-50 text-amber-700"
+                              : kb.visibility === "team"
+                                ? "bg-violet-50 text-violet-700"
+                                : "bg-amber-50 text-amber-700"
                           }`}
                         >
                           {kb.visibility === "public" ? (
                             <>
                               <Globe className="h-2.5 w-2.5" />
                               公共
+                            </>
+                          ) : kb.visibility === "team" ? (
+                            <>
+                              <Building2 className="h-2.5 w-2.5" />
+                              部门共享
                             </>
                           ) : (
                             <>
@@ -198,6 +232,20 @@ export function KnowledgeBaseTab({
                       <>
                         <button
                           type="button"
+                          disabled={busyId === `drift-${kb.id}`}
+                          onClick={() => void handleCheckDrift(kb.id)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:border-indigo-300 hover:text-indigo-700"
+                          title="巡检底层物理表字段变更"
+                        >
+                          {busyId === `drift-${kb.id}` ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Activity className="h-3 w-3 text-emerald-600" />
+                          )}
+                          结构巡检
+                        </button>
+                        <button
+                          type="button"
                           disabled={busyId === kb.id}
                           onClick={() => onEditKb(kb.id)}
                           className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50/70 px-2 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100"
@@ -235,6 +283,60 @@ export function KnowledgeBaseTab({
                     )}
                   </div>
                 </div>
+                {driftByKb[kb.id] && (
+                  <div
+                    className={`mt-3 rounded-lg border px-3 py-2 text-[11px] ${
+                      driftByKb[kb.id].has_drift
+                        ? "border-amber-200 bg-amber-50 text-amber-900"
+                        : "border-emerald-200 bg-emerald-50 text-emerald-800"
+                    }`}
+                  >
+                    {driftByKb[kb.id].has_drift ? (
+                      <div className="space-y-1">
+                        <div className="font-semibold">
+                          检测到表结构变更（已巡检 {driftByKb[kb.id].checked_tables} 张表）：
+                        </div>
+                        {driftByKb[kb.id].missing_tables.length > 0 && (
+                          <div>缺失物理表：{driftByKb[kb.id].missing_tables.join(", ")}</div>
+                        )}
+                        {driftByKb[kb.id].added_columns.length > 0 && (
+                          <div>
+                            新增字段：
+                            {driftByKb[kb.id].added_columns
+                              .map((c) => `${c.table}.${c.column}(${c.live_type})`)
+                              .join("、")}
+                          </div>
+                        )}
+                        {driftByKb[kb.id].removed_columns.length > 0 && (
+                          <div>
+                            已删除字段：
+                            {driftByKb[kb.id].removed_columns
+                              .map((c) => `${c.table}.${c.column}`)
+                              .join("、")}
+                          </div>
+                        )}
+                        {driftByKb[kb.id].type_changed_columns.length > 0 && (
+                          <div>
+                            类型变化：
+                            {driftByKb[kb.id].type_changed_columns
+                              .map(
+                                (c) =>
+                                  `${c.table}.${c.column}(${c.expected_type}→${c.live_type})`
+                              )
+                              .join("、")}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-1.5">
+                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                        <span>
+                          表结构巡检一致（共 {driftByKb[kb.id].checked_tables} 张表，无新增/缺失/类型变更）
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })}

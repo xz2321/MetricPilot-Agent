@@ -96,7 +96,7 @@ def _extract_limit_int(limit_node: exp.Limit | None) -> int | None:
 def validate_and_rewrite_sql(
     sql: str,
     *,
-    dialect: Literal["postgres", "mysql"],
+    dialect: Literal["postgres", "mysql", "starrocks", "doris"],
     allowed_tables: set[str],
     allowed_schema: str = "dw",
     max_rows: int = 1000,

@@ -166,18 +166,22 @@ export function ExternalDbTab({ knowledgeBases, onOpenDraft }: ExternalDbTabProp
           <select
             value={form.dialect}
             onChange={(e) => {
-              const dialect = e.target.value as "postgres" | "mysql";
+              const dialect = e.target.value as "postgres" | "mysql" | "starrocks" | "doris";
+              const defaultPort =
+                dialect === "mysql" ? 3306 : dialect === "postgres" ? 5432 : 9030;
               setForm({
                 ...form,
                 dialect,
-                port: dialect === "mysql" ? 3306 : 5432,
-                schema_name: dialect === "mysql" ? form.database : "public",
+                port: defaultPort,
+                schema_name: dialect === "postgres" ? "public" : form.database,
               });
             }}
             className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-indigo-500"
           >
             <option value="postgres">PostgreSQL</option>
             <option value="mysql">MySQL</option>
+            <option value="starrocks">StarRocks (MySQL 协议)</option>
+            <option value="doris">Apache Doris (MySQL 协议)</option>
           </select>
           <input
             required

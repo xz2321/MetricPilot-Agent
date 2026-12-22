@@ -40,6 +40,7 @@ from metric_pilot.db.repositories import MetadataRepository
 from metric_pilot.mcp.client import McpClientManager, McpServerConfig
 from metric_pilot.retrieval.embeddings import EmbeddingProvider
 from metric_pilot.retrieval.retriever import PgHybridRetriever
+from metric_pilot.security.data_policy import PolicyEnforcedQueryExecutor, load_user_kb_policies
 from metric_pilot.tools.time_tools import execute_builtin_tool
 
 logger = get_logger(__name__)
@@ -60,6 +61,7 @@ class OrchestratorState(TypedDict, total=False):
     conversation_history: list[dict[str, str]]
     user_id: NotRequired[str]
     is_admin: NotRequired[bool]
+    user_department_ids: NotRequired[list[str]]
 
     mcp_config: dict[str, Any] | None
     enabled_mcp_tools: list[str]
@@ -139,12 +141,29 @@ def make_sql_runner(
                 return {"sub_query": sub_query, "error": f"知识库 {kb_id!r} 不存在"}
 
             retriever = PgHybridRetriever(meta_session, embedding_provider)
-            executor = resolve_query_executor(scope, dw_session, settings)
+            executor: Any = resolve_query_executor(scope, dw_session, settings)
+            rls_rules, mask_rules = await load_user_kb_policies(
+                meta_session,
+                scope.id,
+                user_id=state.get("user_id") or None,
+                is_admin=bool(state.get("is_admin", False)),
+                user_department_ids=state.get("user_department_ids") or [],
+            )
+            if rls_rules or mask_rules:
+                executor = PolicyEnforcedQueryExecutor(
+                    executor,
+                    dialect=scope.dialect,
+                    rls_rules=rls_rules,
+                    mask_rules=mask_rules,
+                )
+            dialect_val = (
+                scope.dialect if scope.dialect in {"mysql", "starrocks", "doris"} else "postgres"
+            )
             sql_state = SqlAgentState(
                 query=sub_query,
                 knowledge_base_id=scope.id,
                 knowledge_base_name=scope.name,
-                dialect="mysql" if scope.dialect == "mysql" else "postgres",
+                dialect=dialect_val,  # type: ignore[typeddict-item]
                 allowed_tables=sorted(scope.allowed_tables),
                 allowed_schema=scope.schema_name,
                 user_id=state.get("user_id", ""),

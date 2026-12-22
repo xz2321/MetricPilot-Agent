@@ -4,8 +4,10 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import delete
 
 from metric_pilot.api.dependencies import (
+    get_app_settings,
     get_current_user,
     get_db_manager,
     get_embedding_provider,
@@ -13,8 +15,10 @@ from metric_pilot.api.dependencies import (
     require_admin,
 )
 from metric_pilot.api.schemas import KnowledgeBaseSummary
+from metric_pilot.config.settings import Settings
+from metric_pilot.datasources.drift import inspect_kb_schema_drift
 from metric_pilot.db.engine import DatabaseManager
-from metric_pilot.db.models import KnowledgeBaseModel
+from metric_pilot.db.models import KnowledgeBaseDepartmentModel, KnowledgeBaseModel
 from metric_pilot.db.repositories import MetadataRepository, can_access_kb, can_manage_kb
 from metric_pilot.ingestion.enricher import DraftReviewPayload
 from metric_pilot.ingestion.publisher import (
@@ -35,9 +39,10 @@ class KnowledgeBaseRenameRequest(BaseModel):
 
 
 class KnowledgeBaseVisibilityRequest(BaseModel):
-    """Admin payload for switching a knowledge base between public and private."""
+    """Admin payload for switching a knowledge base between public, team, and private."""
 
-    visibility: Literal["public", "private"]
+    visibility: Literal["public", "team", "private"]
+    department_ids: list[str] | None = None
 
 
 async def _require_kb_read(
@@ -46,7 +51,9 @@ async def _require_kb_read(
     scope = await repo.get_knowledge_base_scope(kb_id)
     if scope is None:
         raise HTTPException(status_code=404, detail="知识库不存在")
-    if not can_access_kb(scope, user.id, user.is_admin):
+    if not can_access_kb(
+        scope, user.id, user.is_admin, user_department_ids=user.department_ids
+    ):
         raise HTTPException(status_code=403, detail="无权访问该私有知识库")
 
 
@@ -69,6 +76,7 @@ async def list_knowledge_bases(
     items = await repo.list_knowledge_bases(
         user_id=current_user.id,
         is_admin=current_user.is_admin,
+        user_department_ids=current_user.department_ids,
     )
     return [KnowledgeBaseSummary(**item) for item in items]
 
@@ -93,8 +101,8 @@ async def set_knowledge_base_visibility(
     body: KnowledgeBaseVisibilityRequest,
     admin: Annotated[CurrentUser, Depends(require_admin)],
     db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
-) -> dict[str, str]:
-    """Toggle a knowledge base between public and private (admin only)."""
+) -> dict[str, Any]:
+    """Toggle a knowledge base between public, team (departments), and private (admin only)."""
     del admin
     async with db_manager.session() as session:
         async with session.begin():
@@ -102,7 +110,41 @@ async def set_knowledge_base_visibility(
             if kb is None:
                 raise HTTPException(status_code=404, detail="知识库不存在")
             kb.visibility = body.visibility
-    return {"id": kb_id, "visibility": body.visibility}
+            if body.department_ids is not None:
+                await session.execute(
+                    delete(KnowledgeBaseDepartmentModel).where(
+                        KnowledgeBaseDepartmentModel.knowledge_base_id == kb_id
+                    )
+                )
+                for did in dict.fromkeys(d.strip() for d in body.department_ids if d and d.strip()):
+                    session.add(
+                        KnowledgeBaseDepartmentModel(
+                            knowledge_base_id=kb_id, department_id=did
+                        )
+                    )
+    return {
+        "id": kb_id,
+        "visibility": body.visibility,
+        "department_ids": list(body.department_ids or []),
+    }
+
+
+@kb_router.post("/{kb_id}/check-drift")
+async def check_knowledge_base_schema_drift(
+    kb_id: str,
+    repo: Annotated[MetadataRepository, Depends(get_metadata_repository)],
+    db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
+    settings: Annotated[Settings, Depends(get_app_settings)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+) -> dict[str, Any]:
+    """Inspect live database schema and report drifted tables/columns for a KB."""
+    await _require_kb_manage(repo, kb_id, current_user)
+    try:
+        return await inspect_kb_schema_drift(db_manager, settings, kb_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"表结构巡检失败：{exc}") from exc
 
 
 @kb_router.patch("/{kb_id}")

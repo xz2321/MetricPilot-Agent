@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     mcp_server_api_key: str = ""
     trust_proxy_headers: bool = False
     allow_private_external_db: bool = False
+    subscription_poll_seconds: int = 30
+    subscription_timezone: str = "Asia/Shanghai"
     database_url: str = (
         "postgresql+asyncpg://metricpilot:metricpilot123@localhost:5433/metricpilot"
     )
@@ -44,6 +46,25 @@ class Settings(BaseSettings):
     llm_fast_base_url: str = ""
     llm_fast_api_key: str = ""
     llm_fast_timeout_seconds: int = 45
+    llm_input_price_per_1m: float = 2.0
+    llm_output_price_per_1m: float = 8.0
+    llm_fast_input_price_per_1m: float = 1.0
+    llm_fast_output_price_per_1m: float = 2.0
+    default_daily_token_quota: int = 0
+    slow_sql_threshold_ms: int = 2000
+    metrics_api_key: str = ""
+    sso_oidc_enabled: bool = False
+    sso_oidc_provider_name: str = "企业 SSO"
+    sso_oidc_client_id: str = ""
+    sso_oidc_client_secret: str = ""
+    sso_oidc_authorize_url: str = ""
+    sso_oidc_token_url: str = ""
+    sso_oidc_userinfo_url: str = ""
+    sso_oidc_redirect_uri: str = ""
+    sso_oidc_scope: str = "openid profile email"
+    sso_frontend_redirect_url: str = "http://localhost:5173/"
+    redis_url: str = ""
+    run_embedded_workers: bool = True
 
     @property
     def effective_fast_llm_model(self) -> str:

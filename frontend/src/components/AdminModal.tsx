@@ -2,7 +2,9 @@ import { useEffect, useState, type FormEvent } from "react";
 import {
   Activity,
   AlertCircle,
+  Building2,
   Database,
+  Gauge,
   Globe,
   KeyRound,
   Loader2,
@@ -14,6 +16,7 @@ import {
   RefreshCw,
   Search,
   Shield,
+  Sparkles,
   Trash2,
   UserCheck,
   UserPlus,
@@ -32,10 +35,14 @@ import {
   fetchAdminAuditLogs,
   fetchAdminOverview,
   fetchAdminUsers,
+  fetchQueryFeedbacks,
   updateKbVisibility,
   updateMcpServer,
 } from "../lib/api";
 import { formatBilingualLabel } from "../lib/labels";
+import { AdminAccessTab } from "./AdminAccessTab";
+import { AdminFeedbackTab } from "./AdminFeedbackTab";
+import { AdminObservabilityTab } from "./AdminObservabilityTab";
 import type {
   AdminOverview,
   AdminUserSummary,
@@ -66,7 +73,10 @@ export function AdminModal({
   mcpServers,
   onRefreshMcpServers,
 }: AdminModalProps) {
-  const [tab, setTab] = useState<"users" | "kbs" | "mcp" | "audit">("users");
+  const [tab, setTab] = useState<
+    "users" | "kbs" | "mcp" | "audit" | "feedback" | "observability" | "access"
+  >("users");
+  const [pendingFeedbackCount, setPendingFeedbackCount] = useState(0);
   const [auditStats, setAuditStats] = useState<AuditLogStats | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
   const [auditStatus, setAuditStatus] = useState("");
@@ -134,6 +144,9 @@ export function AdminModal({
       setError(null);
       void loadAdminData();
       void loadAuditLogs();
+      void fetchQueryFeedbacks({ status: "pending", limit: 1 })
+        .then((res) => setPendingFeedbackCount(res.stats.pending_count))
+        .catch(() => {});
     }
   }, [open]);
 
@@ -409,30 +422,36 @@ export function AdminModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[1px]">
-      <div className="flex max-h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-white">
-              <Shield className="h-4.5 w-4.5" />
+    <div className="fixed inset-0 z-50 flex h-screen w-screen flex-col bg-slate-50">
+      <div className="flex h-full w-full flex-col overflow-hidden">
+        <div className="border-b border-slate-200 bg-white px-6 py-3.5">
+          <div className="flex w-full items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-white">
+                <Shield className="h-4.5 w-4.5" />
+              </div>
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">管理后台</h2>
+                <p className="text-xs text-slate-500">
+                  账号角色、部门与数据安全、知识库权限、MCP 服务、审计日志、纠偏案例及成本监控
+                </p>
+              </div>
             </div>
-            <div>
-              <h2 className="text-base font-semibold text-slate-900">管理后台</h2>
-              <p className="text-xs text-slate-500">管理账号角色、启用状态与知识库公共/私有权限</p>
-            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 hover:text-slate-900"
+              aria-label="关闭管理后台"
+            >
+              <X className="h-4 w-4" />
+              <span>返回对话</span>
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
-            aria-label="关闭管理后台"
-          >
-            <X className="h-5 w-5" />
-          </button>
         </div>
 
-        <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/70 px-6 py-2.5">
-          <div className="flex gap-1">
+        <div className="border-b border-slate-200 bg-white/80 px-6 py-2.5">
+          <div className="flex w-full flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap gap-1">
             <button
               type="button"
               onClick={() => setTab("users")}
@@ -484,6 +503,47 @@ export function AdminModal({
               <Activity className="h-3.5 w-3.5" />
               审计日志
             </button>
+            <button
+              type="button"
+              onClick={() => setTab("feedback")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                tab === "feedback"
+                  ? "bg-white text-indigo-700 shadow-2xs ring-1 ring-slate-200"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              纠偏与案例
+              {pendingFeedbackCount > 0 && (
+                <span className="ml-0.5 rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
+                  {pendingFeedbackCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab("observability")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                tab === "observability"
+                  ? "bg-white text-indigo-700 shadow-2xs ring-1 ring-slate-200"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <Gauge className="h-3.5 w-3.5" />
+              成本与监控
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab("access")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                tab === "access"
+                  ? "bg-white text-indigo-700 shadow-2xs ring-1 ring-slate-200"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <Building2 className="h-3.5 w-3.5" />
+              部门与安全
+            </button>
           </div>
           {tab === "users" && (
             <button
@@ -505,9 +565,11 @@ export function AdminModal({
               {mcpFormOpen && !editingMcp ? "收起表单" : "新增 MCP 服务"}
             </button>
           )}
+          </div>
         </div>
 
-        <div className="flex-1 space-y-4 overflow-y-auto p-6">
+        <div className="flex-1 overflow-y-auto px-6 py-5">
+          <div className="w-full space-y-4">
           {error && (
             <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
               <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -1051,7 +1113,7 @@ export function AdminModal({
                 })
               )}
             </div>
-          ) : (
+          ) : tab === "audit" ? (
             <div className="space-y-3">
               {auditStats && (
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -1209,7 +1271,29 @@ export function AdminModal({
                 </table>
               </div>
             </div>
+          ) : null}
+          {tab === "feedback" && (
+            <AdminFeedbackTab
+              knowledgeBases={knowledgeBases}
+              onStatsLoaded={(st) => setPendingFeedbackCount(st.pending_count)}
+              onError={setError}
+              onNotice={setNotice}
+            />
           )}
+          {tab === "observability" && (
+            <AdminObservabilityTab onError={setError} onNotice={setNotice} />
+          )}
+          {tab === "access" && (
+            <AdminAccessTab
+              users={users}
+              knowledgeBases={knowledgeBases}
+              onRefreshUsers={loadAdminData}
+              onRefreshKbs={onRefreshKbs}
+              onError={setError}
+              onNotice={setNotice}
+            />
+          )}
+          </div>
         </div>
       </div>
     </div>

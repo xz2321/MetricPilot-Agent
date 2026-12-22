@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import {
   AlertTriangle,
   ArrowDownRight,
   ArrowUpRight,
   BarChart3,
+  Bell,
   BookmarkCheck,
   BookmarkPlus,
   CheckCircle2,
@@ -35,6 +36,12 @@ import { formatCellValue } from "../lib/format";
 import { splitBilingualLabel } from "../lib/labels";
 import type { ReportPayload, ReportSection, SavedReportDetail } from "../types/api";
 import { EChartsCanvas } from "./EChartsCanvas";
+
+const ReportSubscriptionModal = lazy(() =>
+  import("./ReportSubscriptionModal").then((m) => ({
+    default: m.ReportSubscriptionModal,
+  }))
+);
 
 interface ReportDashboardProps {
   report: ReportPayload;
@@ -353,6 +360,7 @@ export function ReportDashboard({
   const [exporting, setExporting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [subModalOpen, setSubModalOpen] = useState(false);
   const [highlightedSectionId, setHighlightedSectionId] = useState<string | null>(null);
 
   const handleJumpToSection = (sectionId?: string) => {
@@ -457,16 +465,28 @@ export function ReportDashboard({
 
         <div className="print:hidden flex flex-wrap items-center gap-1.5">
           {report.saved_report_id ? (
-            <button
-              type="button"
-              disabled={streaming || refreshing}
-              onClick={() => void handleRefreshReport()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-600 px-2.5 py-1.5 text-xs font-medium text-white shadow-2xs transition hover:bg-indigo-500 disabled:opacity-50"
-              title="直接并发重跑已验证 SQL，零 LLM 成本秒级更新"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-              {refreshing ? "刷新中..." : "刷新数据"}
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={streaming || refreshing}
+                onClick={() => void handleRefreshReport()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-600 px-2.5 py-1.5 text-xs font-medium text-white shadow-2xs transition hover:bg-indigo-500 disabled:opacity-50"
+                title="直接并发重跑已验证 SQL，零 LLM 成本秒级更新"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+                {refreshing ? "刷新中..." : "刷新数据"}
+              </button>
+              <button
+                type="button"
+                disabled={streaming}
+                onClick={() => setSubModalOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-800 shadow-2xs transition hover:bg-amber-100 disabled:opacity-50"
+                title="配置飞书/钉钉/企业微信定时刷新与异动预警推送"
+              >
+                <Bell className="h-3.5 w-3.5 text-amber-600" />
+                定时推送
+              </button>
+            </>
           ) : (
             <button
               type="button"
@@ -788,13 +808,31 @@ export function ReportDashboard({
     </div>
   );
 
+  const subscriptionModal =
+    subModalOpen && report.saved_report_id ? (
+      <Suspense fallback={null}>
+        <ReportSubscriptionModal
+          open={subModalOpen}
+          reportId={report.saved_report_id}
+          reportTitle={report.title}
+          onClose={() => setSubModalOpen(false)}
+        />
+      </Suspense>
+    ) : null;
+
   if (fullscreen) {
     return (
       <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-100 p-4 sm:p-6">
         <div className="mx-auto max-w-6xl">{content}</div>
+        {subscriptionModal}
       </div>
     );
   }
 
-  return content;
+  return (
+    <>
+      {content}
+      {subscriptionModal}
+    </>
+  );
 }

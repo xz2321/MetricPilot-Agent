@@ -30,7 +30,12 @@ MetricPilot-Agent 是一套从零构建的企业级智能数据分析与问数�
 - **多方言 SQL 安全护栏**：基于 `sqlglot` AST 校验（支持 `postgres` / `mysql`），仅允许单条只读 `SELECT` / CTE / 集合查询，拦截 DML/DDL/危险系统函数，强制 Schema 与知识库表白名单、行数 `LIMIT` 上限与只读事务超时保护。
 - **多用户 RBAC 隔离与管理员后台**：内置零依赖 `scrypt` 密码哈希 + HS256 JWT（支持 `token_version` 改密/重置密码即时踢下线）与滑动窗口防爆破限流（可配置 `TRUST_PROXY_HEADERS`）；知识库 / 会话 / 报表 / 导入任务 / 草稿全面支持 `owner_id` 与 `public`/`private` 隔离；管理员后台提供用户管理、全局 **「查询审计日志」**（统计、耗时与 SQL 预览筛选）以及 **「MCP 工具」** 集中下发。
 - **加密多 MCP 管理与细粒度工具授权**：外部 MCP Token 通过 `build_secret_box` 对称加密存储，支持公共下发 + 个人私有、单工具独立勾选与 `mcp_tool_overrides` 白名单交集、多服务 ReAct 冲突消歧路由；对外 `/mcp` 服务端仅暴露 `public` 知识库，并支持可选 `MCP_SERVER_API_KEY` Bearer 鉴权。
-- **生产级安全加固与部署体验**：严格 CORS 域名白名单、外部数据库直连 SSRF 与平台自身库防护（`ALLOW_PRIVATE_EXTERNAL_DB`）、双语中英文表头/图表动态标签同步、防重叠高清宽幅导出 PNG、可收起侧边栏与待审核草稿红点角标、历史会话搜索/重命名/批量清理、前端 `manualChunks` + `React.lazy` 按需拆包（入口包 `125.84 kB`），以及根目录 `docker-compose.yml` 一键全栈启动（PostgreSQL + FastAPI + Nginx）。
+- **生产级安全加固与部署体验**：严格 CORS 域名白名单、外部数据库直连 SSRF 与平台自身库防护（`ALLOW_PRIVATE_EXTERNAL_DB`）、双语中英文表头/图表动态标签同步、防重叠高清宽幅导出 PNG、可收起侧边栏与待审核草稿红点角标、历史会话搜索/重命名/批量清理、前端 `manualChunks` + `React.lazy` 按需拆包（入口包 `132.36 kB`），以及根目录 `docker-compose.yml` 一键全栈启动（PostgreSQL + FastAPI + Nginx）。
+- **定时报表订阅与消息推送（主动送数）**：基于现有零模型并发刷新与异动扫描，支持为常用报表配置每天 / 每周 / 固定间隔调度及**仅异动时推送**；内置 SSRF 防护与加密存储的 **飞书 / 钉钉 / 企业微信 / 通用 Webhook**（含 HMAC 加签）、手动立即推送测试及完整推送日志审计。
+- **用户反馈纠偏与黄金 SQL 案例库（越用越准）**：问答结果底部支持一键点赞（再次点击可取消、同消息去重更新）与口径纠偏（附说明与参考 SQL）；管理员或知识库负责人在后台 **「纠偏与案例」** 标签页审核后，经 `sqlglot` 安全校验入库并自动同步 `pgvector`（`entity_type="few_shot"`），SQL Agent 检索时自动召回匹配案例（向量优先、关键词兜底）并注入 Prompt 优先复用，同时统计 `hit_count` 命中次数。
+- **成本控制与运维可观测性**：基于 LangChain 回调按快/慢模型分层统计每次问数的 Token 消耗与预估费用（CNY），支持全局与按用户配置**每日 Token 配额上限**；内置线程安全 Prometheus `/metrics` 端点（可选 `METRICS_API_KEY` Bearer 鉴权），暴露 HTTP/SQL P50/P95、慢 SQL、LLM 错误分类、活跃流式数与配额拦截计数；管理员后台 **「成本与监控」** 标签页提供 7/14/30 天消耗趋势、用户配额在线调整、知识库成本排行与进程实时指标看板。
+- **企业级权限与单点登录（部门共享 / RLS / 脱敏 / OIDC SSO）**：支持部门创建与成员分配、知识库三级可见性（`public` / `team` 指定部门 / `private`）；基于 `sqlglot` AST 自动注入**行级过滤（RLS）**并支持 `phone` / `email` / `id_card` / `redact` / `hash` **敏感字段脱敏**，在对话取数与零模型报表刷新两条路径均强制生效；内置无状态 HMAC `state` 的标准 **OIDC SSO** 一键登录（可对接飞书/钉钉/企微网关并按部门名自动入组）。
+- **多实例高可用与规范化演进**：登录/注册限流器支持 **Redis 滑动窗口**（`REDIS_URL`，纯标准库 RESP 实现且故障自动降级内存）；定时推送调度采用 PostgreSQL `FOR UPDATE SKIP LOCKED` 乐观推进防多副本重复发送，并提供独立 Worker 进程（`python -m metric_pilot.scripts.worker`、`RUN_EMBEDDED_WORKERS=false`、`docker-compose.yml` `--profile ha`）；内置 **Alembic** 版本化异步迁移（`0001` / `0002`）、**StarRocks / Apache Doris** 方言扩展与知识库**一键表结构漂移巡检**（`POST /api/knowledge-bases/{kb_id}/check-drift`）。
 
 ---
 
@@ -144,20 +149,23 @@ flowchart TD
 metric-pilot/
 ├── backend/
 │   ├── pyproject.toml
+│   ├── alembic/             # Alembic 异步版本化数据库迁移脚本 (0001_initial / 0002_enterprise_rbac_rls_sso)
 │   ├── src/metric_pilot/
 │   │   ├── config/          # Pydantic Settings + structlog 请求日志 + 故障友好分类
-│   │   ├── security/        # scrypt/JWT (token_version)、SecretBox、限流器与多方言 sqlglot AST 护栏
-│   │   ├── db/              # PG 引擎、ORM 模型 (含用户/MCP/审计日志)、异步 Checkpointer、仓储与只读执行器
+│   │   ├── security/        # scrypt/JWT (token_version)、SecretBox、Redis 限流器、RLS/脱敏策略与 sqlglot 护栏
+│   │   ├── db/              # PG 引擎、ORM 模型 (25 张表)、异步 Checkpointer、仓储与只读执行器
 │   │   ├── retrieval/       # 可插拔 Embedding + PG 混合检索 (pgvector + pg_trgm)
-│   │   ├── datasources/     # CSV/XLSX 解析器 + SSRF 防护外部 MySQL/PG 连接与执行器
+│   │   ├── datasources/     # CSV/XLSX 解析、PG/MySQL/StarRocks/Doris 直连与表结构漂移巡检 (drift)
 │   │   ├── ingestion/       # Profiler 画像、LLM 增强、原子发布/编辑、异步任务队列
 │   │   ├── analytics/       # 确定性时序、跨期归因、异常诊断/数字核验、专业图表模板与有界动态绘图 (dynamic_charts)
 │   │   ├── tools/           # 内置时间工具与系统时间 Prompt 注入
 │   │   ├── mcp/             # SSRF 防护、MCP Client、MCPServer (/mcp)
 │   │   ├── agents/          # SQL Agent、Autonomous Analyst Agent、Report Agent、MCP ReAct、Orchestrator
-│   │   ├── api/             # FastAPI 路由（含 /api/auth、/api/admin、/api/reports、CORS 与 MCP 鉴权中间件）
-│   │   └── scripts/         # 原创零售数据生成器 (seed_demo)、全链路评测 (evaluate)、自主体检评测 (eval_autonomous) 与图表评测 (eval_charts)
-│   └── tests/               # 单元测试、RBAC/MCP/安全加固与 API 冒烟测试 (158 cases)
+│   │   ├── api/             # FastAPI 路由（含 /api/auth/sso、/api/admin、/api/reports、/api/feedback、/metrics）
+│   │   ├── observability/   # LLM Token 计费回调、每日配额追踪与线程安全 Prometheus 指标注册表
+│   │   ├── reports/         # SKIP LOCKED 定时报表调度器与 SSRF 防护 Webhook 推送引擎 (飞书/钉钉/企微/通用)
+│   │   └── scripts/         # seed_demo、evaluate、eval_autonomous、eval_charts 与独立高可用 worker
+│   └── tests/               # 单元测试、RBAC/RLS/SSO/MCP/安全/HA/订阅/成本监控测试 (173 cases)
 ├── frontend/                # React 19 + TypeScript + Vite + Tailwind + ECharts（代码拆包、双语标签、管理后台）
 ├── docs/screenshots/        # README 系统效果展示截图
 ├── docker/                  # 单容器 pgvector/pg16 Compose 与扩展初始化 SQL
@@ -269,7 +277,7 @@ uv run python -m metric_pilot.scripts.eval_charts --base-url http://127.0.0.1:80
 uv run python -m metric_pilot.scripts.evaluate --in-process --embedding-provider deterministic --ids agg_total_gmv_orders hitl_vague_request refusal_logistics
 ```
 
-> **150 题全链路实测基准**（`retail_demo`，DeepSeek + Qwen `text-embedding-v4`，全量 150 题端到端实测）：综合通过率 **99.3%（149/150）**，SQL 执行成功率 **100%**，结果集精确匹配率 **99.0%**，图表 / 归因 / HITL 追问 / 时间工具 / 拒答 / 时间越界 / 部分交付准确率均 **100%**；**14/15 大类达 100%**，P50 中位耗时 **4.32s**，并配套 **158 条 pytest 自动化测试**。
+> **150 题全链路实测基准**（`retail_demo`，DeepSeek + Qwen `text-embedding-v4`，全量 150 题端到端实测）：综合通过率 **99.3%（149/150）**，SQL 执行成功率 **100%**，结果集精确匹配率 **99.0%**，图表 / 归因 / HITL 追问 / 时间工具 / 拒答 / 时间越界 / 部分交付准确率均 **100%**；**14/15 大类达 100%**，P50 中位耗时 **4.32s**，并配套 **173 条 pytest 自动化测试**。
 > **AI 自主经营体检评测基准**（`evals/autonomous_benchmark.json`，3 大端到端场景实测，强制校验 `checked_numbers > 0` 防兜底假满分）：综合通过率 **100%（3/3）**，埋点异常召回均值 **91.7%**，24/24 张自主取数与多跳反思卡片 SQL 执行成功率 **100%**，报告数字防幻觉忠实度平均 **99.0%**（`282/285`，最高 `100%`）。
 > **专业图表与动态兜底评测基准**（`evals/charts_benchmark.json`，12 题端到端实测）：综合通过率 **100%（12/12）**——Tier 1 确定性专业模板（热力/散点/漏斗/帕累托/堆叠/水平条形）**6/6（100%）**，Tier 2 有界动态绘图（雷达/桑基/玫瑰/单行仪表盘）安全与数值溯源校验 **4/4（100%）**，Tier 3 缺失 GeoJSON/单值防误绘优雅降级 **2/2（100%）**，P50 中位耗时 **4.41s**。
 > **三套独立评测合计**：**164 / 165（99.4%）**。

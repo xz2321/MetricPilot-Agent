@@ -1,5 +1,6 @@
 """LangGraph SQL Agent: plan -> retrieve -> generate -> [CRAG expand] -> validate/execute/probe/correct."""
 
+import inspect
 import json
 import re
 from decimal import Decimal
@@ -435,14 +436,18 @@ async def hybrid_retrieve(
     writer({"type": "step", "step": step, "status": "running"})
 
     retriever = runtime.context["retriever"]
-    bundle = await retriever.retrieve(
-        kb_id=state["knowledge_base_id"],
-        column_queries=state.get("column_queries") or [state["query"]],
-        metric_queries=state.get("metric_queries") or [state["query"]],
-        value_terms=state.get("value_terms") or [],
-    )
+    retrieve_kwargs: dict[str, Any] = {
+        "kb_id": state["knowledge_base_id"],
+        "column_queries": state.get("column_queries") or [state["query"]],
+        "metric_queries": state.get("metric_queries") or [state["query"]],
+        "value_terms": state.get("value_terms") or [],
+    }
+    if "user_query" in inspect.signature(retriever.retrieve).parameters:
+        retrieve_kwargs["user_query"] = state["query"]
+    bundle = await retriever.retrieve(**retrieve_kwargs)
 
     degraded_notice = str(getattr(bundle, "degraded_notice", "") or "").strip()
+    golden_hits = list(getattr(bundle, "golden_examples", None) or [])
     if degraded_notice:
         writer(
             {
@@ -457,6 +462,15 @@ async def hybrid_retrieve(
                 "type": "notice",
                 "kind": "embedding_degraded",
                 "message": degraded_notice,
+            }
+        )
+    elif golden_hits:
+        writer(
+            {
+                "type": "step",
+                "step": step,
+                "intent": f"命中 {len(golden_hits)} 条黄金案例",
+                "status": "done",
             }
         )
     else:

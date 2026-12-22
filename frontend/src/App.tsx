@@ -45,6 +45,7 @@ import {
   AUTH_UNAUTHORIZED_EVENT,
   clearAuthToken,
   getAuthToken,
+  setAuthToken,
 } from "./lib/auth";
 import {
   loadSelectedKbId,
@@ -189,6 +190,15 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
+    // Pick up stateless SSO JWT fragment if redirected from /api/auth/sso/callback
+    const hash = window.location.hash || "";
+    if (hash.startsWith("#sso_token=")) {
+      const ssoToken = decodeURIComponent(hash.slice("#sso_token=".length).split("&")[0]);
+      if (ssoToken) {
+        setAuthToken(ssoToken);
+      }
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
     const token = getAuthToken();
     if (!token) {
       setAuthChecking(false);
@@ -555,6 +565,8 @@ export default function App() {
           ...msg,
           streaming: false,
           elapsedMs: evt.elapsed_ms,
+          serverMessageId: evt.message_id || msg.serverMessageId,
+          usage: evt.usage && evt.usage.total_tokens > 0 ? evt.usage : msg.usage,
           steps: finalizeSteps(msg.steps, msg.error ? "error" : "done"),
         }));
       }
@@ -699,8 +711,11 @@ export default function App() {
           (clarification && m.content === clarification.question);
         return {
           id: m.id,
+          serverMessageId: m.id,
           role: m.role,
           content: suppressDuplicateContent ? "" : m.content,
+          feedback: m.feedback ?? null,
+          feedbackRating: m.feedback?.rating,
           sqls: Array.isArray(payload.sqls)
             ? (payload.sqls as string[]).map((sql) => ({ sql }))
             : undefined,
@@ -726,6 +741,10 @@ export default function App() {
           followUpSuggestions: Array.isArray(payload.follow_up_suggestions)
             ? (payload.follow_up_suggestions as string[])
             : undefined,
+          usage:
+            payload.usage && typeof payload.usage === "object"
+              ? (payload.usage as ChatMessage["usage"])
+              : undefined,
         };
       });
       const lastMsg = mapped[mapped.length - 1];
@@ -1090,12 +1109,22 @@ export default function App() {
                 messages.some((m) => m.report) ? "max-w-6xl" : "max-w-4xl"
               }`}
             >
-              {messages.map((msg) => (
+              {messages.map((msg, idx) => {
+                let prevUserQuery = "";
+                for (let j = idx - 1; j >= 0; j -= 1) {
+                  if (messages[j].role === "user" && messages[j].content) {
+                    prevUserQuery = messages[j].content;
+                    break;
+                  }
+                }
+                return (
                 <MessageItem
                   key={msg.id}
                   message={msg}
                   isBusy={streaming}
                   knowledgeBaseId={selectedKbId}
+                  sessionId={activeSessionId}
+                  userQuery={prevUserQuery}
                   onConfirmClarification={handleConfirmClarification}
                   onFollowUp={(prompt) =>
                     void runTurn({ displayUserText: prompt, query: prompt })
@@ -1127,7 +1156,8 @@ export default function App() {
                       : undefined
                   }
                 />
-              ))}
+                );
+              })}
               <div ref={bottomRef} />
             </div>
           )}

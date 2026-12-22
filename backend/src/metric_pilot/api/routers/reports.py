@@ -34,6 +34,12 @@ from metric_pilot.db.engine import DatabaseManager
 from metric_pilot.db.models import KnowledgeBaseModel, SavedReportModel
 from metric_pilot.db.repositories import KnowledgeBaseScope, MetadataRepository, can_access_kb
 from metric_pilot.security.auth import CurrentUser
+from metric_pilot.security.data_policy import (
+    MaskRule,
+    PolicyEnforcedQueryExecutor,
+    RlsRule,
+    load_user_kb_policies,
+)
 from metric_pilot.security.sql_guard import validate_and_rewrite_sql
 from metric_pilot.tools.time_tools import format_current_time_context
 
@@ -155,9 +161,12 @@ async def refresh_saved_report_sections(
     settings: Settings,
     scope: KnowledgeBaseScope,
     sections: list[dict[str, Any]],
+    *,
+    rls_rules: list[RlsRule] | None = None,
+    mask_rules: list[MaskRule] | None = None,
 ) -> list[dict[str, Any]]:
     """Concurrently re-validate and re-execute every card's SQL with zero LLM calls."""
-    dialect: str = "mysql" if scope.dialect == "mysql" else "postgres"
+    dialect: str = scope.dialect if scope.dialect in {"mysql", "starrocks", "doris"} else "postgres"
 
     async def _refresh_one(sec: dict[str, Any]) -> dict[str, Any]:
         updated = dict(sec)
@@ -170,13 +179,20 @@ async def refresh_saved_report_sections(
         try:
             validated = validate_and_rewrite_sql(
                 sql,
-                dialect="mysql" if dialect == "mysql" else "postgres",
+                dialect=dialect,  # type: ignore[arg-type]
                 allowed_tables=set(scope.allowed_tables),
                 allowed_schema=scope.schema_name,
                 max_rows=settings.sql_max_rows,
             )
             async with db_manager.session() as dw_session:
-                executor = resolve_query_executor(scope, dw_session, settings)
+                executor: Any = resolve_query_executor(scope, dw_session, settings)
+                if rls_rules or mask_rules:
+                    executor = PolicyEnforcedQueryExecutor(
+                        executor,
+                        dialect=dialect,
+                        rls_rules=rls_rules,
+                        mask_rules=mask_rules,
+                    )
                 exec_res = await executor.execute(
                     validated.sql,
                     effective_limit=validated.effective_limit,
@@ -281,7 +297,10 @@ async def save_report(
             repo = MetadataRepository(session)
             scope = await repo.get_knowledge_base_scope(body.knowledge_base_id)
             if scope is not None and not can_access_kb(
-                scope, current_user.id, current_user.is_admin
+                scope,
+                current_user.id,
+                current_user.is_admin,
+                user_department_ids=current_user.department_ids,
             ):
                 raise HTTPException(status_code=403, detail="无权访问该私有知识库")
 
@@ -385,13 +404,30 @@ async def refresh_saved_report(
         scope = await repo.get_knowledge_base_scope(kb_id)
         if scope is None:
             raise HTTPException(status_code=404, detail="关联的知识库不存在")
-        if not can_access_kb(scope, current_user.id, current_user.is_admin):
+        if not can_access_kb(
+            scope,
+            current_user.id,
+            current_user.is_admin,
+            user_department_ids=current_user.department_ids,
+        ):
             raise HTTPException(status_code=403, detail="无权刷新该私有知识库报表")
+        rls_rules, mask_rules = await load_user_kb_policies(
+            session,
+            kb_id,
+            user_id=current_user.id,
+            is_admin=current_user.is_admin,
+            user_department_ids=current_user.department_ids,
+        )
 
     prev_report = dict(current_report)
     sections = list(current_report.get("sections") or [])
     refreshed_sections = await refresh_saved_report_sections(
-        db_manager, settings, scope, sections
+        db_manager,
+        settings,
+        scope,
+        sections,
+        rls_rules=rls_rules,
+        mask_rules=mask_rules,
     )
     refreshed_anomalies = scan_deterministic_anomalies(refreshed_sections)
     refresh_diff = compute_diagnosis_diff(prev_report, refreshed_sections, refreshed_anomalies)

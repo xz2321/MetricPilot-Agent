@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Bot,
+  Check,
   Clock,
   Database,
   FileSpreadsheet,
@@ -10,8 +11,11 @@ import {
   RotateCcw,
   Server,
   Sparkles,
+  ThumbsDown,
+  ThumbsUp,
   User,
 } from "lucide-react";
+import { deleteQueryFeedback, submitQueryFeedback } from "../lib/api";
 import type { ChatMessage, SavedReportDetail } from "../types/api";
 import { AgentStepRail } from "./AgentStepRail";
 import { ClarificationCard } from "./ClarificationCard";
@@ -23,6 +27,8 @@ interface MessageItemProps {
   message: ChatMessage;
   isBusy: boolean;
   knowledgeBaseId?: string;
+  sessionId?: string | null;
+  userQuery?: string;
   onConfirmClarification: (messageId: string, sessionId: string, value: string) => void;
   onFollowUp: (prompt: string) => void;
   onSwitchKbAndRetry?: (kbId: string, query: string) => void;
@@ -36,6 +42,8 @@ export function MessageItem({
   message,
   isBusy,
   knowledgeBaseId,
+  sessionId,
+  userQuery,
   onConfirmClarification,
   onFollowUp,
   onSwitchKbAndRetry,
@@ -46,6 +54,177 @@ export function MessageItem({
 }: MessageItemProps) {
   const [recovering, setRecovering] = useState(false);
   const [recoverHint, setRecoverHint] = useState("");
+  const [feedbackRating, setFeedbackRating] = useState<"up" | "down" | null>(
+    message.feedback?.rating ?? message.feedbackRating ?? null
+  );
+  const [feedbackId, setFeedbackId] = useState<string | null>(message.feedback?.id ?? null);
+  const [feedbackStatus, setFeedbackStatus] = useState<"pending" | "approved" | "rejected">(
+    message.feedback?.status ?? "pending"
+  );
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [correctionNote, setCorrectionNote] = useState(
+    message.feedback?.correction_note ?? ""
+  );
+  const [expectedSql, setExpectedSql] = useState(message.feedback?.expected_sql ?? "");
+  const [feedbackBusy, setFeedbackBusy] = useState(false);
+  const [feedbackHint, setFeedbackHint] = useState("");
+  const feedbackTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (message.feedback) {
+      setFeedbackRating(message.feedback.rating);
+      setFeedbackId(message.feedback.id);
+      setFeedbackStatus(message.feedback.status);
+      setCorrectionNote(message.feedback.correction_note ?? "");
+      setExpectedSql(message.feedback.expected_sql ?? "");
+    }
+  }, [message.feedback]);
+
+  const isFeedbackLocked = feedbackStatus === "approved" || feedbackStatus === "rejected";
+  const effectiveMessageId = message.serverMessageId || message.id;
+
+  const showFeedbackHint = (msg: string) => {
+    if (feedbackTimerRef.current !== null) {
+      window.clearTimeout(feedbackTimerRef.current);
+      feedbackTimerRef.current = null;
+    }
+    setFeedbackHint(msg);
+    if (msg) {
+      feedbackTimerRef.current = window.setTimeout(() => {
+        setFeedbackHint("");
+        feedbackTimerRef.current = null;
+      }, 2500);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current !== null) {
+        window.clearTimeout(feedbackTimerRef.current);
+      }
+    };
+  }, []);
+
+  const canGiveFeedback = Boolean(
+    !message.streaming &&
+      !message.error &&
+      !message.clarification &&
+      knowledgeBaseId &&
+      (message.sqls?.length || message.content)
+  );
+  const firstSql = message.sqls?.[0]?.sql || "";
+
+  const handleThumbUp = async () => {
+    if (!knowledgeBaseId || feedbackBusy) return;
+    if (isFeedbackLocked) {
+      showFeedbackHint("管理员已审核，不可修改或撤回");
+      return;
+    }
+    setFeedbackBusy(true);
+    showFeedbackHint("");
+    try {
+      if (feedbackRating === "up") {
+        if (feedbackId) {
+          await deleteQueryFeedback(feedbackId);
+        }
+        setFeedbackRating(null);
+        setFeedbackId(null);
+        setFeedbackStatus("pending");
+        setCorrectionNote("");
+        setExpectedSql("");
+        showFeedbackHint("已取消点赞");
+        return;
+      }
+      const prevWasDown = feedbackRating === "down";
+      const saved = await submitQueryFeedback({
+        knowledge_base_id: knowledgeBaseId,
+        session_id: sessionId || message.sessionId || null,
+        message_id: effectiveMessageId,
+        rating: "up",
+        query_text: userQuery || "",
+        generated_sql: firstSql,
+      });
+      setFeedbackRating("up");
+      setFeedbackId(saved.id);
+      setFeedbackStatus(saved.status || "pending");
+      setFeedbackOpen(false);
+      setCorrectionNote("");
+      showFeedbackHint(
+        prevWasDown ? "已改为点赞（再次点击可取消）" : "已点赞（再次点击可取消）"
+      );
+    } catch (err) {
+      showFeedbackHint(err instanceof Error ? err.message : "操作失败");
+    } finally {
+      setFeedbackBusy(false);
+    }
+  };
+
+  const handleOpenCorrection = () => {
+    if (isFeedbackLocked) {
+      showFeedbackHint("管理员已审核，不可修改或撤回");
+      return;
+    }
+    const nextOpen = !feedbackOpen;
+    setFeedbackOpen(nextOpen);
+    if (nextOpen && !expectedSql && firstSql) {
+      setExpectedSql(firstSql);
+    }
+    showFeedbackHint("");
+  };
+
+  const handleSubmitCorrection = async () => {
+    if (!knowledgeBaseId || feedbackBusy || isFeedbackLocked) return;
+    if (!correctionNote.trim() && !expectedSql.trim()) {
+      showFeedbackHint("请至少填写口径纠偏说明或参考 SQL");
+      return;
+    }
+    setFeedbackBusy(true);
+    showFeedbackHint("");
+    try {
+      const wasDown = feedbackRating === "down";
+      const saved = await submitQueryFeedback({
+        knowledge_base_id: knowledgeBaseId,
+        session_id: sessionId || message.sessionId || null,
+        message_id: effectiveMessageId,
+        rating: "down",
+        query_text: userQuery || "",
+        generated_sql: firstSql,
+        correction_note: correctionNote.trim(),
+        expected_sql: expectedSql.trim(),
+      });
+      setFeedbackRating("down");
+      setFeedbackId(saved.id);
+      setFeedbackStatus(saved.status || "pending");
+      setFeedbackOpen(false);
+      showFeedbackHint(
+        wasDown ? "纠偏内容已更新" : "已提交纠偏，审核后自动沉淀为黄金案例"
+      );
+    } catch (err) {
+      showFeedbackHint(err instanceof Error ? err.message : "提交纠偏失败");
+    } finally {
+      setFeedbackBusy(false);
+    }
+  };
+
+  const handleWithdrawCorrection = async () => {
+    if (!feedbackId || feedbackBusy || isFeedbackLocked) return;
+    setFeedbackBusy(true);
+    showFeedbackHint("");
+    try {
+      await deleteQueryFeedback(feedbackId);
+      setFeedbackRating(null);
+      setFeedbackId(null);
+      setFeedbackStatus("pending");
+      setCorrectionNote("");
+      setExpectedSql("");
+      setFeedbackOpen(false);
+      showFeedbackHint("已撤回纠偏");
+    } catch (err) {
+      showFeedbackHint(err instanceof Error ? err.message : "撤回失败");
+    } finally {
+      setFeedbackBusy(false);
+    }
+  };
   if (message.role === "user") {
     return (
       <div className="flex justify-end">
@@ -247,10 +426,138 @@ export function MessageItem({
           </div>
         )}
 
-        {message.elapsedMs !== undefined && (
-          <div className="flex items-center gap-1 text-[11px] text-slate-400">
-            <Clock className="h-3 w-3" />
-            耗时 {(message.elapsedMs / 1000).toFixed(1)}s
+        {(message.elapsedMs !== undefined || canGiveFeedback) && (
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
+              {message.elapsedMs !== undefined && (
+                <span className="inline-flex items-center gap-1">
+                  <Clock className="h-3 w-3" />
+                  耗时 {(message.elapsedMs / 1000).toFixed(1)}s
+                  {message.usage && message.usage.total_tokens > 0 && (
+                    <span
+                      className="text-slate-400"
+                      title={`输入 ${message.usage.prompt_tokens.toLocaleString()} / 输出 ${message.usage.completion_tokens.toLocaleString()} tokens · ${message.usage.llm_calls} 次模型调用 · 约 ¥${message.usage.estimated_cost_cny.toFixed(4)}`}
+                    >
+                      · {message.usage.total_tokens.toLocaleString()} tokens
+                    </span>
+                  )}
+                </span>
+              )}
+              {canGiveFeedback && (
+                <div className="inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={feedbackBusy || isFeedbackLocked}
+                    onClick={() => void handleThumbUp()}
+                    className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition disabled:opacity-60 ${
+                      feedbackRating === "up"
+                        ? "bg-emerald-50 font-medium text-emerald-700 hover:bg-emerald-100"
+                        : "text-slate-400 hover:bg-slate-100 hover:text-emerald-700"
+                    }`}
+                    title={
+                      isFeedbackLocked
+                        ? "管理员已审核，不可修改或撤回"
+                        : feedbackRating === "up"
+                          ? "再次点击可取消点赞"
+                          : feedbackRating === "down"
+                            ? "点击改为点赞（覆盖原纠偏）"
+                            : "准确有帮助，沉淀正向反馈"
+                    }
+                  >
+                    <ThumbsUp className="h-3 w-3" />
+                    <span>{feedbackRating === "up" ? "已点赞" : "准确"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={feedbackBusy || isFeedbackLocked}
+                    onClick={handleOpenCorrection}
+                    className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition disabled:opacity-60 ${
+                      feedbackRating === "down" || feedbackOpen
+                        ? "bg-amber-50 font-medium text-amber-700 hover:bg-amber-100"
+                        : "text-slate-400 hover:bg-slate-100 hover:text-amber-700"
+                    }`}
+                    title={
+                      isFeedbackLocked
+                        ? "管理员已审核，不可修改或撤回"
+                        : feedbackRating === "down"
+                          ? "点击修改或撤回已提交的纠偏"
+                          : "口径或 SQL 不准？提交纠偏建议"
+                    }
+                  >
+                    <ThumbsDown className="h-3 w-3" />
+                    <span>{feedbackRating === "down" ? "已纠偏" : "纠偏"}</span>
+                  </button>
+                  {isFeedbackLocked && (
+                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">
+                      {feedbackStatus === "approved" ? "已收录" : "已审核"}
+                    </span>
+                  )}
+                </div>
+              )}
+              {feedbackHint && (
+                <span className="inline-flex items-center gap-1 text-[11px] text-emerald-600">
+                  <Check className="h-3 w-3" />
+                  {feedbackHint}
+                </span>
+              )}
+            </div>
+
+            {feedbackOpen && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-3 space-y-2">
+                <div className="text-xs font-medium text-amber-900">
+                  口径纠偏反馈（审核通过后将自动加入该知识库的黄金 SQL 案例库）
+                </div>
+                <textarea
+                  rows={2}
+                  value={correctionNote}
+                  onChange={(e) => setCorrectionNote(e.target.value)}
+                  placeholder="说明哪里算错了，例如：毛利率应该剔除已退款订单，分母用净销售额..."
+                  className="w-full rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-amber-400"
+                />
+                <textarea
+                  rows={3}
+                  value={expectedSql}
+                  onChange={(e) => setExpectedSql(e.target.value)}
+                  placeholder="可选：填写您期望的标准 SQL"
+                  className="w-full rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-amber-400"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    {feedbackRating === "down" && feedbackId && (
+                      <button
+                        type="button"
+                        disabled={feedbackBusy}
+                        onClick={() => void handleWithdrawCorrection()}
+                        className="rounded-md border border-rose-200 bg-white px-2.5 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                      >
+                        撤回纠偏
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setFeedbackOpen(false)}
+                      className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] text-slate-600 hover:bg-slate-50"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      disabled={feedbackBusy}
+                      onClick={() => void handleSubmitCorrection()}
+                      className="rounded-md bg-amber-600 px-3 py-1 text-[11px] font-medium text-white hover:bg-amber-500 disabled:opacity-50"
+                    >
+                      {feedbackBusy
+                        ? "提交中..."
+                        : feedbackRating === "down"
+                          ? "保存修改"
+                          : "提交纠偏"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>

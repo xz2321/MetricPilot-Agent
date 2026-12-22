@@ -1,8 +1,8 @@
-import { useState, type FormEvent } from "react";
-import { AlertCircle, Loader2, Lock, LogIn, Sparkles, User, UserPlus } from "lucide-react";
-import { loginUser, registerUser } from "../lib/api";
+import { useEffect, useState, type FormEvent } from "react";
+import { AlertCircle, Building2, Loader2, Lock, LogIn, Sparkles, User, UserPlus } from "lucide-react";
+import { fetchSsoProviders, loginUser, registerUser } from "../lib/api";
 import { setAuthToken } from "../lib/auth";
-import type { UserProfile } from "../types/api";
+import type { SsoProviderItem, UserProfile } from "../types/api";
 
 interface AuthScreenProps {
   onAuthenticated: (user: UserProfile) => void;
@@ -15,6 +15,11 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [ssoProviders, setSsoProviders] = useState<SsoProviderItem[]>([]);
+
+  useEffect(() => {
+    void fetchSsoProviders().then(setSsoProviders);
+  }, []);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -166,7 +171,17 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
         </form>
 
         {mode === "login" && (
-          <div className="mt-5 border-t border-slate-100 pt-4 text-center">
+          <div className="mt-5 space-y-2.5 border-t border-slate-100 pt-4 text-center">
+            {ssoProviders.map((prov) => (
+              <a
+                key={prov.id}
+                href={prov.login_url}
+                className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 shadow-2xs transition hover:border-indigo-400 hover:bg-indigo-50 hover:text-indigo-700"
+              >
+                <Building2 className="h-3.5 w-3.5 text-indigo-600" />
+                使用 {prov.name} 一键登录
+              </a>
+            ))}
             <button
               type="button"
               onClick={fillDefaultAdmin}

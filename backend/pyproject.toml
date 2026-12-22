@@ -28,6 +28,7 @@ dependencies = [
     "aiomysql>=0.2.0",
     "pymysql>=1.1.0",
     "python-multipart>=0.0.20",
+    "alembic>=1.20.1",
 ]
 
 [dependency-groups]

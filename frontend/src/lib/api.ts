@@ -4,23 +4,33 @@ import type {
   AuditLogResponse,
   AuthResponse,
   DataSourceSummary,
+  DepartmentItem,
   DraftDetail,
   DraftSummary,
   ExternalDbForm,
+  GoldenSqlExample,
   HealthStatus,
   IngestionJob,
+  KbAccessPolicyItem,
   KnowledgeBaseCatalog,
   KnowledgeBaseEditorDetail,
   KnowledgeBaseSummary,
   McpServerConfig,
   McpServerSummary,
   McpToolDef,
+  ObservabilityDashboard,
+  QueryFeedbackItem,
+  QueryFeedbackListResponse,
+  ReportDeliveryLog,
   ReportPayload,
+  ReportSubscription,
   SavedReportDetail,
   SavedReportSummary,
+  SchemaDriftReport,
   SessionDetail,
   SessionSummary,
   SseEvent,
+  SsoProviderItem,
   UserProfile,
 } from "../types/api";
 import { getAuthToken, notifyUnauthorized } from "./auth";
@@ -96,12 +106,111 @@ export function changeOwnPassword(
 
 export function updateKbVisibility(
   kbId: string,
-  visibility: "public" | "private"
-): Promise<{ id: string; visibility: "public" | "private" }> {
+  visibility: "public" | "team" | "private",
+  departmentIds?: string[]
+): Promise<{ id: string; visibility: "public" | "team" | "private"; department_ids?: string[] }> {
+  const payload: Record<string, unknown> = { visibility };
+  if (departmentIds !== undefined) {
+    payload.department_ids = departmentIds;
+  }
   return jsonRequest(`/api/knowledge-bases/${encodeURIComponent(kbId)}/visibility`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ visibility }),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function checkKbSchemaDrift(kbId: string): Promise<SchemaDriftReport> {
+  return jsonRequest<SchemaDriftReport>(
+    `/api/knowledge-bases/${encodeURIComponent(kbId)}/check-drift`,
+    { method: "POST" }
+  );
+}
+
+export function fetchSsoProviders(): Promise<SsoProviderItem[]> {
+  return fetch("/api/auth/sso/providers")
+    .then((r) => (r.ok ? (r.json() as Promise<SsoProviderItem[]>) : []))
+    .catch(() => []);
+}
+
+export function fetchAdminDepartments(): Promise<DepartmentItem[]> {
+  return jsonRequest<DepartmentItem[]>("/api/admin/departments");
+}
+
+export function createAdminDepartment(
+  name: string,
+  description = ""
+): Promise<DepartmentItem> {
+  return jsonRequest<DepartmentItem>("/api/admin/departments", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, description }),
+  });
+}
+
+export function deleteAdminDepartment(deptId: string): Promise<{ status: string }> {
+  return jsonRequest(`/api/admin/departments/${encodeURIComponent(deptId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function setAdminUserDepartments(
+  userId: string,
+  departmentIds: string[]
+): Promise<{ user_id: string; department_ids: string[] }> {
+  return jsonRequest(`/api/admin/users/${encodeURIComponent(userId)}/departments`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ department_ids: departmentIds }),
+  });
+}
+
+export function fetchAdminPolicies(kbId?: string): Promise<KbAccessPolicyItem[]> {
+  const suffix = kbId ? `?knowledge_base_id=${encodeURIComponent(kbId)}` : "";
+  return jsonRequest<KbAccessPolicyItem[]>(`/api/admin/policies${suffix}`);
+}
+
+export function createAdminPolicy(payload: {
+  knowledge_base_id: string;
+  name: string;
+  target_type: KbAccessPolicyItem["target_type"];
+  target_id: string;
+  policy_type: KbAccessPolicyItem["policy_type"];
+  table_name: string;
+  column_name: string;
+  allowed_values: string[];
+  mask_strategy: KbAccessPolicyItem["mask_strategy"];
+  is_enabled: boolean;
+}): Promise<KbAccessPolicyItem> {
+  return jsonRequest<KbAccessPolicyItem>("/api/admin/policies", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateAdminPolicy(
+  policyId: string,
+  payload: Partial<{
+    name: string;
+    allowed_values: string[];
+    mask_strategy: KbAccessPolicyItem["mask_strategy"];
+    is_enabled: boolean;
+  }>
+): Promise<KbAccessPolicyItem> {
+  return jsonRequest<KbAccessPolicyItem>(
+    `/api/admin/policies/${encodeURIComponent(policyId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function deleteAdminPolicy(policyId: string): Promise<{ status: string }> {
+  return jsonRequest(`/api/admin/policies/${encodeURIComponent(policyId)}`, {
+    method: "DELETE",
   });
 }
 
@@ -141,13 +250,23 @@ export function adminCreateUser(payload: {
 
 export function adminUpdateUser(
   userId: string,
-  payload: { display_name?: string; role?: "admin" | "user"; is_active?: boolean }
+  payload: {
+    display_name?: string;
+    role?: "admin" | "user";
+    is_active?: boolean;
+    daily_token_quota?: number | null;
+    clear_daily_token_quota?: boolean;
+  }
 ): Promise<UserProfile> {
   return jsonRequest<UserProfile>(`/api/admin/users/${encodeURIComponent(userId)}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
+}
+
+export function fetchAdminObservability(days = 7): Promise<ObservabilityDashboard> {
+  return jsonRequest<ObservabilityDashboard>(`/api/admin/observability?days=${days}`);
 }
 
 export function adminResetUserPassword(
@@ -592,6 +711,181 @@ export function refreshSavedReport(reportId: string): Promise<SavedReportDetail>
 
 export function deleteSavedReport(reportId: string): Promise<{ status: string }> {
   return jsonRequest(`/api/reports/${encodeURIComponent(reportId)}`, {
+    method: "DELETE",
+  });
+}
+
+// Report Subscriptions & Webhook Delivery
+export function fetchReportSubscriptions(reportId: string): Promise<ReportSubscription[]> {
+  return jsonRequest<ReportSubscription[]>(
+    `/api/reports/${encodeURIComponent(reportId)}/subscriptions`
+  );
+}
+
+export function createReportSubscription(
+  reportId: string,
+  payload: {
+    name: string;
+    channel_type: ReportSubscription["channel_type"];
+    webhook_url: string;
+    secret?: string | null;
+    schedule_kind: ReportSubscription["schedule_kind"];
+    schedule_time: string;
+    schedule_weekday?: number | null;
+    interval_minutes?: number;
+    only_on_anomaly?: boolean;
+    is_enabled?: boolean;
+  }
+): Promise<ReportSubscription> {
+  return jsonRequest<ReportSubscription>(
+    `/api/reports/${encodeURIComponent(reportId)}/subscriptions`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function updateReportSubscription(
+  subId: string,
+  payload: Partial<{
+    name: string;
+    channel_type: ReportSubscription["channel_type"];
+    webhook_url: string;
+    secret: string;
+    clear_secret: boolean;
+    schedule_kind: ReportSubscription["schedule_kind"];
+    schedule_time: string;
+    schedule_weekday: number | null;
+    interval_minutes: number;
+    only_on_anomaly: boolean;
+    is_enabled: boolean;
+  }>
+): Promise<ReportSubscription> {
+  return jsonRequest<ReportSubscription>(
+    `/api/report-subscriptions/${encodeURIComponent(subId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function deleteReportSubscription(subId: string): Promise<{ status: string }> {
+  return jsonRequest(`/api/report-subscriptions/${encodeURIComponent(subId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function runReportSubscription(subId: string): Promise<ReportDeliveryLog & { next_run_at?: string }> {
+  return jsonRequest(`/api/report-subscriptions/${encodeURIComponent(subId)}/run`, {
+    method: "POST",
+  });
+}
+
+export function fetchSubscriptionLogs(subId: string): Promise<ReportDeliveryLog[]> {
+  return jsonRequest<ReportDeliveryLog[]>(
+    `/api/report-subscriptions/${encodeURIComponent(subId)}/logs`
+  );
+}
+
+// Query Feedback & Golden SQL Few-Shot Flywheel
+export function submitQueryFeedback(payload: {
+  knowledge_base_id: string;
+  session_id?: string | null;
+  message_id?: string | null;
+  rating: "up" | "down";
+  query_text: string;
+  generated_sql?: string;
+  correction_note?: string;
+  expected_sql?: string;
+}): Promise<QueryFeedbackItem> {
+  return jsonRequest<QueryFeedbackItem>("/api/feedback", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchQueryFeedbacks(params?: {
+  status?: string;
+  rating?: string;
+  knowledge_base_id?: string;
+  limit?: number;
+}): Promise<QueryFeedbackListResponse> {
+  const qs = new URLSearchParams();
+  if (params?.status) qs.set("status", params.status);
+  if (params?.rating) qs.set("rating", params.rating);
+  if (params?.knowledge_base_id) qs.set("knowledge_base_id", params.knowledge_base_id);
+  if (params?.limit) qs.set("limit", String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return jsonRequest<QueryFeedbackListResponse>(`/api/feedback${suffix}`);
+}
+
+export function reviewQueryFeedback(
+  feedbackId: string,
+  payload: {
+    action: "approve" | "reject";
+    question?: string;
+    sql?: string;
+    business_rule?: string;
+  }
+): Promise<{ feedback: QueryFeedbackItem; golden_example: GoldenSqlExample | null }> {
+  return jsonRequest(`/api/feedback/${encodeURIComponent(feedbackId)}/review`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchGoldenSqlExamples(kbId?: string): Promise<GoldenSqlExample[]> {
+  const suffix = kbId ? `?knowledge_base_id=${encodeURIComponent(kbId)}` : "";
+  return jsonRequest<GoldenSqlExample[]>(`/api/feedback/golden${suffix}`);
+}
+
+export function createGoldenSqlExample(payload: {
+  knowledge_base_id: string;
+  question: string;
+  sql: string;
+  business_rule?: string;
+  is_active?: boolean;
+}): Promise<GoldenSqlExample> {
+  return jsonRequest<GoldenSqlExample>("/api/feedback/golden", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateGoldenSqlExample(
+  exampleId: string,
+  payload: Partial<{
+    question: string;
+    sql: string;
+    business_rule: string;
+    is_active: boolean;
+  }>
+): Promise<GoldenSqlExample> {
+  return jsonRequest<GoldenSqlExample>(
+    `/api/feedback/golden/${encodeURIComponent(exampleId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function deleteGoldenSqlExample(exampleId: string): Promise<{ status: string }> {
+  return jsonRequest(`/api/feedback/golden/${encodeURIComponent(exampleId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function deleteQueryFeedback(feedbackId: string): Promise<{ status: string }> {
+  return jsonRequest(`/api/feedback/${encodeURIComponent(feedbackId)}`, {
     method: "DELETE",
   });
 }

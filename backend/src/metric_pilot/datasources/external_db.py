@@ -2,6 +2,7 @@
 
 import ipaddress
 import socket
+import time
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
@@ -102,7 +103,7 @@ class ExternalDbConfig(BaseModel):
     """Connection parameters for an external read-only PostgreSQL or MySQL datasource."""
 
     name: str = Field(..., min_length=1, max_length=128)
-    dialect: Literal["postgres", "mysql"]
+    dialect: Literal["postgres", "mysql", "starrocks", "doris"]
     host: str = Field(..., min_length=1, max_length=255)
     port: int = Field(..., ge=1, le=65535)
     database: str = Field(..., min_length=1, max_length=128)
@@ -116,7 +117,7 @@ def build_sqlalchemy_uri(cfg: ExternalDbConfig) -> str:
     user = quote_plus(cfg.username)
     pwd = quote_plus(cfg.password)
     db = quote_plus(cfg.database)
-    if cfg.dialect == "mysql":
+    if cfg.dialect in {"mysql", "starrocks", "doris"}:
         return f"mysql+aiomysql://{user}:{pwd}@{cfg.host}:{cfg.port}/{db}?charset=utf8mb4"
     return f"postgresql+asyncpg://{user}:{pwd}@{cfg.host}:{cfg.port}/{db}"
 
@@ -531,6 +532,8 @@ class ExternalQueryExecutor:
         self, sql: str, *, effective_limit: int, check_truncation: bool
     ) -> dict[str, Any]:
         """Execute validated SQL inside a read-only transaction with truncation detection."""
+        started = time.perf_counter()
+        ok = False
         engine = self._create_engine()
         try:
             async with engine.connect() as conn:
@@ -552,6 +555,7 @@ class ExternalQueryExecutor:
                             effective_limit + 1 if check_truncation else effective_limit
                         )
                         raw_rows = result.mappings().fetchmany(fetch_limit)
+            ok = True
         except Exception as exc:
             if is_external_db_connection_error(exc):
                 raise classify_external_db_error(
@@ -560,6 +564,18 @@ class ExternalQueryExecutor:
             raise
         finally:
             await engine.dispose()
+            try:
+                from metric_pilot.config.settings import get_settings
+                from metric_pilot.observability.metrics import metrics_registry
+
+                metrics_registry.record_sql_execution(
+                    dialect=self.dialect,
+                    duration_sec=time.perf_counter() - started,
+                    ok=ok,
+                    slow_threshold_ms=get_settings().slow_sql_threshold_ms,
+                )
+            except Exception:
+                pass
 
         has_more = check_truncation and len(raw_rows) > effective_limit
         trimmed = raw_rows[:effective_limit]
@@ -585,7 +601,7 @@ def resolve_query_executor(
             scope.connection_uri_encrypted
         )
         dialect: Literal["postgres", "mysql"] = (
-            "mysql" if scope.dialect == "mysql" else "postgres"
+            "mysql" if scope.dialect in {"mysql", "starrocks", "doris"} else "postgres"
         )
         return ExternalQueryExecutor(
             uri,

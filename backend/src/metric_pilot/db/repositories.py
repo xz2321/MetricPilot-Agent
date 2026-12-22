@@ -1,22 +1,25 @@
 """Repositories for knowledge base metadata, sessions, and read-only SQL execution."""
 
 import re
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import delete, desc, or_, select, text
+from sqlalchemy import delete, desc, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from metric_pilot.db.models import (
     CheckpointModel,
     CheckpointWriteModel,
     ColumnMetaModel,
+    KnowledgeBaseDepartmentModel,
     KnowledgeBaseModel,
     MessageModel,
     MetricMetaModel,
+    QueryFeedbackModel,
     SessionModel,
     TableMetaModel,
     UserModel,
@@ -39,17 +42,23 @@ class KnowledgeBaseScope:
     connection_uri_encrypted: str | None = None
     owner_id: str | None = None
     visibility: str = "private"
+    department_ids: frozenset[str] = frozenset()
 
 
 def can_access_kb(
     scope: KnowledgeBaseScope,
     user_id: str | None,
     is_admin: bool = False,
+    user_department_ids: list[str] | set[str] | frozenset[str] | None = None,
 ) -> bool:
     """Return True when the user can read/query the given knowledge base."""
     if is_admin or scope.visibility == "public":
         return True
-    return bool(user_id and scope.owner_id == user_id)
+    if user_id and scope.owner_id == user_id:
+        return True
+    if scope.visibility == "team" and user_department_ids:
+        return bool(scope.department_ids & set(user_department_ids))
+    return False
 
 
 def can_manage_kb(
@@ -83,19 +92,34 @@ class MetadataRepository:
         user_id: str | None = None,
         is_admin: bool = False,
         public_only: bool = False,
+        user_department_ids: list[str] | set[str] | frozenset[str] | None = None,
     ) -> list[dict[str, Any]]:
         """List visible knowledge bases along with table counts, dialect, and ownership."""
         stmt = select(KnowledgeBaseModel).order_by(KnowledgeBaseModel.created_at)
+        dept_set = set(user_department_ids or ())
         if public_only:
             stmt = stmt.where(KnowledgeBaseModel.visibility == "public")
-        elif user_id is not None and not is_admin:
-            stmt = stmt.where(
-                or_(
-                    KnowledgeBaseModel.visibility == "public",
-                    KnowledgeBaseModel.owner_id == user_id,
-                )
-            )
         kbs = (await self.session.execute(stmt)).scalars().all()
+        kb_dept_map: dict[str, list[str]] = {}
+        try:
+            kd_rows = (await self.session.execute(select(KnowledgeBaseDepartmentModel))).scalars().all()
+            for kd in kd_rows:
+                kb_dept_map.setdefault(kd.knowledge_base_id, []).append(kd.department_id)
+        except Exception:
+            kb_dept_map = {}
+
+        if not public_only and user_id is not None and not is_admin:
+            kbs = [
+                kb
+                for kb in kbs
+                if getattr(kb, "visibility", "private") == "public"
+                or getattr(kb, "owner_id", None) == user_id
+                or (
+                    getattr(kb, "visibility", "private") == "team"
+                    and bool(dept_set & set(kb_dept_map.get(kb.id, [])))
+                )
+            ]
+
         tables = (await self.session.execute(select(TableMetaModel))).scalars().all()
         tables_by_kb: dict[str, list[TableMetaModel]] = {}
         for table in tables:
@@ -114,7 +138,8 @@ class MetadataRepository:
         items: list[dict[str, Any]] = []
         for kb in kbs:
             kb_tables = tables_by_kb.get(kb.id, [])
-            vis = "public" if getattr(kb, "visibility", "private") == "public" else "private"
+            raw_vis = getattr(kb, "visibility", "private")
+            vis = raw_vis if raw_vis in {"public", "team", "private"} else "private"
             owner_id = getattr(kb, "owner_id", None)
             can_edit = bool(is_admin or (user_id and owner_id == user_id))
             items.append(
@@ -130,13 +155,14 @@ class MetadataRepository:
                     "owner_id": owner_id,
                     "owner_name": owner_names.get(owner_id or "", ""),
                     "visibility": vis,
+                    "department_ids": kb_dept_map.get(kb.id, []),
                     "can_edit": can_edit,
                 }
             )
         return items
 
     async def get_knowledge_base_scope(self, kb_id: str) -> KnowledgeBaseScope | None:
-        """Resolve dialect, schema, and allowed tables for a knowledge base."""
+        """Resolve dialect, schema, allowed tables, and team departments for a KB."""
         kb = (
             await self.session.execute(
                 select(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_id)
@@ -151,6 +177,21 @@ class MetadataRepository:
             )
         ).scalars().all()
 
+        dept_ids: frozenset[str] = frozenset()
+        try:
+            kd_ids = (
+                await self.session.execute(
+                    select(KnowledgeBaseDepartmentModel.department_id).where(
+                        KnowledgeBaseDepartmentModel.knowledge_base_id == kb_id
+                    )
+                )
+            ).scalars().all()
+            dept_ids = frozenset(kd_ids)
+        except Exception:
+            dept_ids = frozenset()
+
+        raw_vis = getattr(kb, "visibility", "private")
+        vis = raw_vis if raw_vis in {"public", "team", "private"} else "private"
         return KnowledgeBaseScope(
             id=kb.id,
             name=kb.name,
@@ -162,7 +203,8 @@ class MetadataRepository:
             datasource_kind=kb.datasource.kind,
             connection_uri_encrypted=kb.datasource.connection_uri_encrypted,
             owner_id=getattr(kb, "owner_id", None),
-            visibility="public" if getattr(kb, "visibility", "private") == "public" else "private",
+            visibility=vis,
+            department_ids=dept_ids,
         )
 
     async def knowledge_base_name_exists(
@@ -364,6 +406,31 @@ class MetadataRepository:
                 .order_by(MessageModel.created_at)
             )
         ).scalars().all()
+        feedback_by_msg: dict[str, dict[str, Any]] = {}
+        msg_ids = [msg.id for msg in messages if msg.role == "assistant"]
+        if owner_id and msg_ids:
+            try:
+                fb_rows = (
+                    await self.session.execute(
+                        select(QueryFeedbackModel)
+                        .where(
+                            QueryFeedbackModel.user_id == owner_id,
+                            QueryFeedbackModel.message_id.in_(msg_ids),
+                        )
+                        .order_by(desc(QueryFeedbackModel.created_at))
+                    )
+                ).scalars().all()
+                for fb in fb_rows:
+                    if fb.message_id and fb.message_id not in feedback_by_msg:
+                        feedback_by_msg[fb.message_id] = {
+                            "id": fb.id,
+                            "rating": fb.rating,
+                            "status": fb.status,
+                            "correction_note": fb.correction_note or "",
+                            "expected_sql": fb.expected_sql or "",
+                        }
+            except Exception:
+                feedback_by_msg = {}
         return {
             "id": session_row.id,
             "title": session_row.title,
@@ -376,6 +443,7 @@ class MetadataRepository:
                     "role": msg.role,
                     "content": msg.content,
                     "payload": msg.payload_json,
+                    "feedback": feedback_by_msg.get(msg.id),
                     "created_at": msg.created_at.isoformat(),
                 }
                 for msg in messages
@@ -526,12 +594,29 @@ class QueryExecutor:
         self, sql: str, *, effective_limit: int, check_truncation: bool
     ) -> dict[str, Any]:
         """Execute validated SQL and serialize rows with truncation detection."""
-        async with self.session.begin():
-            await self._prepare_readonly_tx()
-            result = await self.session.execute(text(sql))
-            columns = list(result.keys())
-            fetch_limit = effective_limit + 1 if check_truncation else effective_limit
-            raw_rows = result.mappings().fetchmany(fetch_limit)
+        started = time.perf_counter()
+        ok = False
+        try:
+            async with self.session.begin():
+                await self._prepare_readonly_tx()
+                result = await self.session.execute(text(sql))
+                columns = list(result.keys())
+                fetch_limit = effective_limit + 1 if check_truncation else effective_limit
+                raw_rows = result.mappings().fetchmany(fetch_limit)
+            ok = True
+        finally:
+            try:
+                from metric_pilot.config.settings import get_settings
+                from metric_pilot.observability.metrics import metrics_registry
+
+                metrics_registry.record_sql_execution(
+                    dialect="postgres",
+                    duration_sec=time.perf_counter() - started,
+                    ok=ok,
+                    slow_threshold_ms=get_settings().slow_sql_threshold_ms,
+                )
+            except Exception:
+                pass
 
         has_more = check_truncation and len(raw_rows) > effective_limit
         trimmed = raw_rows[:effective_limit]

@@ -37,6 +37,8 @@ export interface AuditLogStats {
   error_count: number;
   avg_elapsed_ms: number;
   success_rate: number;
+  today_tokens?: number;
+  today_cost_cny?: number;
 }
 
 export interface AuditLogItem {
@@ -52,7 +54,86 @@ export interface AuditLogItem {
   status: string;
   error_message?: string | null;
   elapsed_ms: number;
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
+  llm_calls?: number;
+  estimated_cost_cny?: number;
   created_at: string;
+}
+
+export interface TokenUsageSummary {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  llm_calls: number;
+  estimated_cost_cny: number;
+}
+
+export interface ObservabilityDailyPoint {
+  date: string;
+  queries: number;
+  tokens: number;
+  cost_cny: number;
+  errors: number;
+}
+
+export interface ObservabilityUserCost {
+  user_id: string;
+  username: string;
+  queries: number;
+  today_tokens: number;
+  period_tokens: number;
+  estimated_cost_cny: number;
+  daily_token_quota?: number | null;
+}
+
+export interface ObservabilityKbCost {
+  knowledge_base_id: string;
+  queries: number;
+  period_tokens: number;
+  estimated_cost_cny: number;
+}
+
+export interface RuntimeMetricsSnapshot {
+  uptime_seconds: number;
+  active_chat_streams: number;
+  http_total_requests: number;
+  http_5xx_count: number;
+  http_p50_ms: number;
+  http_p95_ms: number;
+  sql_total_executions: number;
+  sql_p50_ms: number;
+  sql_p95_ms: number;
+  slow_sql_count: number;
+  llm_total_calls: number;
+  llm_error_count: number;
+  llm_error_breakdown: Record<string, number>;
+  llm_total_tokens: number;
+  llm_total_cost_cny: number;
+  quota_rejections: number;
+}
+
+export interface ObservabilityDashboard {
+  summary: {
+    days: number;
+    today_tokens: number;
+    today_cost_cny: number;
+    period_tokens: number;
+    period_cost_cny: number;
+    today_queries: number;
+    period_queries: number;
+    p50_ms: number;
+    p95_ms: number;
+    error_rate: number;
+    default_daily_token_quota: number;
+    slow_sql_threshold_ms: number;
+    metrics_protected: boolean;
+  };
+  daily_trend: ObservabilityDailyPoint[];
+  top_users: ObservabilityUserCost[];
+  top_kbs: ObservabilityKbCost[];
+  runtime: RuntimeMetricsSnapshot;
 }
 
 export interface AuditLogResponse {
@@ -64,7 +145,56 @@ export interface AdminUserSummary extends UserProfile {
   kb_count: number;
   session_count: number;
   report_count: number;
+  daily_token_quota?: number | null;
+  department_ids?: string[];
   created_at: string;
+}
+
+export interface DepartmentItem {
+  id: string;
+  name: string;
+  description: string;
+  member_count: number;
+  kb_count: number;
+  created_at: string;
+}
+
+export interface KbAccessPolicyItem {
+  id: string;
+  knowledge_base_id: string;
+  name: string;
+  target_type: "all_users" | "role" | "department" | "user";
+  target_id: string;
+  policy_type: "rls" | "mask";
+  table_name: string;
+  column_name: string;
+  allowed_values: string[];
+  mask_strategy: "phone" | "email" | "id_card" | "redact" | "hash";
+  is_enabled: boolean;
+  created_at: string;
+}
+
+export interface SsoProviderItem {
+  id: string;
+  name: string;
+  login_url: string;
+}
+
+export interface SchemaDriftReport {
+  knowledge_base_id: string;
+  knowledge_base_name: string;
+  has_drift: boolean;
+  checked_tables: number;
+  missing_tables: string[];
+  added_columns: Array<{ table: string; column: string; live_type: string }>;
+  removed_columns: Array<{ table: string; column: string; expected_type: string }>;
+  type_changed_columns: Array<{
+    table: string;
+    column: string;
+    expected_type: string;
+    live_type: string;
+  }>;
+  checked_at: string;
 }
 
 export interface KnowledgeBaseSummary {
@@ -78,7 +208,8 @@ export interface KnowledgeBaseSummary {
   datasource_kind?: string;
   owner_id?: string | null;
   owner_name?: string;
-  visibility?: "public" | "private";
+  visibility?: "public" | "team" | "private";
+  department_ids?: string[];
   can_edit?: boolean;
 }
 
@@ -229,7 +360,7 @@ export type SseEvent =
   | { type: "answer"; message: string; follow_up_suggestions?: string[] }
   | { type: "notice"; message: string; missing_concepts?: string[]; suggested_alternatives?: string[]; suggested_kbs?: SuggestedKbItem[]; can_upload_data?: boolean; original_query?: string }
   | { type: "error"; message: string }
-  | { type: "done"; session_id?: string; elapsed_ms?: number };
+  | { type: "done"; session_id?: string; message_id?: string; elapsed_ms?: number; usage?: TokenUsageSummary };
 
 export interface ReportKpiItem {
   key: string;
@@ -348,8 +479,17 @@ export interface SavedReportDetail {
   updated_at: string;
 }
 
+export interface MessageFeedbackState {
+  id: string;
+  rating: "up" | "down";
+  status: "pending" | "approved" | "rejected";
+  correction_note?: string;
+  expected_sql?: string;
+}
+
 export interface ChatMessage {
   id: string;
+  serverMessageId?: string;
   role: "user" | "assistant";
   content: string;
   streaming?: boolean;
@@ -370,6 +510,89 @@ export interface ChatMessage {
   sessionId?: string;
   retryQuery?: string;
   elapsedMs?: number;
+  usage?: TokenUsageSummary;
+  feedbackRating?: "up" | "down";
+  feedback?: MessageFeedbackState | null;
+}
+
+export interface ReportSubscription {
+  id: string;
+  saved_report_id: string;
+  name: string;
+  channel_type: "feishu" | "dingtalk" | "wecom" | "webhook";
+  webhook_preview: string;
+  has_secret: boolean;
+  schedule_kind: "daily" | "weekly" | "interval";
+  schedule_time: string;
+  schedule_weekday?: number | null;
+  interval_minutes: number;
+  only_on_anomaly: boolean;
+  is_enabled: boolean;
+  last_run_at?: string | null;
+  next_run_at?: string | null;
+  last_status?: "ok" | "skipped" | "error" | null;
+  last_error?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ReportDeliveryLog {
+  id: string;
+  subscription_id: string;
+  saved_report_id: string;
+  trigger: "scheduled" | "manual";
+  status: "ok" | "skipped" | "error";
+  summary_text: string;
+  error_message?: string | null;
+  elapsed_ms: number;
+  created_at: string;
+}
+
+export interface QueryFeedbackItem {
+  id: string;
+  knowledge_base_id: string;
+  kb_name?: string;
+  session_id?: string | null;
+  message_id?: string | null;
+  user_id?: string | null;
+  username: string;
+  rating: "up" | "down";
+  query_text: string;
+  generated_sql: string;
+  correction_note: string;
+  expected_sql: string;
+  status: "pending" | "approved" | "rejected";
+  golden_example_id?: string | null;
+  reviewed_by?: string | null;
+  reviewed_at?: string | null;
+  created_at: string;
+}
+
+export interface QueryFeedbackStats {
+  pending_count: number;
+  up_count: number;
+  down_count: number;
+  golden_count: number;
+}
+
+export interface QueryFeedbackListResponse {
+  stats: QueryFeedbackStats;
+  items: QueryFeedbackItem[];
+}
+
+export interface GoldenSqlExample {
+  id: string;
+  knowledge_base_id: string;
+  kb_name?: string;
+  question: string;
+  sql: string;
+  business_rule: string;
+  source_feedback_id?: string | null;
+  created_by?: string | null;
+  is_active: boolean;
+  hit_count: number;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface SessionSummary {
@@ -386,6 +609,7 @@ export interface SessionDetail extends SessionSummary {
     role: "user" | "assistant";
     content: string;
     payload?: Record<string, unknown>;
+    feedback?: MessageFeedbackState | null;
     created_at: string;
   }>;
 }
@@ -489,7 +713,7 @@ export interface DataSourceSummary {
   id: string;
   name: string;
   kind: string;
-  dialect: "postgres" | "mysql";
+  dialect: "postgres" | "mysql" | "starrocks" | "doris";
   schema_name: string;
   is_read_only: boolean;
   created_at?: string | null;
@@ -497,7 +721,7 @@ export interface DataSourceSummary {
 
 export interface ExternalDbForm {
   name: string;
-  dialect: "postgres" | "mysql";
+  dialect: "postgres" | "mysql" | "starrocks" | "doris";
   host: string;
   port: number;
   database: string;

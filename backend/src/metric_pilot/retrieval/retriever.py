@@ -1,15 +1,17 @@
 """Hybrid PostgreSQL metadata retriever combining pgvector HNSW and pg_trgm enum matching."""
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from metric_pilot.config.logging import get_logger
 from metric_pilot.db.models import (
     ColumnMetaModel,
     EnumValueIndexModel,
+    GoldenSqlExampleModel,
     KnowledgeBaseModel,
     MetadataVectorModel,
     MetricMetaModel,
@@ -80,6 +82,16 @@ class JoinEdge:
     to_column: str
 
 
+@dataclass(frozen=True)
+class RetrievedGoldenExample:
+    """Validated Golden SQL Few-Shot example retrieved from feedback curation."""
+
+    id: str
+    question: str
+    sql: str
+    business_rule: str = ""
+
+
 def _parse_fk_target_table(ref_col_id: str | None, kb_id: str) -> str | None:
     """Extract target table name from a foreign-key reference like 'dim.col' or 'kb.dim.col'."""
     if not ref_col_id or "." not in ref_col_id:
@@ -103,6 +115,7 @@ class RetrievalBundle:
     join_edges: list[JoinEdge]
     matched_values: list[MatchedEnumValue]
     degraded_notice: str = ""
+    golden_examples: list[RetrievedGoldenExample] = field(default_factory=list)
 
     @property
     def table_names(self) -> list[str]:
@@ -191,6 +204,12 @@ class RetrievalBundle:
                     f"- `{val.table_name}.{val.column_name}` = '{val.value_text}'"
                 )
 
+        if self.golden_examples:
+            lines.append("\n### 已验证的黄金 SQL 参考案例（优先复用同类口径与关联写法）")
+            for idx, ex in enumerate(self.golden_examples, 1):
+                rule_line = f"\n  口径说明: {ex.business_rule}" if ex.business_rule else ""
+                lines.append(f"- 案例 {idx} 问题: {ex.question}{rule_line}\n  ```sql\n  {ex.sql}\n  ```")
+
         return "\n".join(lines)
 
 
@@ -232,6 +251,8 @@ class PgHybridRetriever:
         enum_similarity_threshold: float = 0.25,
         expand_fk_tables: bool = True,
         expand_all_tables: bool = False,
+        user_query: str = "",
+        top_k_examples: int = 3,
     ) -> RetrievalBundle:
         clean_col_queries = [q.strip() for q in column_queries if q and q.strip()]
         clean_metric_queries = [q.strip() for q in metric_queries if q and q.strip()]
@@ -261,6 +282,7 @@ class PgHybridRetriever:
         candidate_col_ids: dict[str, float] = {}
         candidate_table_ids: set[str] = set()
         candidate_metric_ids: dict[str, float] = {}
+        vec_by_text: dict[str, list[float]] = {}
         embedding_degraded = False
         degraded_notice = ""
 
@@ -686,13 +708,132 @@ class PgHybridRetriever:
                 )
             )
 
+        golden_examples = await self._retrieve_golden_examples(
+            kb_id=kb_id,
+            user_query=(user_query or (clean_col_queries[0] if clean_col_queries else "")).strip(),
+            query_vec=vec_by_text.get(clean_col_queries[0]) if clean_col_queries else None,
+            embedding_degraded=embedding_degraded,
+            top_k=top_k_examples,
+        )
+
         return RetrievalBundle(
             tables=tables,
             metrics=metrics,
             join_edges=join_edges,
             matched_values=matched_values,
             degraded_notice=degraded_notice,
+            golden_examples=golden_examples,
         )
+
+    async def _retrieve_golden_examples(
+        self,
+        *,
+        kb_id: str,
+        user_query: str,
+        query_vec: list[float] | None,
+        embedding_degraded: bool,
+        top_k: int = 3,
+    ) -> list[RetrievedGoldenExample]:
+        """Retrieve active Golden SQL Few-Shot examples via vector cosine or keyword fallback."""
+        if top_k <= 0 or not user_query:
+            return []
+
+        ordered_ids: list[str] = []
+        if query_vec is None and not embedding_degraded:
+            try:
+                vecs = await self.embedding_provider.embed_documents([user_query])
+                if vecs and vecs[0]:
+                    query_vec = vecs[0]
+            except Exception:
+                query_vec = None
+
+        if query_vec is not None and not embedding_degraded:
+            try:
+                dist_col = MetadataVectorModel.embedding.cosine_distance(query_vec).label("distance")
+                rows = (
+                    await self.session.execute(
+                        select(MetadataVectorModel.entity_id, dist_col)
+                        .where(
+                            MetadataVectorModel.knowledge_base_id == kb_id,
+                            MetadataVectorModel.entity_type == "few_shot",
+                            dist_col < 0.45,
+                        )
+                        .order_by(dist_col)
+                        .limit(top_k)
+                    )
+                ).all()
+                ordered_ids = [str(eid) for eid, _ in rows]
+            except Exception as exc:
+                logger.warning("golden_sql_vector_retrieve_failed", kb_id=kb_id, error=str(exc))
+
+        selected_rows: list[GoldenSqlExampleModel] = []
+        if ordered_ids:
+            fetched = (
+                await self.session.execute(
+                    select(GoldenSqlExampleModel).where(
+                        GoldenSqlExampleModel.knowledge_base_id == kb_id,
+                        GoldenSqlExampleModel.is_active.is_(True),
+                        GoldenSqlExampleModel.id.in_(ordered_ids),
+                    )
+                )
+            ).scalars().all()
+            by_id = {r.id: r for r in fetched}
+            selected_rows = [by_id[eid] for eid in ordered_ids if eid in by_id]
+
+        if not selected_rows:
+            tokens = [
+                tok
+                for tok in re.findall(r"[\u4e00-\u9fff]{2,}|[A-Za-z0-9_]{2,}", user_query)
+                if tok
+            ][:6]
+            if tokens:
+                try:
+                    conds = []
+                    for tok in tokens:
+                        pat = f"%{tok}%"
+                        conds.append(GoldenSqlExampleModel.question.ilike(pat))
+                        conds.append(GoldenSqlExampleModel.business_rule.ilike(pat))
+                    selected_rows = list(
+                        (
+                            await self.session.execute(
+                                select(GoldenSqlExampleModel)
+                                .where(
+                                    GoldenSqlExampleModel.knowledge_base_id == kb_id,
+                                    GoldenSqlExampleModel.is_active.is_(True),
+                                    or_(*conds),
+                                )
+                                .order_by(GoldenSqlExampleModel.hit_count.desc())
+                                .limit(top_k)
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                except Exception as exc:
+                    logger.warning("golden_sql_keyword_retrieve_failed", kb_id=kb_id, error=str(exc))
+
+        if selected_rows:
+            hit_ids = [r.id for r in selected_rows]
+            try:
+                await self.session.execute(
+                    update(GoldenSqlExampleModel)
+                    .where(GoldenSqlExampleModel.id.in_(hit_ids))
+                    .values(hit_count=GoldenSqlExampleModel.hit_count + 1)
+                )
+                await self.session.commit()
+            except Exception:
+                # Best-effort hit tracking must never fail query retrieval
+                pass
+
+        return [
+            RetrievedGoldenExample(
+                id=r.id,
+                question=r.question,
+                sql=r.sql,
+                business_rule=r.business_rule or "",
+            )
+            for r in selected_rows
+        ]
 
     async def retrieve_expanded(
         self,

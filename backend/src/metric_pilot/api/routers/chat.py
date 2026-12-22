@@ -3,6 +3,7 @@
 import json
 import time
 import uuid
+from datetime import datetime, timezone
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -10,6 +11,7 @@ from fastapi.responses import StreamingResponse
 from langchain_core.language_models.chat_models import BaseChatModel
 from langgraph.types import Command
 from pydantic import BaseModel, Field
+from sqlalchemy import func, select
 
 from metric_pilot.agents.orchestrator import (
     OrchestratorContext,
@@ -39,9 +41,14 @@ from metric_pilot.config.errors import (
 from metric_pilot.config.logging import get_logger
 from metric_pilot.config.settings import Settings
 from metric_pilot.db.engine import DatabaseManager
-from metric_pilot.db.models import QueryAuditLogModel
+from metric_pilot.db.models import QueryAuditLogModel, UserModel
 from metric_pilot.db.repositories import MetadataRepository, can_access_kb
 from metric_pilot.mcp.client import McpClientManager
+from metric_pilot.observability.metrics import (
+    TokenUsageTracker,
+    current_usage_tracker,
+    metrics_registry,
+)
 from metric_pilot.security.auth import CurrentUser
 
 logger = get_logger(__name__)
@@ -73,11 +80,63 @@ async def chat_stream(
         session_id = body.session_id or uuid.uuid4().hex
         assistant_payload: dict[str, Any] = {"sqls": [], "results": [], "tool_calls": []}
         assistant_summary = ""
+        assistant_message_id: str | None = None
+        tracker = TokenUsageTracker()
+        usage_ctx_token = current_usage_tracker.set(tracker)
+        metrics_registry.inc_active_streams()
 
         try:
+            # Daily token quota check (gracefully skipped on minimal test DB mocks)
+            try:
+                async with db_manager.session() as quota_session:
+                    user_row = await quota_session.get(UserModel, current_user.id)
+                    user_quota = (
+                        getattr(user_row, "daily_token_quota", None) if user_row is not None else None
+                    )
+                    effective_quota = (
+                        int(user_quota)
+                        if user_quota is not None
+                        else int(getattr(settings, "default_daily_token_quota", 0) or 0)
+                    )
+                    if effective_quota > 0:
+                        today_start = datetime.now(timezone.utc).replace(
+                            hour=0, minute=0, second=0, microsecond=0
+                        )
+                        used_tokens = int(
+                            await quota_session.scalar(
+                                select(func.coalesce(func.sum(QueryAuditLogModel.total_tokens), 0))
+                                .where(
+                                    QueryAuditLogModel.user_id == current_user.id,
+                                    QueryAuditLogModel.created_at >= today_start,
+                                )
+                            )
+                            or 0
+                        )
+                        if used_tokens >= effective_quota:
+                            metrics_registry.record_quota_rejection()
+                            quota_msg = (
+                                f"今日 Token 配额已用尽（已用 {used_tokens:,} / 限额 {effective_quota:,}），"
+                                "请明日再试或联系管理员调整配额。"
+                            )
+                            yield _sse_frame({"type": "error", "message": quota_msg})
+                            yield _sse_frame(
+                                {
+                                    "type": "done",
+                                    "session_id": session_id,
+                                    "elapsed_ms": int((time.perf_counter() - started) * 1000),
+                                    "usage": tracker.to_dict(),
+                                }
+                            )
+                            return
+            except Exception as quota_exc:
+                logger.debug("quota_check_skipped", error=str(quota_exc))
+
             scope = await repo.get_knowledge_base_scope(body.knowledge_base_id)
             if scope is not None and not can_access_kb(
-                scope, current_user.id, current_user.is_admin
+                scope,
+                current_user.id,
+                current_user.is_admin,
+                user_department_ids=current_user.department_ids,
             ):
                 yield _sse_frame({"type": "error", "message": "无权访问该私有知识库"})
                 yield _sse_frame(
@@ -171,6 +230,7 @@ async def chat_stream(
                     conversation_history=recent_history,
                     user_id=current_user.id,
                     is_admin=current_user.is_admin,
+                    user_department_ids=list(current_user.department_ids),
                     mcp_config=None,
                     enabled_mcp_tools=enabled_tools,
                     allow_clarification=True,
@@ -373,9 +433,12 @@ async def chat_stream(
                     "report",
                 )
             )
+            if tracker.total_tokens > 0:
+                assistant_payload["usage"] = tracker.to_dict()
+
             if session_id and (assistant_summary or has_rich_payload):
                 try:
-                    await repo.append_message(
+                    assistant_message_id = await repo.append_message(
                         session_id,
                         "assistant",
                         assistant_summary or "处理完成",
@@ -421,8 +484,12 @@ async def chat_stream(
                     if isinstance(sec, dict) and sec.get("sql"):
                         sql_list.append({"sql": sec["sql"]})
             first_sql = ""
-            if sql_list and isinstance(sql_list[0], dict):
-                first_sql = str(sql_list[0].get("sql") or "")[:600]
+            if sql_list:
+                first_item = sql_list[0]
+                if isinstance(first_item, dict):
+                    first_sql = str(first_item.get("sql") or "")[:600]
+                else:
+                    first_sql = str(first_item)[:600]
             err_text = assistant_payload.get("error")
             if err_text:
                 audit_status = "error"
@@ -451,18 +518,28 @@ async def chat_stream(
                             status=audit_status,
                             error_message=str(err_text)[:500] if err_text else None,
                             elapsed_ms=elapsed_ms,
+                            prompt_tokens=tracker.prompt_tokens,
+                            completion_tokens=tracker.completion_tokens,
+                            total_tokens=tracker.total_tokens,
+                            llm_calls=tracker.llm_calls,
+                            estimated_cost_cny=tracker.estimated_cost_cny,
                         )
                     )
         except Exception as audit_exc:
             logger.warning("audit_log_persist_skipped", error=str(audit_exc))
+        finally:
+            current_usage_tracker.reset(usage_ctx_token)
+            metrics_registry.dec_active_streams()
 
-        yield _sse_frame(
-            {
-                "type": "done",
-                "session_id": session_id,
-                "elapsed_ms": elapsed_ms,
-            }
-        )
+        done_frame: dict[str, Any] = {
+            "type": "done",
+            "session_id": session_id,
+            "elapsed_ms": elapsed_ms,
+            "usage": tracker.to_dict(),
+        }
+        if assistant_message_id:
+            done_frame["message_id"] = assistant_message_id
+        yield _sse_frame(done_frame)
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 

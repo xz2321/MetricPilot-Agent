@@ -31,6 +31,7 @@ class KnowledgeBaseSummary(BaseModel):
     owner_id: str | None = None
     owner_name: str = ""
     visibility: str = "private"
+    department_ids: list[str] = Field(default_factory=list)
     can_edit: bool = False
 
 

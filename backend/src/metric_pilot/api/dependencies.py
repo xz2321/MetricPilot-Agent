@@ -5,13 +5,14 @@ from typing import Annotated, Any
 
 from fastapi import Depends, HTTPException, Request
 from langchain_core.language_models.chat_models import BaseChatModel
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from metric_pilot.agents.orchestrator import SqlRunnerFn
 from metric_pilot.config.settings import Settings, get_settings
 from metric_pilot.datasources.external_db import ExternalDbConnector
 from metric_pilot.db.engine import DatabaseManager
-from metric_pilot.db.models import UserModel
+from metric_pilot.db.models import UserDepartmentModel, UserModel
 from metric_pilot.db.repositories import MetadataRepository, QueryExecutor
 from metric_pilot.ingestion.job_runner import IngestionJobRunner
 from metric_pilot.mcp.client import McpClientManager
@@ -130,12 +131,28 @@ async def get_current_user(
         if token_tv is not None and int(token_tv) != current_tv:
             raise HTTPException(status_code=401, detail="密码已变更，请重新登录")
         role_val = "admin" if user.role == "admin" else "user"
+        dept_ids: list[str] = []
+        try:
+            dept_ids = list(
+                (
+                    await session.execute(
+                        select(UserDepartmentModel.department_id).where(
+                            UserDepartmentModel.user_id == user.id
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        except Exception:
+            dept_ids = []
         return CurrentUser(
             id=user.id,
             username=user.username,
             display_name=user.display_name or user.username,
             role=role_val,  # type: ignore[arg-type]
             is_active=bool(user.is_active),
+            department_ids=dept_ids,
         )
 
 

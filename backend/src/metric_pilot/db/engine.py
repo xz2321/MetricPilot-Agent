@@ -109,6 +109,26 @@ class DatabaseManager:
                 )
             )
             await conn.execute(
+                text("ALTER TABLE app.users ADD COLUMN IF NOT EXISTS daily_token_quota INTEGER")
+            )
+            await conn.execute(
+                text("ALTER TABLE app.users ADD COLUMN IF NOT EXISTS sso_provider VARCHAR(32)")
+            )
+            await conn.execute(
+                text("ALTER TABLE app.users ADD COLUMN IF NOT EXISTS sso_subject VARCHAR(256)")
+            )
+            await conn.execute(
+                text("CREATE INDEX IF NOT EXISTS idx_users_sso_subject ON app.users (sso_subject)")
+            )
+            for col_sql in (
+                "ALTER TABLE app.query_audit_logs ADD COLUMN IF NOT EXISTS prompt_tokens INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE app.query_audit_logs ADD COLUMN IF NOT EXISTS completion_tokens INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE app.query_audit_logs ADD COLUMN IF NOT EXISTS total_tokens INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE app.query_audit_logs ADD COLUMN IF NOT EXISTS llm_calls INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE app.query_audit_logs ADD COLUMN IF NOT EXISTS estimated_cost_cny DOUBLE PRECISION NOT NULL DEFAULT 0",
+            ):
+                await conn.execute(text(col_sql))
+            await conn.execute(
                 text(
                     "CREATE INDEX IF NOT EXISTS idx_metadata_vectors_embedding_hnsw "
                     "ON app.metadata_vectors USING hnsw (embedding vector_cosine_ops)"

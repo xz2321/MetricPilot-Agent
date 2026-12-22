@@ -8,7 +8,7 @@ import secrets
 import time
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from metric_pilot.config.settings import Settings
 
@@ -26,6 +26,7 @@ class CurrentUser(BaseModel):
     display_name: str
     role: Literal["admin", "user"]
     is_active: bool = True
+    department_ids: list[str] = Field(default_factory=list)
 
     @property
     def is_admin(self) -> bool:

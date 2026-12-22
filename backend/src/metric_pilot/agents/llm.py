@@ -3,6 +3,7 @@
 from langchain_openai import ChatOpenAI
 
 from metric_pilot.config.settings import Settings
+from metric_pilot.observability.metrics import MetricsCallbackHandler
 
 
 def create_chat_model(settings: Settings) -> ChatOpenAI:
@@ -13,6 +14,7 @@ def create_chat_model(settings: Settings) -> ChatOpenAI:
         api_key=settings.llm_api_key or "not-configured",
         temperature=settings.llm_temperature,
         timeout=settings.llm_timeout_seconds,
+        callbacks=[MetricsCallbackHandler(tier="strong", settings=settings)],
     )
 
 
@@ -24,4 +26,5 @@ def create_fast_chat_model(settings: Settings) -> ChatOpenAI:
         api_key=settings.llm_fast_api_key or settings.llm_api_key or "not-configured",
         temperature=settings.llm_temperature,
         timeout=settings.llm_fast_timeout_seconds,
+        callbacks=[MetricsCallbackHandler(tier="fast", settings=settings)],
     )

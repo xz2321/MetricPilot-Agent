@@ -37,13 +37,15 @@ class UserModel(Base):
     token_version: Mapped[int] = mapped_column(
         Integer, nullable=False, default=1, server_default="1"
     )
+    daily_token_quota: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    sso_provider: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    sso_subject: Mapped[str | None] = mapped_column(String(256), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
-
 
 class DataSourceModel(Base):
     """Registered analytical data source (local DW or external read-only DB)."""
@@ -64,7 +66,6 @@ class DataSourceModel(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
-
 
 class KnowledgeBaseModel(Base):
     """Logical knowledge base grouping tables, columns, and metrics."""
@@ -87,6 +88,7 @@ class KnowledgeBaseModel(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
+
 
     datasource: Mapped[DataSourceModel] = relationship("DataSourceModel", lazy="joined")
 
@@ -223,7 +225,6 @@ class SessionModel(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
 
-
 class MessageModel(Base):
     """Individual user or assistant turn stored in a session."""
 
@@ -299,7 +300,6 @@ class IngestionDraftModel(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
 
-
 class IngestionJobModel(Base):
     """Background ingestion job status, progress, and retry tracking."""
 
@@ -324,7 +324,6 @@ class IngestionJobModel(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
 
-
 class SavedReportModel(Base):
     """Persisted executive report blueprint + verified SQL cards for zero-LLM fast refresh."""
 
@@ -348,6 +347,7 @@ class SavedReportModel(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
+
 
 class McpServerModel(Base):
     """Persisted external MCP server with encrypted bearer token and public/private isolation."""
@@ -382,7 +382,6 @@ class McpServerModel(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
 
-
 class QueryAuditLogModel(Base):
     """Audit trail for every chat/NL2SQL execution supporting admin observability."""
 
@@ -402,6 +401,242 @@ class QueryAuditLogModel(Base):
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="ok")
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     elapsed_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    prompt_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    completion_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    total_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    llm_calls: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    estimated_cost_cny: Mapped[float] = mapped_column(
+        Float, nullable=False, default=0.0, server_default="0"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+    )
+
+
+class ReportSubscriptionModel(Base):
+    """Scheduled webhook push rule bound to a saved executive report."""
+
+    __tablename__ = "report_subscriptions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    saved_report_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("app.saved_reports.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    owner_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    channel_type: Mapped[str] = mapped_column(String(24), nullable=False, default="feishu")
+    webhook_url_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    webhook_preview: Mapped[str] = mapped_column(String(256), nullable=False, default="")
+    secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    schedule_kind: Mapped[str] = mapped_column(String(24), nullable=False, default="daily")
+    schedule_time: Mapped[str] = mapped_column(String(16), nullable=False, default="09:00")
+    schedule_weekday: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    interval_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=1440)
+    only_on_anomaly: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    is_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    next_run_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+    last_status: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+class ReportDeliveryLogModel(Base):
+    """Execution history of scheduled and manual report webhook deliveries."""
+
+    __tablename__ = "report_delivery_logs"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    subscription_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("app.report_subscriptions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    saved_report_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    trigger: Mapped[str] = mapped_column(String(24), nullable=False, default="scheduled")
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="ok")
+    summary_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    elapsed_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    prompt_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    completion_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    total_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    llm_calls: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    estimated_cost_cny: Mapped[float] = mapped_column(
+        Float, nullable=False, default=0.0, server_default="0"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+    )
+
+
+class QueryFeedbackModel(Base):
+    """User thumbs up/down feedback and SQL correction submissions."""
+
+    __tablename__ = "query_feedback"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    knowledge_base_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("app.knowledge_bases.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    session_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    message_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    user_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    username: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    rating: Mapped[str] = mapped_column(String(16), nullable=False, default="down")
+    query_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    generated_sql: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    correction_note: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    expected_sql: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="pending", index=True)
+    golden_example_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    reviewed_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+class GoldenSqlExampleModel(Base):
+    """Curated, sqlglot-verified question-to-SQL examples injected as Few-Shot hints."""
+
+    __tablename__ = "golden_sql_examples"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    knowledge_base_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("app.knowledge_bases.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    sql: Mapped[str] = mapped_column(Text, nullable=False)
+    business_rule: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    source_feedback_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
+    hit_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class DepartmentModel(Base):
+    """Enterprise department / team group for scoped knowledge base sharing and RLS."""
+
+    __tablename__ = "departments"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class UserDepartmentModel(Base):
+    """Many-to-many assignment between users and departments."""
+
+    __tablename__ = "user_departments"
+
+    user_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("app.users.id", ondelete="CASCADE"), primary_key=True
+    )
+    department_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("app.departments.id", ondelete="CASCADE"), primary_key=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class KnowledgeBaseDepartmentModel(Base):
+    """Departments granted access to a knowledge base with visibility='team'."""
+
+    __tablename__ = "kb_departments"
+
+    knowledge_base_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("app.knowledge_bases.id", ondelete="CASCADE"), primary_key=True
+    )
+    department_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("app.departments.id", ondelete="CASCADE"), primary_key=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class KbAccessPolicyModel(Base):
+    """Row-level security (RLS) or sensitive-column masking policy on a knowledge base."""
+
+    __tablename__ = "kb_access_policies"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    knowledge_base_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("app.knowledge_bases.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    target_type: Mapped[str] = mapped_column(String(24), nullable=False, default="all_users")
+    target_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    policy_type: Mapped[str] = mapped_column(String(16), nullable=False, default="rls")
+    table_name: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    column_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    allowed_values_json: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    mask_strategy: Mapped[str] = mapped_column(String(24), nullable=False, default="redact")
+    is_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
