@@ -3,7 +3,7 @@
 import asyncio
 import json
 from collections.abc import Awaitable, Callable
-from typing import Any, NotRequired, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
@@ -44,6 +44,101 @@ from metric_pilot.security.data_policy import PolicyEnforcedQueryExecutor, load_
 from metric_pilot.tools.time_tools import execute_builtin_tool
 
 logger = get_logger(__name__)
+
+class _JsonFieldStreamExtractor:
+    """Incrementally extracts and unescapes a target string field from streamed JSON chunks."""
+
+    def __init__(self, field_name: str = "answer_markdown") -> None:
+        self._needle = f'"{field_name}"'
+        self._buffer = ""
+        self._mode: Literal["search_key", "search_colon", "search_quote", "in_value", "done"] = (
+            "search_key"
+        )
+        self._escape = False
+        self._unicode_buf: str | None = None
+
+    def feed(self, chunk: str) -> str:
+        if not chunk or self._mode == "done":
+            return ""
+        self._buffer += chunk
+        out: list[str] = []
+
+        while self._buffer and self._mode != "done":
+            if self._mode == "search_key":
+                idx = self._buffer.find(self._needle)
+                if idx == -1:
+                    keep = len(self._needle) - 1
+                    if len(self._buffer) > keep:
+                        self._buffer = self._buffer[-keep:]
+                    break
+                self._buffer = self._buffer[idx + len(self._needle) :]
+                self._mode = "search_colon"
+            elif self._mode == "search_colon":
+                stripped = self._buffer.lstrip()
+                if not stripped:
+                    self._buffer = ""
+                    break
+                if stripped[0] == ":":
+                    self._buffer = stripped[1:]
+                    self._mode = "search_quote"
+                else:
+                    self._buffer = stripped
+                    self._mode = "search_key"
+            elif self._mode == "search_quote":
+                stripped = self._buffer.lstrip()
+                if not stripped:
+                    self._buffer = ""
+                    break
+                if stripped[0] == '"':
+                    self._buffer = stripped[1:]
+                    self._mode = "in_value"
+                else:
+                    self._mode = "done"
+                    break
+            elif self._mode == "in_value":
+                i = 0
+                buf = self._buffer
+                while i < len(buf):
+                    ch = buf[i]
+                    i += 1
+                    if self._unicode_buf is not None:
+                        self._unicode_buf += ch
+                        if len(self._unicode_buf) == 4:
+                            try:
+                                out.append(chr(int(self._unicode_buf, 16)))
+                            except ValueError:
+                                out.append(self._unicode_buf)
+                            self._unicode_buf = None
+                        continue
+                    if self._escape:
+                        self._escape = False
+                        if ch == "n":
+                            out.append("\n")
+                        elif ch == "r":
+                            out.append("\r")
+                        elif ch == "t":
+                            out.append("\t")
+                        elif ch == "b":
+                            out.append("\b")
+                        elif ch == "f":
+                            out.append("\f")
+                        elif ch == "u":
+                            self._unicode_buf = ""
+                        else:
+                            out.append(ch)
+                        continue
+                    if ch == "\\":
+                        self._escape = True
+                    elif ch == '"':
+                        self._mode = "done"
+                        break
+                    else:
+                        out.append(ch)
+                self._buffer = buf[i:]
+                break
+
+        return "".join(out)
+
 
 SqlRunnerFn = Callable[
     [str, "OrchestratorState", Callable[[dict[str, Any]], None]],
@@ -157,7 +252,9 @@ def make_sql_runner(
                     mask_rules=mask_rules,
                 )
             dialect_val = (
-                scope.dialect if scope.dialect in {"mysql", "starrocks", "doris"} else "postgres"
+                scope.dialect
+                if scope.dialect in {"mysql", "starrocks", "doris", "clickhouse", "mssql"}
+                else "postgres"
             )
             sql_state = SqlAgentState(
                 query=sub_query,
@@ -945,8 +1042,29 @@ async def synthesize_node(
                         )
                     ),
                 ]
-            response = await llm.ainvoke(messages)
-            last_raw_text = _extract_text(response.content)
+            if attempt == 0 and callable(getattr(llm, "astream", None)):
+                raw_parts: list[str] = []
+                extractor = _JsonFieldStreamExtractor("answer_markdown")
+                streamed_any = False
+                try:
+                    async for chunk in llm.astream(messages):
+                        piece = _extract_text(getattr(chunk, "content", chunk))
+                        if not piece:
+                            continue
+                        raw_parts.append(piece)
+                        delta = extractor.feed(piece)
+                        if delta:
+                            streamed_any = True
+                            writer({"type": "answer_delta", "delta": delta})
+                    last_raw_text = "".join(raw_parts)
+                except (NotImplementedError, TypeError):
+                    if streamed_any:
+                        raise
+                    response = await llm.ainvoke(messages)
+                    last_raw_text = _extract_text(response.content)
+            else:
+                response = await llm.ainvoke(messages)
+                last_raw_text = _extract_text(response.content)
             try:
                 parsed_result = SynthesizerOutput.model_validate(
                     _parse_json_object(last_raw_text)

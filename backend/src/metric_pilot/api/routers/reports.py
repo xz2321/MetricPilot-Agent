@@ -175,7 +175,11 @@ async def refresh_saved_report_sections(
     mask_rules: list[MaskRule] | None = None,
 ) -> list[dict[str, Any]]:
     """Concurrently re-validate and re-execute every card's SQL with zero LLM calls."""
-    dialect: str = scope.dialect if scope.dialect in {"mysql", "starrocks", "doris"} else "postgres"
+    dialect: str = (
+        scope.dialect
+        if scope.dialect in {"mysql", "starrocks", "doris", "clickhouse", "mssql"}
+        else "postgres"
+    )
 
     async def _refresh_one(sec: dict[str, Any]) -> dict[str, Any]:
         updated = dict(sec)
@@ -473,7 +477,11 @@ async def apply_global_report_filters(
             table_columns.setdefault(tname, set()).add(c.name.lower())
 
     candidate_dates = [d["column"] for d in opts.get("date_columns") or [] if d.get("column")]
-    dialect = scope.dialect if scope.dialect in {"mysql", "starrocks", "doris"} else "postgres"
+    dialect = (
+        scope.dialect
+        if scope.dialect in {"mysql", "starrocks", "doris", "clickhouse", "mssql"}
+        else "postgres"
+    )
     dim_payload = [{"column": d.column, "value": d.value} for d in body.dimension_filters]
 
     rewritten_sections: list[dict[str, Any]] = []

@@ -16,7 +16,9 @@ _DATE_NAME_HINTS = ("_date", "_at", "_time", "date", "dt")
 
 def _sg_dialect(dialect: str) -> str:
     d = (dialect or "postgres").strip().lower()
-    if d in {"mysql", "starrocks", "doris"}:
+    if d == "mssql":
+        return "tsql"
+    if d in {"mysql", "starrocks", "doris", "clickhouse"}:
         return d
     return "postgres"
 

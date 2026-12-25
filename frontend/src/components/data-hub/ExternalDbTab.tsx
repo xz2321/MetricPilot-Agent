@@ -166,14 +166,36 @@ export function ExternalDbTab({ knowledgeBases, onOpenDraft }: ExternalDbTabProp
           <select
             value={form.dialect}
             onChange={(e) => {
-              const dialect = e.target.value as "postgres" | "mysql" | "starrocks" | "doris";
+              const dialect = e.target.value as
+                | "postgres"
+                | "mysql"
+                | "starrocks"
+                | "doris"
+                | "clickhouse"
+                | "mssql";
               const defaultPort =
-                dialect === "mysql" ? 3306 : dialect === "postgres" ? 5432 : 9030;
+                dialect === "mysql"
+                  ? 3306
+                  : dialect === "postgres"
+                    ? 5432
+                    : dialect === "clickhouse"
+                      ? 8123
+                      : dialect === "mssql"
+                        ? 1433
+                        : 9030;
+              const defaultSchema =
+                dialect === "postgres"
+                  ? "public"
+                  : dialect === "clickhouse"
+                    ? "default"
+                    : dialect === "mssql"
+                      ? "dbo"
+                      : form.database;
               setForm({
                 ...form,
                 dialect,
                 port: defaultPort,
-                schema_name: dialect === "postgres" ? "public" : form.database,
+                schema_name: defaultSchema,
               });
             }}
             className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-indigo-500"
@@ -182,6 +204,8 @@ export function ExternalDbTab({ knowledgeBases, onOpenDraft }: ExternalDbTabProp
             <option value="mysql">MySQL</option>
             <option value="starrocks">StarRocks (MySQL 协议)</option>
             <option value="doris">Apache Doris (MySQL 协议)</option>
+            <option value="clickhouse">ClickHouse (HTTP 8123)</option>
+            <option value="mssql">SQL Server / MSSQL (1433)</option>
           </select>
           <input
             required

@@ -133,10 +133,21 @@ def _fallback_tokens(query: str) -> list[str]:
     return pieces[:5] or [query.strip()]
 
 
+def _to_sqlglot_read_dialect(dialect: str) -> str:
+    d = (dialect or "").strip().lower()
+    if d == "mssql":
+        return "tsql"
+    if d in {"starrocks", "doris"}:
+        return "mysql"
+    if d in {"postgres", "mysql", "clickhouse"}:
+        return d
+    return "postgres"
+
+
 def _extract_where_date_literals(sql: str, dialect: str) -> list[str]:
     """Extract YYYY-MM-DD / YYYY-MM / YYYY literals from WHERE clauses via sqlglot AST."""
     try:
-        statements = sqlglot_parse(sql, read=dialect)
+        statements = sqlglot_parse(sql, read=_to_sqlglot_read_dialect(dialect))
     except ParseError:
         return []
     if not statements or statements[0] is None:
@@ -173,7 +184,7 @@ def _extract_where_date_literals(sql: str, dialect: str) -> list[str]:
 def _extract_where_string_literals(sql: str, dialect: str) -> list[str]:
     """Extract non-date equality/IN string literals from WHERE clauses for enum probing."""
     try:
-        statements = sqlglot_parse(sql, read=dialect)
+        statements = sqlglot_parse(sql, read=_to_sqlglot_read_dialect(dialect))
     except ParseError:
         return []
     if not statements or statements[0] is None:
@@ -240,7 +251,7 @@ def _extract_where_column_string_filters(
 ) -> list[tuple[str | None, str, str]]:
     """Extract (resolved_table_or_none, column_name, literal) tuples from WHERE EQ/IN clauses."""
     try:
-        statements = sqlglot_parse(sql, read=dialect)
+        statements = sqlglot_parse(sql, read=_to_sqlglot_read_dialect(dialect))
     except ParseError:
         return []
     if not statements or statements[0] is None:
@@ -326,7 +337,7 @@ def _is_effectively_empty_result(
         for v in vals
     ):
         try:
-            statements = sqlglot_parse(sql, read=dialect)
+            statements = sqlglot_parse(sql, read=_to_sqlglot_read_dialect(dialect))
         except ParseError:
             return False
         if not statements or statements[0] is None:

@@ -389,7 +389,14 @@ async def create_external_datasource(
         validate_external_db_host(body.host, body.port, settings)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    default_schema = body.database if body.dialect == "mysql" else "public"
+    if body.dialect in {"mysql", "starrocks", "doris"}:
+        default_schema = body.database
+    elif body.dialect == "clickhouse":
+        default_schema = "default"
+    elif body.dialect == "mssql":
+        default_schema = "dbo"
+    else:
+        default_schema = "public"
     schema_name = validate_identifier((body.schema_name or default_schema).strip())
     uri = build_sqlalchemy_uri(body)
     encrypted_uri = build_secret_box(settings.app_secret_key or settings.jwt_secret_key).encrypt(

@@ -35,12 +35,10 @@ class MaskRule:
 
 def _sqlglot_dialect(dialect: str) -> str:
     d = (dialect or "postgres").strip().lower()
-    if d == "starrocks":
-        return "starrocks"
-    if d == "doris":
-        return "doris"
-    if d == "mysql":
-        return "mysql"
+    if d == "mssql":
+        return "tsql"
+    if d in {"starrocks", "doris", "mysql", "clickhouse"}:
+        return d
     return "postgres"
 
 

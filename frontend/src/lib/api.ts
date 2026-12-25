@@ -18,6 +18,9 @@ import type {
   KnowledgeBaseCatalog,
   KnowledgeBaseEditorDetail,
   KnowledgeBaseSummary,
+  LlmConfigItem,
+  LlmConfigListResponse,
+  LlmConfigTestResponse,
   McpServerConfig,
   McpServerSummary,
   McpToolDef,
@@ -1068,5 +1071,70 @@ export function batchSaveKbMetrics(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ metrics }),
+  });
+}
+
+// Runtime Online LLM Provider Configuration
+export function fetchAdminLlmConfigs(): Promise<LlmConfigListResponse> {
+  return jsonRequest<LlmConfigListResponse>("/api/admin/llm-configs");
+}
+
+export function createAdminLlmConfig(payload: {
+  name: string;
+  provider: string;
+  tier: "strong" | "fast";
+  base_url: string;
+  model_name: string;
+  api_key: string;
+  temperature: number;
+  timeout_seconds: number;
+  is_active: boolean;
+}): Promise<LlmConfigItem> {
+  return jsonRequest<LlmConfigItem>("/api/admin/llm-configs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateAdminLlmConfig(
+  cfgId: string,
+  payload: Partial<{
+    name: string;
+    provider: string;
+    tier: "strong" | "fast";
+    base_url: string;
+    model_name: string;
+    api_key: string;
+    clear_api_key: boolean;
+    temperature: number;
+    timeout_seconds: number;
+    is_active: boolean;
+  }>
+): Promise<LlmConfigItem> {
+  return jsonRequest<LlmConfigItem>(`/api/admin/llm-configs/${encodeURIComponent(cfgId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteAdminLlmConfig(cfgId: string): Promise<{ status: string }> {
+  return jsonRequest(`/api/admin/llm-configs/${encodeURIComponent(cfgId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function testAdminLlmConfig(payload: {
+  config_id?: string;
+  base_url?: string;
+  model_name?: string;
+  api_key?: string;
+  timeout_seconds?: number;
+}): Promise<LlmConfigTestResponse> {
+  return jsonRequest<LlmConfigTestResponse>("/api/admin/llm-configs/test", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
   });
 }

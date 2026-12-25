@@ -156,17 +156,30 @@ async def inspect_kb_schema_drift(
         uri = build_secret_box(settings.app_secret_key or settings.jwt_secret_key).decrypt(
             ds.connection_uri_encrypted
         )
-        engine = create_async_engine(uri, pool_pre_ping=True)
-        try:
-            async with engine.connect() as conn:
-                live = await _fetch_live_columns(
-                    conn,
-                    dialect=ds.dialect,
-                    schema_name=ds.schema_name,
-                    table_names=table_list,
-                )
-        finally:
-            await engine.dispose()
+        if ds.dialect == "clickhouse":
+            from metric_pilot.datasources.olap_and_mssql import ClickHouseHttpExecutor
+
+            live = await ClickHouseHttpExecutor(
+                uri, schema_name=ds.schema_name
+            ).fetch_live_columns(ds.schema_name, table_list)
+        elif ds.dialect == "mssql":
+            from metric_pilot.datasources.olap_and_mssql import MssqlTdsExecutor
+
+            live = await MssqlTdsExecutor(
+                uri, schema_name=ds.schema_name
+            ).fetch_live_columns(ds.schema_name, table_list)
+        else:
+            engine = create_async_engine(uri, pool_pre_ping=True)
+            try:
+                async with engine.connect() as conn:
+                    live = await _fetch_live_columns(
+                        conn,
+                        dialect=ds.dialect,
+                        schema_name=ds.schema_name,
+                        table_names=table_list,
+                    )
+            finally:
+                await engine.dispose()
     else:
         async with db_manager.engine.connect() as conn:
             live = await _fetch_live_columns(

@@ -1,4 +1,4 @@
-"""External read-only PostgreSQL and MySQL database connector and query executor."""
+"""External read-only PostgreSQL, MySQL, StarRocks/Doris, ClickHouse, and SQL Server connector."""
 
 import ipaddress
 import socket
@@ -17,6 +17,10 @@ from metric_pilot.config.errors import (
     is_external_db_connection_error,
 )
 from metric_pilot.config.settings import Settings
+from metric_pilot.datasources.olap_and_mssql import (
+    ClickHouseHttpExecutor,
+    MssqlTdsExecutor,
+)
 from metric_pilot.db.repositories import KnowledgeBaseScope, QueryExecutor
 from metric_pilot.ingestion.profiler import (
     ColumnProfile,
@@ -100,10 +104,10 @@ def validate_external_db_host(host: str, port: int, settings: Settings) -> None:
 
 
 class ExternalDbConfig(BaseModel):
-    """Connection parameters for an external read-only PostgreSQL or MySQL datasource."""
+    """Connection parameters for an external read-only datasource."""
 
     name: str = Field(..., min_length=1, max_length=128)
-    dialect: Literal["postgres", "mysql", "starrocks", "doris"]
+    dialect: Literal["postgres", "mysql", "starrocks", "doris", "clickhouse", "mssql"]
     host: str = Field(..., min_length=1, max_length=255)
     port: int = Field(..., ge=1, le=65535)
     database: str = Field(..., min_length=1, max_length=128)
@@ -113,12 +117,16 @@ class ExternalDbConfig(BaseModel):
 
 
 def build_sqlalchemy_uri(cfg: ExternalDbConfig) -> str:
-    """Build an async SQLAlchemy URI with safely URL-encoded credentials."""
+    """Build a datasource URI with safely URL-encoded credentials."""
     user = quote_plus(cfg.username)
     pwd = quote_plus(cfg.password)
     db = quote_plus(cfg.database)
     if cfg.dialect in {"mysql", "starrocks", "doris"}:
         return f"mysql+aiomysql://{user}:{pwd}@{cfg.host}:{cfg.port}/{db}?charset=utf8mb4"
+    if cfg.dialect == "clickhouse":
+        return f"clickhouse+http://{user}:{pwd}@{cfg.host}:{cfg.port}/{db}"
+    if cfg.dialect == "mssql":
+        return f"mssql+pytds://{user}:{pwd}@{cfg.host}:{cfg.port}/{db}"
     return f"postgresql+asyncpg://{user}:{pwd}@{cfg.host}:{cfg.port}/{db}"
 
 
@@ -158,7 +166,10 @@ class ExternalDbConnector:
 
     async def test_connection(self, uri: str, dialect: str) -> dict[str, Any]:
         """Verify connectivity and return the database server version string."""
-        del dialect
+        if dialect == "clickhouse":
+            return await ClickHouseHttpExecutor(uri).test_connection()
+        if dialect == "mssql":
+            return await MssqlTdsExecutor(uri).test_connection()
         engine = self._create_engine(uri)
         try:
             async with engine.connect() as conn:
@@ -172,7 +183,14 @@ class ExternalDbConnector:
     ) -> list[dict[str, Any]]:
         """List base tables and views in the target schema."""
         safe_schema = validate_identifier(schema_name)
-        del dialect
+        if dialect == "clickhouse":
+            return await ClickHouseHttpExecutor(uri, schema_name=safe_schema).list_tables(
+                safe_schema
+            )
+        if dialect == "mssql":
+            return await MssqlTdsExecutor(uri, schema_name=safe_schema).list_tables(
+                safe_schema
+            )
         engine = self._create_engine(uri)
         try:
             async with engine.connect() as conn:
@@ -210,6 +228,14 @@ class ExternalDbConnector:
         validated_tables = [validate_identifier(name) for name in table_names]
         if not validated_tables:
             return []
+        if dialect == "clickhouse":
+            return await ClickHouseHttpExecutor(
+                uri, schema_name=safe_schema
+            ).introspect_tables(safe_schema, validated_tables)
+        if dialect == "mssql":
+            return await MssqlTdsExecutor(
+                uri, schema_name=safe_schema
+            ).introspect_tables(safe_schema, validated_tables)
 
         engine = self._create_engine(uri)
         profiles: list[TableProfile] = []
@@ -594,12 +620,24 @@ class ExternalQueryExecutor:
 
 def resolve_query_executor(
     scope: KnowledgeBaseScope, dw_session: Any, settings: Settings
-) -> QueryExecutor | ExternalQueryExecutor:
-    """Return local DW QueryExecutor or decrypted ExternalQueryExecutor for a KB scope."""
+) -> QueryExecutor | ExternalQueryExecutor | ClickHouseHttpExecutor | MssqlTdsExecutor:
+    """Return local DW QueryExecutor or decrypted external executor for a KB scope."""
     if scope.datasource_kind != "local_dw" and scope.connection_uri_encrypted:
         uri = build_secret_box(settings.app_secret_key or settings.jwt_secret_key).decrypt(
             scope.connection_uri_encrypted
         )
+        if scope.dialect == "clickhouse":
+            return ClickHouseHttpExecutor(
+                uri,
+                schema_name=scope.schema_name,
+                timeout_ms=settings.sql_timeout_ms,
+            )
+        if scope.dialect == "mssql":
+            return MssqlTdsExecutor(
+                uri,
+                schema_name=scope.schema_name,
+                timeout_ms=settings.sql_timeout_ms,
+            )
         dialect: Literal["postgres", "mysql"] = (
             "mysql" if scope.dialect in {"mysql", "starrocks", "doris"} else "postgres"
         )

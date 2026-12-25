@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from metric_pilot.agents.llm import create_chat_model, create_fast_chat_model
+from metric_pilot.agents.llm_runtime import load_active_llm_pair
 from metric_pilot.agents.orchestrator import build_orchestrator_graph, make_sql_runner
 from metric_pilot.api.routers.admin import admin_router
 from metric_pilot.api.routers.auth import auth_router
@@ -87,8 +88,12 @@ def create_app() -> FastAPI:
             # Allow test environments without live PostgreSQL to still boot FastAPI TestClient
             pass
         embedding_provider = create_embedding_provider(settings)
-        llm = create_chat_model(settings)
-        fast_llm = create_fast_chat_model(settings)
+        try:
+            llm, fast_llm, active_llm_meta = await load_active_llm_pair(db_manager, settings)
+        except Exception:
+            llm = create_chat_model(settings)
+            fast_llm = create_fast_chat_model(settings)
+            active_llm_meta = None
         checkpointer = PostgresCheckpointSaver(db_manager)
         orchestrator_graph = build_orchestrator_graph(checkpointer=checkpointer)
         mcp_client = McpClientManager()
@@ -117,6 +122,7 @@ def create_app() -> FastAPI:
         app.state.embedding_provider = embedding_provider
         app.state.llm = llm
         app.state.fast_llm = fast_llm
+        app.state.active_llm_meta = active_llm_meta
         app.state.checkpointer = checkpointer
         app.state.orchestrator_graph = orchestrator_graph
         app.state.mcp_client = mcp_client

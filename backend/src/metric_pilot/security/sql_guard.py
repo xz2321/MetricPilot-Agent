@@ -31,6 +31,19 @@ _BLOCKED_FUNCTIONS = frozenset(
         "GET_LOCK",
         "RELEASE_LOCK",
         "SYS_EXEC",
+        "XP_CMDSHELL",
+        "SP_CONFIGURE",
+        "OPENROWSET",
+        "OPENQUERY",
+        "OPENDATASOURCE",
+        "URL",
+        "FILE",
+        "S3",
+        "REMOTE",
+        "REMOTE_SECURE",
+        "HDFS",
+        "MYSQL",
+        "POSTGRESQL",
     }
 )
 
@@ -93,10 +106,19 @@ def _extract_limit_int(limit_node: exp.Limit | None) -> int | None:
     return None
 
 
+def _to_sqlglot_dialect(dialect: str) -> str:
+    d = (dialect or "postgres").strip().lower()
+    if d == "mssql":
+        return "tsql"
+    if d in {"postgres", "mysql", "starrocks", "doris", "clickhouse"}:
+        return d
+    return "postgres"
+
+
 def validate_and_rewrite_sql(
     sql: str,
     *,
-    dialect: Literal["postgres", "mysql", "starrocks", "doris"],
+    dialect: Literal["postgres", "mysql", "starrocks", "doris", "clickhouse", "mssql"],
     allowed_tables: set[str],
     allowed_schema: str = "dw",
     max_rows: int = 1000,
@@ -107,8 +129,9 @@ def validate_and_rewrite_sql(
     if max_rows <= 0:
         raise ValueError("max_rows must be positive")
 
+    sg_dialect = _to_sqlglot_dialect(dialect)
     try:
-        statements = parse(sql, read=dialect)
+        statements = parse(sql, read=sg_dialect)
     except ParseError as exc:
         raise SqlGuardError(f"SQL 语法解析失败: {exc}") from exc
 
@@ -167,7 +190,7 @@ def validate_and_rewrite_sql(
         effective_limit = requested_limit
         check_truncation = False
 
-    rewritten_sql = stmt.sql(dialect=dialect)
+    rewritten_sql = stmt.sql(dialect=sg_dialect)
     return SqlValidationResult(
         sql=rewritten_sql,
         effective_limit=effective_limit,

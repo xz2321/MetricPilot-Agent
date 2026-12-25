@@ -188,7 +188,8 @@ class PrometheusMetricsRegistry:
         ok: bool,
         slow_threshold_ms: int = 2000,
     ) -> None:
-        d = "mysql" if dialect == "mysql" else "postgres"
+        d_low = (dialect or "postgres").strip().lower()
+        d = d_low if d_low in {"postgres", "mysql", "starrocks", "doris", "clickhouse", "mssql"} else "postgres"
         status = "ok" if ok else "error"
         with self._lock:
             skey = (d, status)

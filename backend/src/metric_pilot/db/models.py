@@ -714,3 +714,29 @@ class SchemaDriftAlertModel(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
     )
+
+
+class LlmConfigModel(Base):
+    """Runtime-editable OpenAI-compatible LLM provider configuration stored in PostgreSQL."""
+
+    __tablename__ = "llm_configs"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False, default="openai_compatible")
+    tier: Mapped[str] = mapped_column(String(16), nullable=False, default="strong", index=True)
+    base_url: Mapped[str] = mapped_column(String(512), nullable=False)
+    model_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    api_key_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    api_key_preview: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    temperature: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    timeout_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false", index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )

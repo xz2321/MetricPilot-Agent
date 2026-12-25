@@ -534,6 +534,11 @@ export default function App() {
               }
             : msg.report,
         }));
+      } else if (evt.type === "answer_delta") {
+        updateAssistant((msg) => ({
+          ...msg,
+          content: (msg.content || "") + evt.delta,
+        }));
       } else if (evt.type === "answer") {
         updateAssistant((msg) => ({
           ...msg,

@@ -14,7 +14,7 @@ class SqlAgentState(TypedDict, total=False):
     query: str
     knowledge_base_id: str
     knowledge_base_name: str
-    dialect: Literal["postgres", "mysql"]
+    dialect: Literal["postgres", "mysql", "starrocks", "doris", "clickhouse", "mssql"]
     allowed_tables: list[str]
     allowed_schema: str
     user_id: NotRequired[str]

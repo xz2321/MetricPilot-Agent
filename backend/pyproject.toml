@@ -30,6 +30,7 @@ dependencies = [
     "python-multipart>=0.0.20",
     "alembic>=1.20.1",
     "pypdf>=7.4.2",
+    "python-tds>=1.17.1",
 ]
 
 [dependency-groups]

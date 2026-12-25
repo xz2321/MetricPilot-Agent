@@ -364,6 +364,7 @@ export type SseEvent =
   | { type: "report_section"; report_id: string; section: ReportSection }
   | { type: "report_anomalies"; report_id: string; anomalies: string[] }
   | { type: "report_complete"; report_id: string; executive_summary: string; key_findings?: string[]; recommendations?: string[]; anomalies?: string[]; hypotheses?: DiagnosticHypothesis[]; action_items?: DiagnosticActionItem[]; verification_stats?: VerificationStats; reflection_count?: number; follow_up_suggestions?: string[] }
+  | { type: "answer_delta"; delta: string }
   | { type: "answer"; message: string; follow_up_suggestions?: string[] }
   | { type: "notice"; message: string; missing_concepts?: string[]; suggested_alternatives?: string[]; suggested_kbs?: SuggestedKbItem[]; can_upload_data?: boolean; original_query?: string }
   | { type: "error"; message: string }
@@ -722,7 +723,7 @@ export interface DataSourceSummary {
   id: string;
   name: string;
   kind: string;
-  dialect: "postgres" | "mysql" | "starrocks" | "doris";
+  dialect: "postgres" | "mysql" | "starrocks" | "doris" | "clickhouse" | "mssql";
   schema_name: string;
   is_read_only: boolean;
   created_at?: string | null;
@@ -730,13 +731,53 @@ export interface DataSourceSummary {
 
 export interface ExternalDbForm {
   name: string;
-  dialect: "postgres" | "mysql" | "starrocks" | "doris";
+  dialect: "postgres" | "mysql" | "starrocks" | "doris" | "clickhouse" | "mssql";
   host: string;
   port: number;
   database: string;
   username: string;
   password: string;
   schema_name?: string;
+}
+
+export interface LlmConfigItem {
+  id: string;
+  name: string;
+  provider: string;
+  tier: "strong" | "fast";
+  base_url: string;
+  model_name: string;
+  has_api_key: boolean;
+  api_key_preview: string;
+  temperature: number;
+  timeout_seconds: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LlmEffectiveMeta {
+  source: "db" | "env";
+  id?: string | null;
+  name: string;
+  model_name: string;
+  base_url: string;
+}
+
+export interface LlmConfigListResponse {
+  effective: {
+    strong: LlmEffectiveMeta;
+    fast: LlmEffectiveMeta;
+  };
+  items: LlmConfigItem[];
+}
+
+export interface LlmConfigTestResponse {
+  ok: boolean;
+  latency_ms: number;
+  model_name: string;
+  reply_preview: string;
+  error?: string | null;
 }
 
 export interface AdminActionAuditItem {
