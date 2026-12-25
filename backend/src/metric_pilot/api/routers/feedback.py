@@ -14,6 +14,7 @@ from metric_pilot.api.dependencies import (
     get_db_manager,
     get_embedding_provider,
 )
+from metric_pilot.cache.query_cache import query_cache
 from metric_pilot.config.logging import get_logger
 from metric_pilot.config.settings import Settings
 from metric_pilot.db.engine import DatabaseManager
@@ -25,6 +26,7 @@ from metric_pilot.db.models import (
 )
 from metric_pilot.db.repositories import MetadataRepository, can_access_kb, can_manage_kb
 from metric_pilot.retrieval.embeddings import EmbeddingProvider
+from metric_pilot.security.admin_audit import record_admin_audit
 from metric_pilot.security.auth import CurrentUser
 from metric_pilot.security.sql_guard import validate_and_rewrite_sql
 
@@ -362,6 +364,14 @@ async def review_feedback(
                 fb.status = "rejected"
                 fb.reviewed_by = current_user.username
                 fb.reviewed_at = now
+                await record_admin_audit(
+                    session,
+                    actor=current_user,
+                    action="feedback.review",
+                    target_type="feedback",
+                    target_id=fb.id,
+                    detail={"action": "reject", "knowledge_base_id": fb.knowledge_base_id},
+                )
                 return {
                     "feedback": _serialize_feedback(fb, kb_name=scope.name),
                     "golden_example": None,
@@ -392,9 +402,22 @@ async def review_feedback(
             fb.golden_example_id = golden.id
             fb.reviewed_by = current_user.username
             fb.reviewed_at = now
+            await record_admin_audit(
+                session,
+                actor=current_user,
+                action="feedback.review",
+                target_type="feedback",
+                target_id=fb.id,
+                detail={
+                    "action": "approve",
+                    "golden_example_id": golden.id,
+                    "knowledge_base_id": fb.knowledge_base_id,
+                },
+            )
 
         await session.refresh(fb)
         await session.refresh(golden)
+        query_cache.invalidate_kb(fb.knowledge_base_id)
         return {
             "feedback": _serialize_feedback(fb, kb_name=scope.name),
             "golden_example": _serialize_golden(golden, kb_name=scope.name),
@@ -462,7 +485,16 @@ async def create_golden_sql_example(
             session.add(golden)
             await session.flush()
             await _sync_golden_vector(session, embedding_provider, golden)
+            await record_admin_audit(
+                session,
+                actor=current_user,
+                action="golden_sql.create",
+                target_type="golden_sql",
+                target_id=golden.id,
+                detail={"knowledge_base_id": body.knowledge_base_id},
+            )
         await session.refresh(golden)
+        query_cache.invalidate_kb(body.knowledge_base_id)
         return _serialize_golden(golden, kb_name=scope.name)
 
 
@@ -497,7 +529,16 @@ async def update_golden_sql_example(
             if body.is_active is not None:
                 golden.is_active = body.is_active
             await _sync_golden_vector(session, embedding_provider, golden)
+            await record_admin_audit(
+                session,
+                actor=current_user,
+                action="golden_sql.update",
+                target_type="golden_sql",
+                target_id=golden.id,
+                detail={"knowledge_base_id": golden.knowledge_base_id},
+            )
         await session.refresh(golden)
+        query_cache.invalidate_kb(golden.knowledge_base_id)
         return _serialize_golden(golden, kb_name=scope.name)
 
 
@@ -523,5 +564,15 @@ async def delete_golden_sql_example(
                     MetadataVectorModel.entity_id == example_id,
                 )
             )
+            kb_id = golden.knowledge_base_id
             await session.delete(golden)
+            await record_admin_audit(
+                session,
+                actor=current_user,
+                action="golden_sql.delete",
+                target_type="golden_sql",
+                target_id=example_id,
+                detail={"knowledge_base_id": kb_id},
+            )
+    query_cache.invalidate_kb(kb_id)
     return {"status": "ok"}

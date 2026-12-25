@@ -135,6 +135,8 @@ class PrometheusMetricsRegistry:
             self._sql_duration = _HistogramState()
             self._slow_sql: dict[str, int] = {}
             self._quota_rejections = 0
+            self._cache_hits = 0
+            self._cache_misses = 0
             self._total_cost_cny = 0.0
             self._active_chat_streams = 0
 
@@ -199,6 +201,14 @@ class PrometheusMetricsRegistry:
         with self._lock:
             self._quota_rejections += 1
 
+    def record_cache_hit(self) -> None:
+        with self._lock:
+            self._cache_hits += 1
+
+    def record_cache_miss(self) -> None:
+        with self._lock:
+            self._cache_misses += 1
+
     def snapshot(self) -> dict[str, Any]:
         """Return JSON-friendly operational metrics for the Admin observability tab."""
         with self._lock:
@@ -228,6 +238,13 @@ class PrometheusMetricsRegistry:
                 "llm_total_tokens": total_tokens,
                 "llm_total_cost_cny": round(self._total_cost_cny, 6),
                 "quota_rejections": self._quota_rejections,
+                "cache_hits": self._cache_hits,
+                "cache_misses": self._cache_misses,
+                "cache_hit_rate": round(
+                    (self._cache_hits / (self._cache_hits + self._cache_misses)) * 100.0, 1
+                )
+                if (self._cache_hits + self._cache_misses) > 0
+                else 0.0,
             }
 
     def render_prometheus_text(self) -> str:
@@ -329,6 +346,14 @@ class PrometheusMetricsRegistry:
             lines.append("# HELP metricpilot_quota_rejections_total Requests blocked by daily token quota.")
             lines.append("# TYPE metricpilot_quota_rejections_total counter")
             lines.append(f"metricpilot_quota_rejections_total {self._quota_rejections}")
+
+            lines.append("# HELP metricpilot_query_cache_hits_total Hot query cache hits.")
+            lines.append("# TYPE metricpilot_query_cache_hits_total counter")
+            lines.append(f"metricpilot_query_cache_hits_total {self._cache_hits}")
+
+            lines.append("# HELP metricpilot_query_cache_misses_total Hot query cache misses.")
+            lines.append("# TYPE metricpilot_query_cache_misses_total counter")
+            lines.append(f"metricpilot_query_cache_misses_total {self._cache_misses}")
 
         return "\n".join(lines) + "\n"
 

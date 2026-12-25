@@ -1,6 +1,8 @@
 import type {
+  AdminActionAuditResponse,
   AdminOverview,
   AdminUserSummary,
+  AuditLogDetail,
   AuditLogResponse,
   AuthResponse,
   DataSourceSummary,
@@ -8,6 +10,7 @@ import type {
   DraftDetail,
   DraftSummary,
   ExternalDbForm,
+  ExtractedMetricCandidate,
   GoldenSqlExample,
   HealthStatus,
   IngestionJob,
@@ -19,16 +22,23 @@ import type {
   McpServerSummary,
   McpToolDef,
   ObservabilityDashboard,
+  PolicyPreviewResponse,
   QueryFeedbackItem,
   QueryFeedbackListResponse,
   ReportDeliveryLog,
+  ReportFilterOptions,
+  ReportFilterResponse,
   ReportPayload,
+  ReportSection,
+  ReportShareItem,
   ReportSubscription,
   SavedReportDetail,
   SavedReportSummary,
+  SchemaDriftAlert,
   SchemaDriftReport,
   SessionDetail,
   SessionSummary,
+  SharedReportPayload,
   SseEvent,
   SsoProviderItem,
   UserProfile,
@@ -231,6 +241,28 @@ export function fetchAdminAuditLogs(params?: {
   return jsonRequest<AuditLogResponse>(`/api/admin/audit-logs${suffix}`);
 }
 
+export function fetchAdminAuditLogDetail(logId: string): Promise<AuditLogDetail> {
+  return jsonRequest<AuditLogDetail>(
+    `/api/admin/audit-logs/${encodeURIComponent(logId)}`
+  );
+}
+
+export function batchDeleteAdminAuditLogs(
+  ids: string[]
+): Promise<{ status: string; deleted_count: number }> {
+  return jsonRequest("/api/admin/audit-logs/batch-delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids }),
+  });
+}
+
+export function clearAdminAuditLogs(): Promise<{ status: string; deleted_count: number }> {
+  return jsonRequest("/api/admin/audit-logs", {
+    method: "DELETE",
+  });
+}
+
 export function fetchAdminUsers(): Promise<AdminUserSummary[]> {
   return jsonRequest<AdminUserSummary[]>("/api/admin/users");
 }
@@ -380,6 +412,7 @@ export async function streamChat(
     session_id?: string | null;
     resume_input?: string | null;
     mode?: "auto" | "report" | "autonomous";
+    bypass_cache?: boolean;
     mcp_server?: McpServerConfig | null;
     mcp_server_ids?: string[];
     mcp_tool_overrides?: Record<string, string[]>;
@@ -887,5 +920,153 @@ export function deleteGoldenSqlExample(exampleId: string): Promise<{ status: str
 export function deleteQueryFeedback(feedbackId: string): Promise<{ status: string }> {
   return jsonRequest(`/api/feedback/${encodeURIComponent(feedbackId)}`, {
     method: "DELETE",
+  });
+}
+
+// Admin Action Audit & Policy Preview Sandbox
+export function fetchAdminActionAuditLogs(params?: {
+  q?: string;
+  action?: string;
+  limit?: number;
+}): Promise<AdminActionAuditResponse> {
+  const qs = new URLSearchParams();
+  if (params?.q?.trim()) qs.set("q", params.q.trim());
+  if (params?.action?.trim()) qs.set("action", params.action.trim());
+  if (params?.limit) qs.set("limit", String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return jsonRequest<AdminActionAuditResponse>(`/api/admin/admin-audit-logs${suffix}`);
+}
+
+export function batchDeleteAdminActionAuditLogs(
+  ids: string[]
+): Promise<{ status: string; deleted_count: number }> {
+  return jsonRequest("/api/admin/admin-audit-logs/batch-delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids }),
+  });
+}
+
+export function clearAdminActionAuditLogs(): Promise<{ status: string; deleted_count: number }> {
+  return jsonRequest("/api/admin/admin-audit-logs", {
+    method: "DELETE",
+  });
+}
+
+export function previewAdminAccessPolicy(payload: {
+  user_id: string;
+  knowledge_base_id: string;
+  sql: string;
+  execute_sample?: boolean;
+}): Promise<PolicyPreviewResponse> {
+  return jsonRequest<PolicyPreviewResponse>("/api/admin/policies/preview", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+// Report Global Filters & Read-Only Share Links
+export function fetchReportFilterOptions(kbId: string): Promise<ReportFilterOptions> {
+  return jsonRequest<ReportFilterOptions>(
+    `/api/reports/filter-options/${encodeURIComponent(kbId)}`
+  );
+}
+
+export function applyReportFilters(payload: {
+  knowledge_base_id: string;
+  sections: ReportSection[];
+  date_start?: string | null;
+  date_end?: string | null;
+  date_column?: string | null;
+  dimension_filters?: Array<{ column: string; value: string }>;
+}): Promise<ReportFilterResponse> {
+  return jsonRequest<ReportFilterResponse>("/api/reports/filter", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function createReportShare(
+  reportId: string,
+  payload: { expires_in_days: number; hide_sql: boolean }
+): Promise<ReportShareItem> {
+  return jsonRequest<ReportShareItem>(
+    `/api/reports/${encodeURIComponent(reportId)}/share`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function fetchReportShares(reportId: string): Promise<ReportShareItem[]> {
+  return jsonRequest<ReportShareItem[]>(
+    `/api/reports/${encodeURIComponent(reportId)}/shares`
+  );
+}
+
+export function revokeReportShare(shareId: string): Promise<{ status: string }> {
+  return jsonRequest(`/api/reports/shares/${encodeURIComponent(shareId)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function fetchSharedReport(token: string): Promise<SharedReportPayload> {
+  const resp = await fetch(`/api/reports/shared/${encodeURIComponent(token)}`);
+  if (!resp.ok) {
+    let msg = `加载分享报表失败 (${resp.status})`;
+    try {
+      const data = (await resp.json()) as { detail?: string };
+      if (data?.detail) msg = data.detail;
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+  return resp.json() as Promise<SharedReportPayload>;
+}
+
+// Automated Schema Drift Alerts
+export function fetchDriftAlerts(onlyUnread = true): Promise<SchemaDriftAlert[]> {
+  return jsonRequest<SchemaDriftAlert[]>(
+    `/api/knowledge-bases/drift-alerts?only_unread=${onlyUnread ? "true" : "false"}`
+  );
+}
+
+export function ackDriftAlert(alertId: string): Promise<{ status: string }> {
+  return jsonRequest(
+    `/api/knowledge-bases/drift-alerts/${encodeURIComponent(alertId)}/ack`,
+    { method: "POST" }
+  );
+}
+
+// Metric Definition Document Extractor
+export function extractMetricsFromDocument(
+  kbId: string,
+  file: File
+): Promise<{
+  filename: string;
+  text_length: number;
+  candidates: ExtractedMetricCandidate[];
+}> {
+  const form = new FormData();
+  form.append("file", file);
+  return jsonRequest(`/api/knowledge-bases/${encodeURIComponent(kbId)}/extract-metrics`, {
+    method: "POST",
+    body: form,
+  });
+}
+
+export function batchSaveKbMetrics(
+  kbId: string,
+  metrics: ExtractedMetricCandidate[]
+): Promise<{ added: number; updated: number; total: number }> {
+  return jsonRequest(`/api/knowledge-bases/${encodeURIComponent(kbId)}/metrics/batch`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ metrics }),
   });
 }

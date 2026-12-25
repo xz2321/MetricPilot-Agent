@@ -8,6 +8,7 @@ import signal
 
 from metric_pilot.config.logging import configure_logging, get_logger
 from metric_pilot.config.settings import get_settings
+from metric_pilot.datasources.drift import SchemaDriftMonitor
 from metric_pilot.db.engine import DatabaseManager
 from metric_pilot.reports.scheduler import ReportSubscriptionScheduler
 
@@ -22,8 +23,14 @@ async def main() -> None:
     await db_manager.init_schema()
 
     scheduler = ReportSubscriptionScheduler(db_manager, settings)
+    drift_monitor = SchemaDriftMonitor(db_manager, settings)
     await scheduler.start()
-    logger.info("standalone_worker_started", poll_seconds=settings.subscription_poll_seconds)
+    await drift_monitor.start()
+    logger.info(
+        "standalone_worker_started",
+        poll_seconds=settings.subscription_poll_seconds,
+        drift_check_hours=settings.schema_drift_check_hours,
+    )
 
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -39,6 +46,7 @@ async def main() -> None:
     except (KeyboardInterrupt, asyncio.CancelledError):
         pass
     finally:
+        await drift_monitor.stop()
         await scheduler.stop()
         await db_manager.close()
         logger.info("standalone_worker_stopped")

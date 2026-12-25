@@ -22,8 +22,10 @@ from metric_pilot.api.routers.mcp import mcp_router
 from metric_pilot.api.routers.reports import reports_router
 from metric_pilot.api.routers.sso import sso_router
 from metric_pilot.api.routers.subscriptions import subscriptions_router
+from metric_pilot.cache.query_cache import query_cache
 from metric_pilot.config.logging import configure_logging, request_id_var
 from metric_pilot.config.settings import Settings, get_settings
+from metric_pilot.datasources.drift import SchemaDriftMonitor
 from metric_pilot.datasources.external_db import ExternalDbConnector
 from metric_pilot.db.bootstrap import ensure_default_admin_and_backfill
 from metric_pilot.db.checkpointer import PostgresCheckpointSaver
@@ -71,6 +73,10 @@ def create_app() -> FastAPI:
         settings = get_settings()
         configure_logging()
         auth_rate_limiter.configure_redis(settings.redis_url)
+        query_cache.configure_redis(settings.redis_url)
+        query_cache.configure_limits(
+            settings.query_cache_ttl_seconds, settings.query_cache_max_entries
+        )
 
         db_manager = DatabaseManager(settings.database_url)
         db_manager.init()
@@ -92,10 +98,12 @@ def create_app() -> FastAPI:
         external_db_connector = ExternalDbConnector()
         job_runner = IngestionJobRunner(db_manager, fast_llm)
         subscription_scheduler = ReportSubscriptionScheduler(db_manager, settings)
+        drift_monitor = SchemaDriftMonitor(db_manager, settings)
         if settings.run_embedded_workers:
             try:
                 await job_runner.start()
                 await subscription_scheduler.start()
+                await drift_monitor.start()
             except Exception:
                 # Allow test environments without live PostgreSQL to still boot FastAPI TestClient
                 pass
@@ -116,11 +124,13 @@ def create_app() -> FastAPI:
         app.state.external_db_connector = external_db_connector
         app.state.job_runner = job_runner
         app.state.subscription_scheduler = subscription_scheduler
+        app.state.drift_monitor = drift_monitor
 
         try:
             async with local_mcp_server.session_manager.run():
                 yield
         finally:
+            await drift_monitor.stop()
             await subscription_scheduler.stop()
             await job_runner.stop()
             await embedding_provider.aclose()

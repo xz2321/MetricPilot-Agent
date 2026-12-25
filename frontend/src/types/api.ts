@@ -141,6 +141,13 @@ export interface AuditLogResponse {
   items: AuditLogItem[];
 }
 
+export interface AuditLogDetail extends AuditLogItem {
+  sql_entries: Array<{ title: string; sql: string }>;
+  answer_text: string;
+  cache_hit: boolean;
+  session_deleted: boolean;
+}
+
 export interface AdminUserSummary extends UserProfile {
   kb_count: number;
   session_count: number;
@@ -360,7 +367,7 @@ export type SseEvent =
   | { type: "answer"; message: string; follow_up_suggestions?: string[] }
   | { type: "notice"; message: string; missing_concepts?: string[]; suggested_alternatives?: string[]; suggested_kbs?: SuggestedKbItem[]; can_upload_data?: boolean; original_query?: string }
   | { type: "error"; message: string }
-  | { type: "done"; session_id?: string; message_id?: string; elapsed_ms?: number; usage?: TokenUsageSummary };
+  | { type: "done"; session_id?: string; message_id?: string; elapsed_ms?: number; usage?: TokenUsageSummary; cache_hit?: boolean };
 
 export interface ReportKpiItem {
   key: string;
@@ -424,6 +431,7 @@ export interface ReportSection {
   row_count?: number;
   truncated?: boolean;
   sql?: string;
+  base_sql?: string;
   explanation?: string;
   kpis?: ReportKpiItem[];
   chart?: ChartPayload;
@@ -511,6 +519,7 @@ export interface ChatMessage {
   retryQuery?: string;
   elapsedMs?: number;
   usage?: TokenUsageSummary;
+  cacheHit?: boolean;
   feedbackRating?: "up" | "down";
   feedback?: MessageFeedbackState | null;
 }
@@ -728,4 +737,116 @@ export interface ExternalDbForm {
   username: string;
   password: string;
   schema_name?: string;
+}
+
+export interface AdminActionAuditItem {
+  id: string;
+  actor_id?: string | null;
+  actor_username: string;
+  action: string;
+  target_type: string;
+  target_id: string;
+  detail: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface AdminActionAuditResponse {
+  total: number;
+  items: AdminActionAuditItem[];
+}
+
+export interface PolicyPreviewResponse {
+  user: {
+    id: string;
+    username: string;
+    display_name: string;
+    role: "admin" | "user";
+    department_ids: string[];
+  };
+  knowledge_base_id: string;
+  can_access_kb: boolean;
+  rls_rules: Array<{
+    table_name: string;
+    column_name: string;
+    allowed_values: string[];
+  }>;
+  mask_rules: Array<{
+    table_name: string;
+    column_name: string;
+    strategy: string;
+  }>;
+  original_sql: string;
+  validated_sql: string;
+  rewritten_sql: string;
+  sample_columns: string[];
+  sample_rows: Array<Record<string, unknown>>;
+  execution_error?: string | null;
+}
+
+export interface ReportFilterOptions {
+  knowledge_base_id: string;
+  date_columns: Array<{
+    column: string;
+    label: string;
+    tables: string[];
+    min_value?: string | null;
+    max_value?: string | null;
+  }>;
+  dimension_columns: Array<{
+    column: string;
+    label: string;
+    tables: string[];
+    values: string[];
+  }>;
+}
+
+export interface ReportFilterResponse {
+  sections: ReportSection[];
+  applied_count: number;
+  elapsed_ms: number;
+  filter_summary: string;
+}
+
+export interface ReportShareItem {
+  id: string;
+  token: string;
+  saved_report_id: string;
+  title: string;
+  share_path: string;
+  hide_sql: boolean;
+  expires_at?: string | null;
+  is_revoked: boolean;
+  view_count: number;
+  created_at: string;
+}
+
+export interface SharedReportPayload {
+  id: string;
+  title: string;
+  hide_sql: boolean;
+  expires_at?: string | null;
+  view_count: number;
+  created_at: string;
+  report: ReportPayload;
+}
+
+export interface SchemaDriftAlert {
+  id: string;
+  knowledge_base_id: string;
+  knowledge_base_name: string;
+  severity: "high" | "medium";
+  summary: string;
+  drift: SchemaDriftReport;
+  is_acknowledged: boolean;
+  acknowledged_by?: string | null;
+  created_at: string;
+}
+
+export interface ExtractedMetricCandidate {
+  name: string;
+  display_name: string;
+  business_definition: string;
+  sql_expression: string;
+  synonyms: string[];
+  caveats: string;
 }

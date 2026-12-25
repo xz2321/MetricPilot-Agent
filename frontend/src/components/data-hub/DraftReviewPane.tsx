@@ -66,6 +66,12 @@ export function DraftReviewPane({
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  useEffect(() => {
     let active = true;
     setLoading(true);
     setError(null);

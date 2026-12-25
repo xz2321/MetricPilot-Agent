@@ -26,7 +26,16 @@
   background: rgba(100, 116, 139, 0.65);
 }
 
+@page {
+  size: A4 landscape;
+  margin: 10mm;
+}
+
 @media print {
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
   body {
     background: #ffffff;
   }
@@ -38,5 +47,13 @@
   main {
     overflow: visible !important;
     padding: 0 !important;
+  }
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .print-expand {
+    max-height: none !important;
+    overflow: visible !important;
   }
 }

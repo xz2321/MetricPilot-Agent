@@ -31,6 +31,7 @@ from metric_pilot.api.dependencies import (
 )
 from metric_pilot.api.routers.mcp import resolve_user_mcp_configs
 from metric_pilot.api.schemas import ChatRequest, SessionSummary
+from metric_pilot.cache.query_cache import compute_policy_fingerprint, query_cache
 from metric_pilot.config.errors import (
     ExternalDbFriendlyError,
     LlmFatalApiError,
@@ -50,6 +51,7 @@ from metric_pilot.observability.metrics import (
     metrics_registry,
 )
 from metric_pilot.security.auth import CurrentUser
+from metric_pilot.security.data_policy import load_user_kb_policies
 
 logger = get_logger(__name__)
 
@@ -84,6 +86,10 @@ async def chat_stream(
         tracker = TokenUsageTracker()
         usage_ctx_token = current_usage_tracker.set(tracker)
         metrics_registry.inc_active_streams()
+        cache_hit = False
+        cache_eligible = False
+        policy_fp = "default"
+        cache_kb_id = body.knowledge_base_id
 
         try:
             # Daily token quota check (gracefully skipped on minimal test DB mocks)
@@ -202,250 +208,342 @@ async def chat_stream(
             if body.mcp_server and body.mcp_server.enabled_tools:
                 resolved_mcp_configs.append(body.mcp_server)
 
-            config = {"configurable": {"thread_id": session_id}}
-            ctx = OrchestratorContext(
-                llm=llm,
-                fast_llm=fast_llm,
-                sql_runner=sql_runner,
-                mcp_client=mcp_client,
-                mcp_configs=resolved_mcp_configs,
-                max_clarification_rounds=2,
+            cache_kb_id = catalog["id"]
+            cache_eligible = (
+                int(getattr(settings, "query_cache_ttl_seconds", 0) or 0) > 0
+                and not body.bypass_cache
+                and not (body.resume_input and body.resume_input.strip())
+                and body.mode == "auto"
+                and not resolved_mcp_configs
+                and len(recent_history) == 0
+                and bool(body.query.strip())
             )
+            if cache_eligible:
+                try:
+                    async with db_manager.session() as pol_session:
+                        rls_rules, mask_rules = await load_user_kb_policies(
+                            pol_session,
+                            cache_kb_id,
+                            user_id=current_user.id,
+                            is_admin=current_user.is_admin,
+                            user_department_ids=current_user.department_ids,
+                        )
+                    policy_fp = compute_policy_fingerprint(rls_rules, mask_rules)
+                except Exception:
+                    policy_fp = "default"
 
-            if body.resume_input and body.resume_input.strip():
-                graph_input: Any = Command(resume=body.resume_input.strip())
-            else:
-                enabled_tools: list[str] = []
-                seen_tool_names: set[str] = set()
-                for cfg in resolved_mcp_configs:
-                    for tname in cfg.enabled_tools:
-                        if tname not in seen_tool_names:
-                            seen_tool_names.add(tname)
-                            enabled_tools.append(tname)
-                graph_input = OrchestratorState(
-                    query=body.query.strip(),
-                    knowledge_base_id=catalog["id"],
-                    knowledge_base_name=catalog["name"],
-                    catalog_summary=json.dumps(catalog, ensure_ascii=False, default=str),
-                    conversation_history=recent_history,
-                    user_id=current_user.id,
-                    is_admin=current_user.is_admin,
-                    user_department_ids=list(current_user.department_ids),
-                    mcp_config=None,
-                    enabled_mcp_tools=enabled_tools,
-                    allow_clarification=True,
-                    clarification_round=0,
+                cached = query_cache.get(cache_kb_id, body.mode, body.query, policy_fp)
+                if cached is not None:
+                    cache_hit = True
+                    metrics_registry.record_cache_hit()
+                    yield _sse_frame(
+                        {
+                            "type": "step",
+                            "agent": "cache",
+                            "status": "done",
+                            "title": "命中热点查询缓存（0 Token 秒回）",
+                        }
+                    )
+                    for sql_item in cached.get("sqls") or []:
+                        if isinstance(sql_item, dict):
+                            yield _sse_frame({"type": "sql", **sql_item})
+                        else:
+                            yield _sse_frame({"type": "sql", "sql": str(sql_item)})
+                    for res_item in cached.get("results") or []:
+                        yield _sse_frame({"type": "result", **res_item})
+                    if cached.get("chart"):
+                        yield _sse_frame({"type": "chart", **cached["chart"]})
+                    assistant_summary = str(cached.get("answer") or "")
+                    assistant_payload["sqls"] = list(cached.get("sqls") or [])
+                    assistant_payload["results"] = list(cached.get("results") or [])
+                    if cached.get("chart"):
+                        assistant_payload["chart"] = dict(cached["chart"])
+                    assistant_payload["cache_hit"] = True
+                    assistant_payload["elapsed_ms"] = max(
+                        1, int((time.perf_counter() - started) * 1000)
+                    )
+                    yield _sse_frame({"type": "answer", "message": assistant_summary})
+                    if session_id and assistant_summary:
+                        try:
+                            assistant_message_id = await repo.append_message(
+                                session_id,
+                                "assistant",
+                                assistant_summary,
+                                payload=assistant_payload,
+                            )
+                        except Exception as persist_exc:
+                            logger.warning("cache_message_persist_skipped", error=str(persist_exc))
+                else:
+                    metrics_registry.record_cache_miss()
+
+            if not cache_hit:
+                config = {"configurable": {"thread_id": session_id}}
+                ctx = OrchestratorContext(
+                    llm=llm,
+                    fast_llm=fast_llm,
+                    sql_runner=sql_runner,
+                    mcp_client=mcp_client,
+                    mcp_configs=resolved_mcp_configs,
                     max_clarification_rounds=2,
-                    report_mode=(body.mode == "report"),
-                    autonomous_mode=(body.mode == "autonomous"),
                 )
 
-            async for chunk in orchestrator_graph.astream(
-                input=graph_input,
-                config=config,
-                context=ctx,
-                stream_mode="custom",
-            ):
-                if not isinstance(chunk, dict):
-                    continue
-                etype = chunk.get("type")
-                if etype == "sql" and chunk.get("sql"):
-                    assistant_payload["sqls"].append(chunk.get("sql"))
-                elif etype == "result":
-                    rows_data = chunk.get("rows") or []
-                    assistant_payload["row_count"] = chunk.get("row_count", len(rows_data))
-                    assistant_payload["columns"] = chunk.get("columns") or []
-                    assistant_payload["results"].append(
-                        {
-                            "columns": chunk.get("columns") or [],
-                            "rows": rows_data[:200],
-                            "row_count": chunk.get("row_count", len(rows_data)),
-                            "truncated": bool(chunk.get("truncated", False)),
-                            "row_limit": chunk.get("row_limit"),
-                            "sql": chunk.get("sql", ""),
-                            "sub_query": chunk.get("sub_query"),
-                        }
+                if body.resume_input and body.resume_input.strip():
+                    graph_input: Any = Command(resume=body.resume_input.strip())
+                else:
+                    enabled_tools: list[str] = []
+                    seen_tool_names: set[str] = set()
+                    for cfg in resolved_mcp_configs:
+                        for tname in cfg.enabled_tools:
+                            if tname not in seen_tool_names:
+                                seen_tool_names.add(tname)
+                                enabled_tools.append(tname)
+                    graph_input = OrchestratorState(
+                        query=body.query.strip(),
+                        knowledge_base_id=catalog["id"],
+                        knowledge_base_name=catalog["name"],
+                        catalog_summary=json.dumps(catalog, ensure_ascii=False, default=str),
+                        conversation_history=recent_history,
+                        user_id=current_user.id,
+                        is_admin=current_user.is_admin,
+                        user_department_ids=list(current_user.department_ids),
+                        mcp_config=None,
+                        enabled_mcp_tools=enabled_tools,
+                        allow_clarification=True,
+                        clarification_round=0,
+                        max_clarification_rounds=2,
+                        report_mode=(body.mode == "report"),
+                        autonomous_mode=(body.mode == "autonomous"),
                     )
-                elif etype == "chart":
-                    chart_entry: dict[str, Any] = {
-                        "chart_type": chunk.get("chart_type"),
-                        "title": chunk.get("title"),
-                        "option": chunk.get("option"),
-                    }
-                    if chunk.get("note"):
-                        chart_entry["note"] = str(chunk.get("note"))
-                    if chunk.get("is_dynamic"):
-                        chart_entry["is_dynamic"] = True
-                    assistant_payload["chart"] = chart_entry
-                elif etype == "tool_call":
-                    assistant_payload["tool_calls"].append(
-                        {
-                            "agent": chunk.get("agent"),
-                            "name": chunk.get("name"),
-                            "args": chunk.get("args"),
+
+                async for chunk in orchestrator_graph.astream(
+                    input=graph_input,
+                    config=config,
+                    context=ctx,
+                    stream_mode="custom",
+                ):
+                    if not isinstance(chunk, dict):
+                        continue
+                    etype = chunk.get("type")
+                    if etype == "sql" and chunk.get("sql"):
+                        assistant_payload["sqls"].append(chunk.get("sql"))
+                    elif etype == "result":
+                        rows_data = chunk.get("rows") or []
+                        assistant_payload["row_count"] = chunk.get("row_count", len(rows_data))
+                        assistant_payload["columns"] = chunk.get("columns") or []
+                        assistant_payload["results"].append(
+                            {
+                                "columns": chunk.get("columns") or [],
+                                "rows": rows_data[:200],
+                                "row_count": chunk.get("row_count", len(rows_data)),
+                                "truncated": bool(chunk.get("truncated", False)),
+                                "row_limit": chunk.get("row_limit"),
+                                "sql": chunk.get("sql", ""),
+                                "sub_query": chunk.get("sub_query"),
+                            }
+                        )
+                    elif etype == "chart":
+                        chart_entry: dict[str, Any] = {
+                            "chart_type": chunk.get("chart_type"),
+                            "title": chunk.get("title"),
+                            "option": chunk.get("option"),
                         }
-                    )
-                elif etype == "tool_result":
-                    matched = False
-                    for trace in reversed(assistant_payload["tool_calls"]):
-                        if trace.get("name") == chunk.get("name") and "result" not in trace:
-                            trace["result"] = chunk.get("result")
-                            trace["is_error"] = bool(chunk.get("is_error", False))
-                            matched = True
-                            break
-                    if not matched:
+                        if chunk.get("note"):
+                            chart_entry["note"] = str(chunk.get("note"))
+                        if chunk.get("is_dynamic"):
+                            chart_entry["is_dynamic"] = True
+                        assistant_payload["chart"] = chart_entry
+                    elif etype == "tool_call":
                         assistant_payload["tool_calls"].append(
                             {
                                 "agent": chunk.get("agent"),
                                 "name": chunk.get("name"),
-                                "result": chunk.get("result"),
-                                "is_error": bool(chunk.get("is_error", False)),
+                                "args": chunk.get("args"),
                             }
                         )
-                elif etype == "answer":
-                    assistant_summary = str(chunk.get("message", ""))
-                    if chunk.get("follow_up_suggestions"):
-                        assistant_payload["follow_up_suggestions"] = chunk.get(
-                            "follow_up_suggestions"
-                        )
-                elif etype == "notice":
-                    notice_msg = str(chunk.get("message", ""))
-                    existing_notice = str(assistant_payload.get("notice") or "")
-                    if not existing_notice:
-                        assistant_payload["notice"] = notice_msg
-                    elif notice_msg and notice_msg not in existing_notice:
-                        assistant_payload["notice"] = f"{existing_notice}\n\n{notice_msg}"
-                    if not assistant_summary:
-                        assistant_summary = assistant_payload["notice"]
-                    if chunk.get("suggested_alternatives"):
-                        assistant_payload["follow_up_suggestions"] = list(
-                            chunk["suggested_alternatives"]
-                        )
-                    notice_meta: dict[str, Any] = {}
-                    if chunk.get("suggested_kbs"):
-                        notice_meta["suggested_kbs"] = list(chunk["suggested_kbs"])
-                    if chunk.get("can_upload_data"):
-                        notice_meta["can_upload_data"] = True
-                    if chunk.get("original_query"):
-                        notice_meta["original_query"] = str(chunk["original_query"])
-                    if notice_meta:
-                        assistant_payload["notice_meta"] = notice_meta
-                elif etype == "error":
-                    error_msg = str(chunk.get("message", ""))
-                    assistant_payload["error"] = error_msg
-                    assistant_summary = error_msg
-                elif etype == "report_blueprint":
-                    assistant_payload["report"] = {
-                        "report_id": chunk.get("report_id"),
-                        "report_kind": chunk.get("report_kind", "standard"),
-                        "knowledge_base_id": chunk.get("knowledge_base_id")
-                        or body.knowledge_base_id,
-                        "title": chunk.get("title", "智能分析报表"),
-                        "subtitle": chunk.get("subtitle", ""),
-                        "scope_note": chunk.get("scope_note", ""),
-                        "kb_name": chunk.get("kb_name", ""),
-                        "generated_at": chunk.get("generated_at", ""),
-                        "sections": list(chunk.get("sections") or []),
-                    }
-                    assistant_summary = str(chunk.get("title", "智能分析报表"))
-                elif etype == "report_section":
-                    rep = assistant_payload.get("report")
-                    sec = chunk.get("section")
-                    if isinstance(rep, dict) and isinstance(sec, dict):
-                        stored_sec = dict(sec)
-                        if isinstance(stored_sec.get("rows"), list):
-                            stored_sec["rows"] = stored_sec["rows"][:200]
-                        sections_list = list(rep.get("sections") or [])
-                        idx_match = next(
-                            (
-                                idx
-                                for idx, item in enumerate(sections_list)
-                                if item.get("id") == stored_sec.get("id")
-                            ),
-                            None,
-                        )
-                        if idx_match is not None:
-                            sections_list[idx_match] = stored_sec
-                        else:
-                            sections_list.append(stored_sec)
-                        rep["sections"] = sections_list
-                elif etype == "report_anomalies":
-                    rep = assistant_payload.get("report")
-                    if isinstance(rep, dict):
-                        rep["anomalies"] = list(chunk.get("anomalies") or [])
-                elif etype == "report_complete":
-                    rep = assistant_payload.get("report")
-                    if isinstance(rep, dict):
-                        rep["executive_summary"] = chunk.get("executive_summary", "")
-                        rep["key_findings"] = list(chunk.get("key_findings") or [])
-                        rep["recommendations"] = list(chunk.get("recommendations") or [])
-                        if chunk.get("anomalies"):
+                    elif etype == "tool_result":
+                        matched = False
+                        for trace in reversed(assistant_payload["tool_calls"]):
+                            if trace.get("name") == chunk.get("name") and "result" not in trace:
+                                trace["result"] = chunk.get("result")
+                                trace["is_error"] = bool(chunk.get("is_error", False))
+                                matched = True
+                                break
+                        if not matched:
+                            assistant_payload["tool_calls"].append(
+                                {
+                                    "agent": chunk.get("agent"),
+                                    "name": chunk.get("name"),
+                                    "result": chunk.get("result"),
+                                    "is_error": bool(chunk.get("is_error", False)),
+                                }
+                            )
+                    elif etype == "answer":
+                        assistant_summary = str(chunk.get("message", ""))
+                        if chunk.get("follow_up_suggestions"):
+                            assistant_payload["follow_up_suggestions"] = chunk.get(
+                                "follow_up_suggestions"
+                            )
+                    elif etype == "notice":
+                        notice_msg = str(chunk.get("message", ""))
+                        existing_notice = str(assistant_payload.get("notice") or "")
+                        if not existing_notice:
+                            assistant_payload["notice"] = notice_msg
+                        elif notice_msg and notice_msg not in existing_notice:
+                            assistant_payload["notice"] = f"{existing_notice}\n\n{notice_msg}"
+                        if not assistant_summary:
+                            assistant_summary = assistant_payload["notice"]
+                        if chunk.get("suggested_alternatives"):
+                            assistant_payload["follow_up_suggestions"] = list(
+                                chunk["suggested_alternatives"]
+                            )
+                        notice_meta: dict[str, Any] = {}
+                        if chunk.get("suggested_kbs"):
+                            notice_meta["suggested_kbs"] = list(chunk["suggested_kbs"])
+                        if chunk.get("can_upload_data"):
+                            notice_meta["can_upload_data"] = True
+                        if chunk.get("original_query"):
+                            notice_meta["original_query"] = str(chunk["original_query"])
+                        if notice_meta:
+                            assistant_payload["notice_meta"] = notice_meta
+                    elif etype == "error":
+                        error_msg = str(chunk.get("message", ""))
+                        assistant_payload["error"] = error_msg
+                        assistant_summary = error_msg
+                    elif etype == "report_blueprint":
+                        assistant_payload["report"] = {
+                            "report_id": chunk.get("report_id"),
+                            "report_kind": chunk.get("report_kind", "standard"),
+                            "knowledge_base_id": chunk.get("knowledge_base_id")
+                            or body.knowledge_base_id,
+                            "title": chunk.get("title", "智能分析报表"),
+                            "subtitle": chunk.get("subtitle", ""),
+                            "scope_note": chunk.get("scope_note", ""),
+                            "kb_name": chunk.get("kb_name", ""),
+                            "generated_at": chunk.get("generated_at", ""),
+                            "sections": list(chunk.get("sections") or []),
+                        }
+                        assistant_summary = str(chunk.get("title", "智能分析报表"))
+                    elif etype == "report_section":
+                        rep = assistant_payload.get("report")
+                        sec = chunk.get("section")
+                        if isinstance(rep, dict) and isinstance(sec, dict):
+                            stored_sec = dict(sec)
+                            if isinstance(stored_sec.get("rows"), list):
+                                stored_sec["rows"] = stored_sec["rows"][:200]
+                            sections_list = list(rep.get("sections") or [])
+                            idx_match = next(
+                                (
+                                    idx
+                                    for idx, item in enumerate(sections_list)
+                                    if item.get("id") == stored_sec.get("id")
+                                ),
+                                None,
+                            )
+                            if idx_match is not None:
+                                sections_list[idx_match] = stored_sec
+                            else:
+                                sections_list.append(stored_sec)
+                            rep["sections"] = sections_list
+                    elif etype == "report_anomalies":
+                        rep = assistant_payload.get("report")
+                        if isinstance(rep, dict):
                             rep["anomalies"] = list(chunk.get("anomalies") or [])
-                        if chunk.get("hypotheses"):
-                            rep["hypotheses"] = list(chunk.get("hypotheses") or [])
-                        if chunk.get("action_items"):
-                            rep["action_items"] = list(chunk.get("action_items") or [])
-                        if chunk.get("verification_stats"):
-                            rep["verification_stats"] = dict(chunk.get("verification_stats") or {})
-                        if chunk.get("reflection_count") is not None:
-                            rep["reflection_count"] = int(chunk.get("reflection_count") or 0)
-                        rep["follow_up_suggestions"] = list(
-                            chunk.get("follow_up_suggestions") or []
-                        )
-                        exec_sum = str(chunk.get("executive_summary", "")).strip()
-                        if exec_sum:
-                            assistant_summary = f"{rep.get('title', '分析报表')}：{exec_sum}"
-                    if chunk.get("follow_up_suggestions"):
-                        assistant_payload["follow_up_suggestions"] = chunk.get(
-                            "follow_up_suggestions"
-                        )
-                yield _sse_frame(chunk)
+                    elif etype == "report_complete":
+                        rep = assistant_payload.get("report")
+                        if isinstance(rep, dict):
+                            rep["executive_summary"] = chunk.get("executive_summary", "")
+                            rep["key_findings"] = list(chunk.get("key_findings") or [])
+                            rep["recommendations"] = list(chunk.get("recommendations") or [])
+                            if chunk.get("anomalies"):
+                                rep["anomalies"] = list(chunk.get("anomalies") or [])
+                            if chunk.get("hypotheses"):
+                                rep["hypotheses"] = list(chunk.get("hypotheses") or [])
+                            if chunk.get("action_items"):
+                                rep["action_items"] = list(chunk.get("action_items") or [])
+                            if chunk.get("verification_stats"):
+                                rep["verification_stats"] = dict(chunk.get("verification_stats") or {})
+                            if chunk.get("reflection_count") is not None:
+                                rep["reflection_count"] = int(chunk.get("reflection_count") or 0)
+                            rep["follow_up_suggestions"] = list(
+                                chunk.get("follow_up_suggestions") or []
+                            )
+                            exec_sum = str(chunk.get("executive_summary", "")).strip()
+                            if exec_sum:
+                                assistant_summary = f"{rep.get('title', '分析报表')}：{exec_sum}"
+                        if chunk.get("follow_up_suggestions"):
+                            assistant_payload["follow_up_suggestions"] = chunk.get(
+                                "follow_up_suggestions"
+                            )
+                    yield _sse_frame(chunk)
 
-            # Check if execution paused at a LangGraph interrupt() for HITL clarification
-            try:
-                snapshot = await orchestrator_graph.aget_state(config)
-                interrupts = getattr(snapshot, "interrupts", None) or ()
-                if interrupts:
-                    payload = getattr(interrupts[0], "value", {}) or {}
-                    clarify_evt = {
-                        "type": "clarification",
-                        "question": payload.get("question", "请确认您的查询口径："),
-                        "options": payload.get("options", []),
-                        "round": payload.get("round", 1),
-                        "session_id": session_id,
-                    }
-                    assistant_summary = str(clarify_evt["question"])
-                    assistant_payload["clarification"] = clarify_evt
-                    yield _sse_frame(clarify_evt)
-            except Exception as state_exc:
-                logger.warning("aget_state_skipped", error=str(state_exc))
-
-            has_rich_payload = any(
-                assistant_payload.get(k)
-                for k in (
-                    "sqls",
-                    "results",
-                    "chart",
-                    "tool_calls",
-                    "clarification",
-                    "notice",
-                    "error",
-                    "report",
-                )
-            )
-            if tracker.total_tokens > 0:
-                assistant_payload["usage"] = tracker.to_dict()
-
-            if session_id and (assistant_summary or has_rich_payload):
+                # Check if execution paused at a LangGraph interrupt() for HITL clarification
                 try:
-                    assistant_message_id = await repo.append_message(
-                        session_id,
-                        "assistant",
-                        assistant_summary or "处理完成",
-                        payload=assistant_payload,
+                    snapshot = await orchestrator_graph.aget_state(config)
+                    interrupts = getattr(snapshot, "interrupts", None) or ()
+                    if interrupts:
+                        payload = getattr(interrupts[0], "value", {}) or {}
+                        clarify_evt = {
+                            "type": "clarification",
+                            "question": payload.get("question", "请确认您的查询口径："),
+                            "options": payload.get("options", []),
+                            "round": payload.get("round", 1),
+                            "session_id": session_id,
+                        }
+                        assistant_summary = str(clarify_evt["question"])
+                        assistant_payload["clarification"] = clarify_evt
+                        yield _sse_frame(clarify_evt)
+                except Exception as state_exc:
+                    logger.warning("aget_state_skipped", error=str(state_exc))
+
+                has_rich_payload = any(
+                    assistant_payload.get(k)
+                    for k in (
+                        "sqls",
+                        "results",
+                        "chart",
+                        "tool_calls",
+                        "clarification",
+                        "notice",
+                        "error",
+                        "report",
                     )
-                except Exception as persist_exc:
-                    logger.warning("assistant_message_persist_skipped", error=str(persist_exc))
+                )
+                assistant_payload["elapsed_ms"] = max(
+                    1, int((time.perf_counter() - started) * 1000)
+                )
+                if tracker.total_tokens > 0:
+                    assistant_payload["usage"] = tracker.to_dict()
+
+                if session_id and (assistant_summary or has_rich_payload):
+                    try:
+                        assistant_message_id = await repo.append_message(
+                            session_id,
+                            "assistant",
+                            assistant_summary or "处理完成",
+                            payload=assistant_payload,
+                        )
+                    except Exception as persist_exc:
+                        logger.warning("assistant_message_persist_skipped", error=str(persist_exc))
+
+                if (
+                    cache_eligible
+                    and assistant_summary
+                    and not assistant_payload.get("error")
+                    and not assistant_payload.get("clarification")
+                ):
+                    query_cache.set(
+                        cache_kb_id,
+                        body.mode,
+                        body.query,
+                        policy_fp,
+                        {
+                            "answer": assistant_summary,
+                            "sqls": list(assistant_payload.get("sqls") or []),
+                            "results": list(assistant_payload.get("results") or []),
+                            "chart": assistant_payload.get("chart"),
+                        },
+                        ttl_seconds=settings.query_cache_ttl_seconds,
+                    )
 
         except Exception as exc:
             fatal_llm = (
@@ -461,6 +559,11 @@ async def chat_stream(
                 friendly_err = str(exc)
             logger.error("chat_stream_error", error=friendly_err, raw_error=str(exc))
             assistant_payload["error"] = friendly_err
+            assistant_payload["elapsed_ms"] = max(
+                1, int((time.perf_counter() - started) * 1000)
+            )
+            if tracker.total_tokens > 0:
+                assistant_payload["usage"] = tracker.to_dict()
             if not assistant_summary:
                 assistant_summary = friendly_err
             if session_id:
@@ -537,6 +640,8 @@ async def chat_stream(
             "elapsed_ms": elapsed_ms,
             "usage": tracker.to_dict(),
         }
+        if cache_hit:
+            done_frame["cache_hit"] = True
         if assistant_message_id:
             done_frame["message_id"] = assistant_message_id
         yield _sse_frame(done_frame)

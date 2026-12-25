@@ -29,9 +29,12 @@ from metric_pilot.db.models import (
     ReportDeliveryLogModel,
     ReportSubscriptionModel,
     SavedReportModel,
+    UserDepartmentModel,
+    UserModel,
 )
-from metric_pilot.db.repositories import MetadataRepository
+from metric_pilot.db.repositories import MetadataRepository, can_access_kb
 from metric_pilot.security.crypto import build_secret_box
+from metric_pilot.security.data_policy import MaskRule, RlsRule, load_user_kb_policies
 from metric_pilot.tools.time_tools import format_current_time_context
 
 logger = get_logger(__name__)
@@ -333,6 +336,58 @@ def _check_provider_response(channel_type: str, resp: httpx.Response) -> None:
                 raise RuntimeError(f"推送失败（errcode={errcode}）: {body.get('errmsg') or body}")
 
 
+async def _post_webhook(
+    channel_type: str,
+    target_url: str,
+    payload: dict[str, Any],
+    headers: dict[str, str],
+    *,
+    http_client: httpx.AsyncClient | None = None,
+    max_retries: int = 3,
+    retry_base_seconds: float = 1.0,
+) -> int:
+    """Deliver webhook payload with exponential backoff on transient 429/5xx/network errors."""
+    total_attempts = max(1, int(max_retries))
+    base_delay = max(0.0, float(retry_base_seconds))
+
+    async def _send_once(client: httpx.AsyncClient) -> tuple[bool, int | None, str]:
+        resp = await client.post(target_url, json=payload, headers=headers)
+        if resp.status_code == 429 or resp.status_code >= 500:
+            return False, resp.status_code, f"Webhook 返回 HTTP {resp.status_code}: {resp.text[:240]}"
+        _check_provider_response(channel_type, resp)
+        return True, resp.status_code, ""
+
+    for attempt in range(1, total_attempts + 1):
+        try:
+            if http_client is not None:
+                ok, status_code, err_msg = await _send_once(http_client)
+            else:
+                async with httpx.AsyncClient(timeout=15.0) as client:
+                    ok, status_code, err_msg = await _send_once(client)
+            if ok:
+                return attempt
+            if attempt >= total_attempts:
+                raise RuntimeError(err_msg)
+            logger.warning(
+                "webhook_delivery_retrying",
+                channel_type=channel_type,
+                attempt=attempt,
+                status_code=status_code,
+            )
+        except (httpx.TransportError, httpx.TimeoutException) as exc:
+            if attempt >= total_attempts:
+                raise RuntimeError(f"Webhook 网络请求失败（已重试 {total_attempts} 次）: {exc}") from exc
+            logger.warning(
+                "webhook_delivery_retrying",
+                channel_type=channel_type,
+                attempt=attempt,
+                error=str(exc),
+            )
+        if base_delay > 0:
+            await asyncio.sleep(base_delay * (2 ** (attempt - 1)))
+    return total_attempts
+
+
 async def execute_subscription_delivery(
     db_manager: DatabaseManager,
     settings: Settings,
@@ -346,6 +401,11 @@ async def execute_subscription_delivery(
     now = datetime.now(timezone.utc)
     secret_box = build_secret_box(settings.app_secret_key or settings.jwt_secret_key)
 
+    owner_id: str | None = None
+    owner_access_error: str | None = None
+    rls_rules: list[RlsRule] = []
+    mask_rules: list[MaskRule] = []
+
     async with db_manager.session() as session:
         sub = await session.get(ReportSubscriptionModel, subscription_id)
         if sub is None:
@@ -357,6 +417,50 @@ async def execute_subscription_delivery(
         scope = await repo.get_knowledge_base_scope(report_row.knowledge_base_id)
         if scope is None:
             raise LookupError("关联的知识库不存在")
+
+        owner_id = sub.owner_id or report_row.owner_id
+        if owner_id:
+            try:
+                owner_user = await session.get(UserModel, owner_id)
+            except Exception:
+                owner_user = None
+            if owner_user is not None:
+                if not bool(owner_user.is_active):
+                    owner_access_error = "订阅创建人账号已禁用，已拒绝推送"
+                else:
+                    try:
+                        dept_ids = list(
+                            (
+                                await session.execute(
+                                    select(UserDepartmentModel.department_id).where(
+                                        UserDepartmentModel.user_id == owner_user.id
+                                    )
+                                )
+                            )
+                            .scalars()
+                            .all()
+                        )
+                    except Exception:
+                        dept_ids = []
+                    owner_is_admin = owner_user.role == "admin"
+                    if not can_access_kb(
+                        scope,
+                        owner_user.id,
+                        owner_is_admin,
+                        user_department_ids=dept_ids,
+                    ):
+                        owner_access_error = "订阅创建人已失去该知识库访问权限，已拒绝推送"
+                    else:
+                        try:
+                            rls_rules, mask_rules = await load_user_kb_policies(
+                                session,
+                                scope.id,
+                                user_id=owner_user.id,
+                                is_admin=owner_is_admin,
+                                user_department_ids=dept_ids,
+                            )
+                        except Exception as pol_exc:
+                            logger.debug("subscription_policy_load_skipped", error=str(pol_exc))
 
         sub_meta = {
             "id": sub.id,
@@ -379,10 +483,25 @@ async def execute_subscription_delivery(
     summary_text = ""
 
     try:
+        if owner_access_error:
+            raise PermissionError(owner_access_error)
         sections = list(prev_report.get("sections") or [])
-        refreshed_sections = await refresh_saved_report_sections(
-            db_manager, settings, scope, sections
-        )
+        if rls_rules or mask_rules:
+            refreshed_sections = await refresh_saved_report_sections(
+                db_manager,
+                settings,
+                scope,
+                sections,
+                rls_rules=rls_rules,
+                mask_rules=mask_rules,
+            )
+        else:
+            refreshed_sections = await refresh_saved_report_sections(
+                db_manager,
+                settings,
+                scope,
+                sections,
+            )
         refreshed_anomalies = scan_deterministic_anomalies(refreshed_sections)
         refresh_diff = compute_diagnosis_diff(prev_report, refreshed_sections, refreshed_anomalies)
         refresh_ms = max(1, int((time.perf_counter() - started) * 1000))
@@ -430,13 +549,17 @@ async def execute_subscription_delivery(
                 markdown_body,
                 secret=plain_secret,
             )
-            if http_client is not None:
-                resp = await http_client.post(target_url, json=payload, headers=headers)
-                _check_provider_response(sub_meta["channel_type"], resp)
-            else:
-                async with httpx.AsyncClient(timeout=15.0) as client:
-                    resp = await client.post(target_url, json=payload, headers=headers)
-                    _check_provider_response(sub_meta["channel_type"], resp)
+            attempts = await _post_webhook(
+                sub_meta["channel_type"],
+                target_url,
+                payload,
+                headers,
+                http_client=http_client,
+                max_retries=getattr(settings, "webhook_max_retries", 3),
+                retry_base_seconds=getattr(settings, "webhook_retry_base_seconds", 1.0),
+            )
+            if attempts > 1:
+                summary_text = f"{summary_text}（重试 {attempts - 1} 次后成功）"
     except Exception as exc:
         status = "error"
         error_message = str(exc)[:500]

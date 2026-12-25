@@ -43,6 +43,7 @@ class ChatRequest(BaseModel):
     session_id: str | None = Field(default=None, max_length=64)
     resume_input: str | None = Field(default=None, max_length=2000)
     mode: Literal["auto", "report", "autonomous"] = "auto"
+    bypass_cache: bool = False
     mcp_server: McpServerConfig | None = None
     mcp_server_ids: list[str] = Field(default_factory=list)
     mcp_tool_overrides: dict[str, list[str]] = Field(default_factory=dict)

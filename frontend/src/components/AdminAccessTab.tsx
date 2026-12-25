@@ -5,6 +5,7 @@ import {
   Filter,
   Loader2,
   Plus,
+  Play,
   Power,
   RefreshCw,
   Save,
@@ -17,6 +18,7 @@ import {
   deleteAdminPolicy,
   fetchAdminDepartments,
   fetchAdminPolicies,
+  previewAdminAccessPolicy,
   setAdminUserDepartments,
   updateAdminPolicy,
   updateKbVisibility,
@@ -26,6 +28,7 @@ import type {
   DepartmentItem,
   KbAccessPolicyItem,
   KnowledgeBaseSummary,
+  PolicyPreviewResponse,
 } from "../types/api";
 
 interface AdminAccessTabProps {
@@ -57,6 +60,36 @@ export function AdminAccessTab({
   const [policies, setPolicies] = useState<KbAccessPolicyItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [previewUserId, setPreviewUserId] = useState("");
+  const [previewKbId, setPreviewKbId] = useState("");
+  const [previewSql, setPreviewSql] = useState("SELECT * FROM fact_orders LIMIT 5");
+  const [previewExecute, setPreviewExecute] = useState(true);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewResult, setPreviewResult] = useState<PolicyPreviewResponse | null>(null);
+
+  const handleRunPolicyPreview = async () => {
+    const uid = previewUserId || users[0]?.id || "";
+    const kbid = previewKbId || knowledgeBases[0]?.id || "";
+    if (!uid || !kbid || !previewSql.trim()) {
+      onError("请选择测试用户、知识库并填写预览 SQL");
+      return;
+    }
+    setPreviewBusy(true);
+    onError(null);
+    try {
+      const res = await previewAdminAccessPolicy({
+        user_id: uid,
+        knowledge_base_id: kbid,
+        sql: previewSql.trim(),
+        execute_sample: previewExecute,
+      });
+      setPreviewResult(res);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "权限试跑失败");
+    } finally {
+      setPreviewBusy(false);
+    }
+  };
 
   const [newDeptName, setNewDeptName] = useState("");
   const [newDeptDesc, setNewDeptDesc] = useState("");
@@ -651,6 +684,138 @@ export function AdminAccessTab({
                 </div>
               </div>
             ))}
+          </div>
+        )}
+      </div>
+
+      <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/30 p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h4 className="text-sm font-semibold text-slate-900">权限规则试跑预览（沙盒）</h4>
+            <p className="text-[11px] text-slate-500">
+              选择任意成员与知识库，模拟该成员执行 SQL 后自动注入的行级过滤（RLS）与列脱敏效果
+            </p>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <select
+            value={previewUserId || users[0]?.id || ""}
+            onChange={(e) => setPreviewUserId(e.target.value)}
+            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-indigo-500"
+          >
+            {users.map((u) => (
+              <option key={u.id} value={u.id}>
+                {u.display_name || u.username}（@{u.username} · {u.role === "admin" ? "管理员" : "成员"}）
+              </option>
+            ))}
+          </select>
+          <select
+            value={previewKbId || knowledgeBases[0]?.id || ""}
+            onChange={(e) => {
+              const nextKbId = e.target.value;
+              setPreviewKbId(nextKbId);
+              const kb = knowledgeBases.find((k) => k.id === nextKbId);
+              if (kb?.tables?.[0]) {
+                setPreviewSql(`SELECT * FROM ${kb.tables[0]} LIMIT 5`);
+              }
+            }}
+            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-indigo-500"
+          >
+            {knowledgeBases.map((kb) => (
+              <option key={kb.id} value={kb.id}>
+                {kb.name}（{kb.tables.slice(0, 2).join(", ")}）
+              </option>
+            ))}
+          </select>
+        </div>
+        <textarea
+          rows={2}
+          value={previewSql}
+          onChange={(e) => setPreviewSql(e.target.value)}
+          className="w-full rounded-lg border border-slate-200 bg-white p-2 font-mono text-xs outline-none focus:border-indigo-500"
+          placeholder="输入待验证的 SELECT 查询..."
+        />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="inline-flex items-center gap-1.5 text-xs text-slate-600">
+            <input
+              type="checkbox"
+              checked={previewExecute}
+              onChange={(e) => setPreviewExecute(e.target.checked)}
+              className="rounded border-slate-300"
+            />
+            执行样例查询（最多返回 10 行脱敏结果）
+          </label>
+          <button
+            type="button"
+            disabled={previewBusy}
+            onClick={() => void handleRunPolicyPreview()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+          >
+            {previewBusy ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Play className="h-3.5 w-3.5" />
+            )}
+            试跑验证
+          </button>
+        </div>
+
+        {previewResult && (
+          <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                  previewResult.can_access_kb
+                    ? "bg-emerald-50 text-emerald-700"
+                    : "bg-rose-50 text-rose-700"
+                }`}
+              >
+                知识库权限：{previewResult.can_access_kb ? "允许访问" : "已拦截（无权限）"}
+              </span>
+              <span className="rounded bg-indigo-50 px-2 py-0.5 text-[10px] text-indigo-700">
+                命中 RLS：{previewResult.rls_rules.length} 条
+              </span>
+              <span className="rounded bg-rose-50 px-2 py-0.5 text-[10px] text-rose-700">
+                命中脱敏：{previewResult.mask_rules.length} 条
+              </span>
+            </div>
+            <div>
+              <div className="mb-1 text-[10px] font-semibold text-slate-500">改写后实际执行 SQL：</div>
+              <pre className="overflow-x-auto rounded bg-slate-900 p-2 font-mono text-[11px] text-slate-100">
+                {previewResult.rewritten_sql}
+              </pre>
+            </div>
+            {previewResult.execution_error && (
+              <div className="rounded bg-rose-50 px-2 py-1 text-[11px] text-rose-700">
+                样例查询执行失败：{previewResult.execution_error}
+              </div>
+            )}
+            {previewResult.sample_columns.length > 0 && previewResult.sample_rows.length > 0 && (
+              <div className="overflow-x-auto rounded border border-slate-200">
+                <table className="min-w-full divide-y divide-slate-200 text-left text-[11px]">
+                  <thead className="bg-slate-50 font-semibold text-slate-600">
+                    <tr>
+                      {previewResult.sample_columns.map((c) => (
+                        <th key={c} className="whitespace-nowrap px-2 py-1">
+                          {c}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {previewResult.sample_rows.map((row, idx) => (
+                      <tr key={idx}>
+                        {previewResult.sample_columns.map((c) => (
+                          <td key={c} className="whitespace-nowrap px-2 py-1 text-slate-700">
+                            {row[c] === null || row[c] === undefined ? "-" : String(row[c])}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
       </div>

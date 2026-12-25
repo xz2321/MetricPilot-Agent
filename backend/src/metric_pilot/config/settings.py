@@ -65,6 +65,12 @@ class Settings(BaseSettings):
     sso_frontend_redirect_url: str = "http://localhost:5173/"
     redis_url: str = ""
     run_embedded_workers: bool = True
+    query_cache_ttl_seconds: int = 300
+    query_cache_max_entries: int = 256
+    webhook_max_retries: int = 3
+    webhook_retry_base_seconds: float = 1.0
+    schema_drift_check_hours: int = 24
+    schema_drift_webhook_url: str = ""
 
     @property
     def effective_fast_llm_model(self) -> str:

@@ -3,9 +3,10 @@
 import asyncio
 import io
 import re
+import secrets
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any
 from urllib.parse import quote
 
@@ -31,8 +32,16 @@ from metric_pilot.config.errors import (
 from metric_pilot.config.settings import Settings
 from metric_pilot.datasources.external_db import resolve_query_executor
 from metric_pilot.db.engine import DatabaseManager
-from metric_pilot.db.models import KnowledgeBaseModel, SavedReportModel
+from metric_pilot.db.models import (
+    ColumnMetaModel,
+    KnowledgeBaseModel,
+    ReportShareModel,
+    SavedReportModel,
+    TableMetaModel,
+)
 from metric_pilot.db.repositories import KnowledgeBaseScope, MetadataRepository, can_access_kb
+from metric_pilot.reports.filters import apply_report_filters_to_sql, get_kb_filter_options
+from metric_pilot.security.admin_audit import record_admin_audit
 from metric_pilot.security.auth import CurrentUser
 from metric_pilot.security.data_policy import (
     MaskRule,
@@ -352,6 +361,310 @@ async def save_report(
                 existing.last_refreshed_at = now
         await session.refresh(existing)
         return _serialize_detail(existing)
+
+
+class DimensionFilterItem(BaseModel):
+    """Single global dimension equality filter applied across report cards."""
+
+    column: str = Field(..., min_length=1, max_length=128)
+    value: str = Field(..., min_length=1, max_length=256)
+
+
+class ReportFilterRequest(BaseModel):
+    """Zero-LLM global date/dimension filter execution request for a report."""
+
+    knowledge_base_id: str = Field(..., min_length=1, max_length=64)
+    sections: list[dict[str, Any]] = Field(default_factory=list)
+    date_start: str | None = Field(default=None, max_length=32)
+    date_end: str | None = Field(default=None, max_length=32)
+    date_column: str | None = Field(default=None, max_length=128)
+    dimension_filters: list[DimensionFilterItem] = Field(default_factory=list)
+
+
+class CreateReportShareRequest(BaseModel):
+    """Create an expiring read-only snapshot share link for a saved report."""
+
+    expires_in_days: int = Field(default=7, ge=0, le=365)
+    hide_sql: bool = True
+
+
+def _serialize_share(row: ReportShareModel) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "token": row.token,
+        "saved_report_id": row.saved_report_id,
+        "title": row.title,
+        "share_path": f"/?share={row.token}",
+        "hide_sql": bool(row.hide_sql),
+        "expires_at": row.expires_at.isoformat() if row.expires_at else None,
+        "is_revoked": bool(row.is_revoked),
+        "view_count": int(row.view_count or 0),
+        "created_at": row.created_at.isoformat() if row.created_at else "",
+    }
+
+
+@reports_router.get("/filter-options/{kb_id}")
+async def get_report_filter_options(
+    kb_id: str,
+    db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+) -> dict[str, Any]:
+    """Return selectable date columns and low-cardinality dimensions for report filtering."""
+    async with db_manager.session() as session:
+        repo = MetadataRepository(session)
+        scope = await repo.get_knowledge_base_scope(kb_id)
+        if scope is None:
+            raise HTTPException(status_code=404, detail="知识库不存在")
+        if not can_access_kb(
+            scope,
+            current_user.id,
+            current_user.is_admin,
+            user_department_ids=current_user.department_ids,
+        ):
+            raise HTTPException(status_code=403, detail="无权访问该私有知识库")
+        return await get_kb_filter_options(session, kb_id)
+
+
+@reports_router.post("/filter")
+async def apply_global_report_filters(
+    body: ReportFilterRequest,
+    db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
+    settings: Annotated[Settings, Depends(get_app_settings)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+) -> dict[str, Any]:
+    """Apply global date/dimension filters via sqlglot AST and re-run report cards with 0 LLM."""
+    started = time.perf_counter()
+    async with db_manager.session() as session:
+        repo = MetadataRepository(session)
+        scope = await repo.get_knowledge_base_scope(body.knowledge_base_id)
+        if scope is None:
+            raise HTTPException(status_code=404, detail="知识库不存在")
+        if not can_access_kb(
+            scope,
+            current_user.id,
+            current_user.is_admin,
+            user_department_ids=current_user.department_ids,
+        ):
+            raise HTTPException(status_code=403, detail="无权访问该私有知识库")
+        rls_rules, mask_rules = await load_user_kb_policies(
+            session,
+            scope.id,
+            user_id=current_user.id,
+            is_admin=current_user.is_admin,
+            user_department_ids=current_user.department_ids,
+        )
+        tables = (
+            await session.execute(
+                select(TableMetaModel).where(TableMetaModel.knowledge_base_id == scope.id)
+            )
+        ).scalars().all()
+        cols = (
+            await session.execute(
+                select(ColumnMetaModel).where(ColumnMetaModel.knowledge_base_id == scope.id)
+            )
+        ).scalars().all()
+        opts = await get_kb_filter_options(session, scope.id)
+
+    tmap = {t.id: t.name.lower() for t in tables}
+    table_columns: dict[str, set[str]] = {}
+    for c in cols:
+        tname = tmap.get(c.table_id)
+        if tname:
+            table_columns.setdefault(tname, set()).add(c.name.lower())
+
+    candidate_dates = [d["column"] for d in opts.get("date_columns") or [] if d.get("column")]
+    dialect = scope.dialect if scope.dialect in {"mysql", "starrocks", "doris"} else "postgres"
+    dim_payload = [{"column": d.column, "value": d.value} for d in body.dimension_filters]
+
+    rewritten_sections: list[dict[str, Any]] = []
+    applied_count = 0
+    for sec in body.sections:
+        item = dict(sec)
+        base_sql = str(item.get("base_sql") or item.get("sql") or "").strip()
+        item["base_sql"] = base_sql
+        if base_sql:
+            try:
+                new_sql, did_apply = apply_report_filters_to_sql(
+                    base_sql,
+                    dialect=dialect,
+                    table_columns=table_columns,
+                    date_start=body.date_start,
+                    date_end=body.date_end,
+                    date_column=body.date_column,
+                    dimension_filters=dim_payload,
+                    candidate_date_columns=candidate_dates,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            item["sql"] = new_sql
+            if did_apply:
+                applied_count += 1
+        rewritten_sections.append(item)
+
+    refreshed = await refresh_saved_report_sections(
+        db_manager,
+        settings,
+        scope,
+        rewritten_sections,
+        rls_rules=rls_rules,
+        mask_rules=mask_rules,
+    )
+    elapsed_ms = max(1, int((time.perf_counter() - started) * 1000))
+    parts: list[str] = []
+    if body.date_start or body.date_end:
+        parts.append(f"日期 {body.date_start or '不限'} ~ {body.date_end or '不限'}")
+    for d in body.dimension_filters:
+        parts.append(f"{d.column}={d.value}")
+    return {
+        "sections": refreshed,
+        "applied_count": applied_count,
+        "elapsed_ms": elapsed_ms,
+        "filter_summary": " · ".join(parts) if parts else "未应用筛选（已还原原始口径）",
+    }
+
+
+@reports_router.get("/shared/{token}")
+async def get_public_shared_report(
+    token: str,
+    db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
+) -> dict[str, Any]:
+    """Public read-only endpoint returning an unexpired, unrevoked report snapshot."""
+    now = datetime.now(timezone.utc)
+    async with db_manager.session() as session:
+        async with session.begin():
+            row = (
+                await session.execute(
+                    select(ReportShareModel).where(ReportShareModel.token == token.strip())
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                raise HTTPException(status_code=404, detail="分享链接不存在")
+            if row.is_revoked:
+                raise HTTPException(status_code=410, detail="该分享链接已被撤销")
+            if row.expires_at is not None:
+                exp_at = row.expires_at
+                if exp_at.tzinfo is None:
+                    exp_at = exp_at.replace(tzinfo=timezone.utc)
+                if exp_at <= now:
+                    raise HTTPException(status_code=410, detail="该分享链接已过期")
+            row.view_count = int(row.view_count or 0) + 1
+            payload = {
+                "id": row.id,
+                "title": row.title,
+                "hide_sql": bool(row.hide_sql),
+                "expires_at": row.expires_at.isoformat() if row.expires_at else None,
+                "view_count": int(row.view_count),
+                "created_at": row.created_at.isoformat() if row.created_at else "",
+                "report": dict(row.snapshot_json or {}),
+            }
+    return payload
+
+
+@reports_router.delete("/shares/{share_id}")
+async def revoke_report_share(
+    share_id: str,
+    db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+) -> dict[str, str]:
+    """Revoke an existing report share link."""
+    async with db_manager.session() as session:
+        async with session.begin():
+            row = await session.get(ReportShareModel, share_id)
+            if row is None:
+                raise HTTPException(status_code=404, detail="分享记录不存在")
+            if row.owner_id != current_user.id and not current_user.is_admin:
+                raise HTTPException(status_code=403, detail="无权撤销他人的分享链接")
+            row.is_revoked = True
+            await record_admin_audit(
+                session,
+                actor=current_user,
+                action="report_share.revoke",
+                target_type="report_share",
+                target_id=share_id,
+                detail={"saved_report_id": row.saved_report_id},
+            )
+    return {"status": "ok"}
+
+
+@reports_router.post("/{report_id}/share", status_code=201)
+async def create_report_share(
+    report_id: str,
+    body: CreateReportShareRequest,
+    db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+) -> dict[str, Any]:
+    """Generate a read-only expiring snapshot share link for a saved report."""
+    now = datetime.now(timezone.utc)
+    expires_at = (
+        now + timedelta(days=int(body.expires_in_days)) if body.expires_in_days > 0 else None
+    )
+    async with db_manager.session() as session:
+        async with session.begin():
+            report_row = await session.get(SavedReportModel, report_id)
+            if report_row is None:
+                raise HTTPException(status_code=404, detail="常用报表不存在")
+            if report_row.owner_id != current_user.id and not current_user.is_admin:
+                raise HTTPException(status_code=403, detail="无权分享他人的常用报表")
+            snapshot = dict(report_row.report_json or {})
+            snapshot.pop("saved_report_id", None)
+            if body.hide_sql:
+                clean_secs: list[dict[str, Any]] = []
+                for sec in snapshot.get("sections") or []:
+                    s_copy = dict(sec)
+                    s_copy.pop("sql", None)
+                    s_copy.pop("base_sql", None)
+                    clean_secs.append(s_copy)
+                snapshot["sections"] = clean_secs
+            share = ReportShareModel(
+                id=f"shr_{uuid.uuid4().hex[:12]}",
+                token=secrets.token_urlsafe(24),
+                saved_report_id=report_row.id,
+                owner_id=current_user.id,
+                title=report_row.title,
+                hide_sql=bool(body.hide_sql),
+                snapshot_json=snapshot,
+                expires_at=expires_at,
+                is_revoked=False,
+                view_count=0,
+            )
+            session.add(share)
+            await record_admin_audit(
+                session,
+                actor=current_user,
+                action="report_share.create",
+                target_type="report_share",
+                target_id=share.id,
+                detail={
+                    "saved_report_id": report_row.id,
+                    "hide_sql": bool(body.hide_sql),
+                    "expires_in_days": body.expires_in_days,
+                },
+            )
+        await session.refresh(share)
+    return _serialize_share(share)
+
+
+@reports_router.get("/{report_id}/shares")
+async def list_report_shares(
+    report_id: str,
+    db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+) -> list[dict[str, Any]]:
+    """List share links created for a saved report."""
+    async with db_manager.session() as session:
+        report_row = await session.get(SavedReportModel, report_id)
+        if report_row is None:
+            raise HTTPException(status_code=404, detail="常用报表不存在")
+        if report_row.owner_id != current_user.id and not current_user.is_admin:
+            raise HTTPException(status_code=403, detail="无权查看他人的分享记录")
+        rows = (
+            await session.execute(
+                select(ReportShareModel)
+                .where(ReportShareModel.saved_report_id == report_id)
+                .order_by(desc(ReportShareModel.created_at))
+            )
+        ).scalars().all()
+    return [_serialize_share(r) for r in rows]
 
 
 @reports_router.get("/{report_id}", response_model=SavedReportDetail)

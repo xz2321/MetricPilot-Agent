@@ -20,6 +20,7 @@ from metric_pilot.db.engine import DatabaseManager
 from metric_pilot.db.models import McpServerModel, UserModel
 from metric_pilot.mcp.client import McpClientManager, McpServerConfig, McpToolDef
 from metric_pilot.mcp.security import McpSecurityError, validate_mcp_url
+from metric_pilot.security.admin_audit import record_admin_audit
 from metric_pilot.security.auth import CurrentUser
 from metric_pilot.security.crypto import build_secret_box
 
@@ -289,6 +290,15 @@ async def create_mcp_server(
     )
     async with db_manager.session() as session:
         session.add(row)
+        if row.visibility == "public":
+            await record_admin_audit(
+                session,
+                actor=current_user,
+                action="mcp.create",
+                target_type="mcp_server",
+                target_id=row.id,
+                detail={"name": row.name, "visibility": row.visibility},
+            )
         await session.commit()
         owner_name = await _load_owner_name(session, row.owner_id)
     return _serialize_server(row, current_user, owner_name)
@@ -338,6 +348,15 @@ async def update_mcp_server(
             row.is_enabled = bool(body.is_enabled)
 
         row.updated_at = datetime.now(timezone.utc)
+        if row.visibility == "public" or body.visibility == "public":
+            await record_admin_audit(
+                session,
+                actor=current_user,
+                action="mcp.update",
+                target_type="mcp_server",
+                target_id=row.id,
+                detail={"name": row.name, "visibility": row.visibility, "is_enabled": row.is_enabled},
+            )
         await session.commit()
         owner_name = await _load_owner_name(session, row.owner_id)
     return _serialize_server(row, current_user, owner_name)
@@ -396,6 +415,15 @@ async def delete_mcp_server(
             raise HTTPException(status_code=404, detail="MCP 服务不存在")
         if not _can_manage_mcp(row, current_user):
             raise HTTPException(status_code=403, detail="无权删除该 MCP 服务")
+        if row.visibility == "public":
+            await record_admin_audit(
+                session,
+                actor=current_user,
+                action="mcp.delete",
+                target_type="mcp_server",
+                target_id=row.id,
+                detail={"name": row.name, "visibility": row.visibility},
+            )
         await session.delete(row)
         await session.commit()
     return {"status": "deleted"}

@@ -1,12 +1,14 @@
 import { useState } from "react";
-import { ArrowUp, Database, LayoutDashboard, Plug, Sparkles, Square } from "lucide-react";
+import { ArrowUp, Database, LayoutDashboard, Plug, RefreshCw, Sparkles, Square } from "lucide-react";
 
 interface ComposerProps {
   kbName: string;
   enabledMcpCount: number;
   streaming: boolean;
   reportMode: boolean;
+  bypassCache?: boolean;
   onToggleReportMode: () => void;
+  onToggleBypassCache?: () => void;
   onRunAutonomous: (focusQuery: string) => void;
   onSend: (query: string) => void;
   onStop: () => void;
@@ -17,7 +19,9 @@ export function Composer({
   enabledMcpCount,
   streaming,
   reportMode,
+  bypassCache = false,
   onToggleReportMode,
+  onToggleBypassCache,
   onRunAutonomous,
   onSend,
   onStop,
@@ -73,6 +77,21 @@ export function Composer({
             <Sparkles className="h-3 w-3" />
             AI 自主体检
           </button>
+          {onToggleBypassCache && (
+            <button
+              type="button"
+              onClick={onToggleBypassCache}
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-medium transition ${
+                bypassCache
+                  ? "border-amber-400 bg-amber-50 text-amber-800"
+                  : "border-slate-200 bg-white text-slate-500 hover:border-slate-300 hover:text-slate-700"
+              }`}
+              title="默认命中短时热点缓存可 0 Token 秒回；开启后本次提问强制重查最新数据"
+            >
+              <RefreshCw className="h-3 w-3" />
+              跳过缓存{bypassCache ? "：已开启" : ""}
+            </button>
+          )}
           {enabledMcpCount > 0 && (
             <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 font-medium text-emerald-700">
               <Plug className="h-3 w-3" />

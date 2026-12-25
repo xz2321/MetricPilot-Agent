@@ -5,6 +5,7 @@ import { Composer } from "./components/Composer";
 import { EmptyState } from "./components/EmptyState";
 import { MessageItem } from "./components/MessageItem";
 import { ReportDashboard } from "./components/ReportDashboard";
+import { SharedReportView } from "./components/SharedReportView";
 import { Sidebar } from "./components/Sidebar";
 import type { HubTab } from "./components/data-hub/DataHubModal";
 import {
@@ -113,6 +114,7 @@ export default function App() {
   const [mcpServers, setMcpServers] = useState<McpServerSummary[]>([]);
   const [selectedMcpTools, setSelectedMcpTools] = useState<Record<string, string[]>>({});
   const [reportMode, setReportMode] = useState(false);
+  const [bypassCache, setBypassCache] = useState(false);
   const [savedReports, setSavedReports] = useState<SavedReportSummary[]>([]);
   const [activeSavedReport, setActiveSavedReport] = useState<SavedReportDetail | null>(null);
 
@@ -567,6 +569,7 @@ export default function App() {
           elapsedMs: evt.elapsed_ms,
           serverMessageId: evt.message_id || msg.serverMessageId,
           usage: evt.usage && evt.usage.total_tokens > 0 ? evt.usage : msg.usage,
+          cacheHit: Boolean(evt.cache_hit) || msg.cacheHit,
           steps: finalizeSteps(msg.steps, msg.error ? "error" : "done"),
         }));
       }
@@ -591,6 +594,7 @@ export default function App() {
           session_id: targetSessionId,
           resume_input: params.resumeInput ?? null,
           mode: params.mode ?? (reportMode ? "report" : "auto"),
+          bypass_cache: bypassCache,
           mcp_server_ids: activeMcpIds,
           mcp_tool_overrides: activeToolOverrides,
         },
@@ -741,6 +745,9 @@ export default function App() {
           followUpSuggestions: Array.isArray(payload.follow_up_suggestions)
             ? (payload.follow_up_suggestions as string[])
             : undefined,
+          elapsedMs:
+            typeof payload.elapsed_ms === "number" ? payload.elapsed_ms : undefined,
+          cacheHit: Boolean(payload.cache_hit),
           usage:
             payload.usage && typeof payload.usage === "object"
               ? (payload.usage as ChatMessage["usage"])
@@ -930,6 +937,14 @@ export default function App() {
       const allowed = new Set(s.enabled_tools);
       return sum + (selectedMcpTools[s.id] || []).filter((t) => allowed.has(t)).length;
     }, 0);
+
+  const shareToken =
+    typeof window !== "undefined"
+      ? new URLSearchParams(window.location.search).get("share")
+      : null;
+  if (shareToken && shareToken.trim()) {
+    return <SharedReportView token={shareToken.trim()} />;
+  }
 
   if (authChecking) {
     return (
@@ -1168,7 +1183,9 @@ export default function App() {
           enabledMcpCount={enabledMcpCount}
           streaming={streaming}
           reportMode={reportMode}
+          bypassCache={bypassCache}
           onToggleReportMode={() => setReportMode((v) => !v)}
+          onToggleBypassCache={() => setBypassCache((v) => !v)}
           onRunAutonomous={(focusQuery) =>
             void runTurn({
               displayUserText:

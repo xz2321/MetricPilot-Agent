@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowDownRight,
@@ -10,8 +10,10 @@ import {
   CheckCircle2,
   Code2,
   Compass,
+  Copy,
   Download,
   FileSpreadsheet,
+  Filter,
   FlaskConical,
   HelpCircle,
   Lightbulb,
@@ -19,13 +21,26 @@ import {
   Minimize2,
   Printer,
   RefreshCw,
+  RotateCcw,
+  Share2,
   ShieldCheck,
   Sparkles,
   Table2,
+  Trash2,
   TrendingUp,
+  X,
   Zap,
 } from "lucide-react";
-import { exportReportXlsx, refreshSavedReport, saveReport } from "../lib/api";
+import {
+  applyReportFilters,
+  createReportShare,
+  exportReportXlsx,
+  fetchReportFilterOptions,
+  fetchReportShares,
+  refreshSavedReport,
+  revokeReportShare,
+  saveReport,
+} from "../lib/api";
 import {
   buildClientChartOption,
   CHART_MODE_LABELS,
@@ -34,7 +49,13 @@ import {
 } from "../lib/chartBuilder";
 import { formatCellValue } from "../lib/format";
 import { splitBilingualLabel } from "../lib/labels";
-import type { ReportPayload, ReportSection, SavedReportDetail } from "../types/api";
+import type {
+  ReportFilterOptions,
+  ReportPayload,
+  ReportSection,
+  ReportShareItem,
+  SavedReportDetail,
+} from "../types/api";
 import { EChartsCanvas } from "./EChartsCanvas";
 
 const ReportSubscriptionModal = lazy(() =>
@@ -48,6 +69,7 @@ interface ReportDashboardProps {
   streaming?: boolean;
   isBusy: boolean;
   knowledgeBaseId?: string;
+  readOnly?: boolean;
   onSaved?: (detail: SavedReportDetail) => void;
   onRefreshed?: (detail: SavedReportDetail) => void;
   onFollowUp: (prompt: string) => void;
@@ -57,11 +79,13 @@ function SectionCard({
   section,
   highlighted = false,
   isBusy,
+  readOnly = false,
   onFollowUp,
 }: {
   section: ReportSection;
   highlighted?: boolean;
   isBusy: boolean;
+  readOnly?: boolean;
   onFollowUp: (prompt: string) => void;
 }) {
   const hasChart = Boolean(section.chart && section.chart.chart_type !== "table_only");
@@ -168,7 +192,7 @@ function SectionCard({
   return (
     <div
       id={`report-sec-${section.id}`}
-      className={`${colSpanClass} rounded-xl border bg-white shadow-xs transition-all duration-300 ${
+      className={`${colSpanClass} print-avoid-break rounded-xl border bg-white shadow-xs transition-all duration-300 ${
         highlighted
           ? "border-violet-400 ring-2 ring-violet-300/70"
           : "border-slate-200"
@@ -239,18 +263,20 @@ function SectionCard({
               SQL
             </button>
           )}
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={() =>
-              onFollowUp(`请基于「${section.title}」（${section.sub_query}）继续深入下钻拆解分析`)
-            }
-            className="ml-1 inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-600 hover:border-indigo-300 hover:text-indigo-700 disabled:opacity-40"
-            title="基于此卡片继续下钻分析"
-          >
-            <Compass className="h-3 w-3" />
-            下钻
-          </button>
+          {!readOnly && (
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() =>
+                onFollowUp(`请基于「${section.title}」（${section.sub_query}）继续深入下钻拆解分析`)
+              }
+              className="ml-1 inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-600 hover:border-indigo-300 hover:text-indigo-700 disabled:opacity-40"
+              title="基于此卡片继续下钻分析"
+            >
+              <Compass className="h-3 w-3" />
+              下钻
+            </button>
+          )}
         </div>
       </div>
 
@@ -301,7 +327,7 @@ function SectionCard({
           <div className="py-8 text-center text-xs text-slate-400">查询结果为空</div>
         ) : (
           <div className="overflow-hidden rounded-lg border border-slate-200">
-            <div className="max-h-72 overflow-auto">
+            <div className="print-expand max-h-72 overflow-auto">
               <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
                 <thead className="sticky top-0 bg-slate-50 text-slate-600">
                   <tr>
@@ -352,6 +378,7 @@ export function ReportDashboard({
   streaming = false,
   isBusy,
   knowledgeBaseId,
+  readOnly = false,
   onSaved,
   onRefreshed,
   onFollowUp,
@@ -362,6 +389,167 @@ export function ReportDashboard({
   const [refreshing, setRefreshing] = useState(false);
   const [subModalOpen, setSubModalOpen] = useState(false);
   const [highlightedSectionId, setHighlightedSectionId] = useState<string | null>(null);
+  const dashboardRef = useRef<HTMLDivElement | null>(null);
+
+  // Global report filter state
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [filterOptions, setFilterOptions] = useState<ReportFilterOptions | null>(null);
+  const [filterDateStart, setFilterDateStart] = useState("");
+  const [filterDateEnd, setFilterDateEnd] = useState("");
+  const [filterDims, setFilterDims] = useState<Record<string, string>>({});
+  const [filterBusy, setFilterBusy] = useState(false);
+  const [filterSummary, setFilterSummary] = useState<string | null>(null);
+  const [filteredSections, setFilteredSections] = useState<ReportSection[] | null>(null);
+
+  // Share modal state
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [shareExpiryDays, setShareExpiryDays] = useState(7);
+  const [shareHideSql, setShareHideSql] = useState(true);
+  const [shareBusy, setShareBusy] = useState(false);
+  const [shares, setShares] = useState<ReportShareItem[]>([]);
+  const [copiedToken, setCopiedToken] = useState<string | null>(null);
+
+  const effectiveKbId = report.knowledge_base_id || knowledgeBaseId || "";
+  const displaySections = filteredSections ?? report.sections;
+
+  const handleToggleFilter = async () => {
+    const nextOpen = !filterOpen;
+    setFilterOpen(nextOpen);
+    if (nextOpen && !filterOptions && effectiveKbId) {
+      try {
+        const opts = await fetchReportFilterOptions(effectiveKbId);
+        setFilterOptions(opts);
+      } catch (err) {
+        window.alert(err instanceof Error ? err.message : "加载筛选项失败");
+      }
+    }
+  };
+
+  const applyDatePreset = (preset: "all" | "7d" | "30d" | "month") => {
+    if (preset === "all") {
+      setFilterDateStart("");
+      setFilterDateEnd("");
+      return;
+    }
+    const now = new Date();
+    const fmt = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+        d.getDate()
+      ).padStart(2, "0")}`;
+    const end = fmt(now);
+    if (preset === "month") {
+      const start = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
+      setFilterDateStart(start);
+      setFilterDateEnd(end);
+    } else {
+      const days = preset === "7d" ? 6 : 29;
+      const startDate = new Date(now.getTime() - days * 86400_000);
+      setFilterDateStart(fmt(startDate));
+      setFilterDateEnd(end);
+    }
+  };
+
+  const handleApplyFilters = async () => {
+    if (!effectiveKbId) return;
+    setFilterBusy(true);
+    try {
+      const baseList = filteredSections ?? report.sections;
+      const dimFilters = Object.entries(filterDims)
+        .filter(([, v]) => Boolean(v))
+        .map(([column, value]) => ({ column, value }));
+      const res = await applyReportFilters({
+        knowledge_base_id: effectiveKbId,
+        sections: baseList,
+        date_start: filterDateStart || null,
+        date_end: filterDateEnd || null,
+        date_column: filterOptions?.date_columns?.[0]?.column || null,
+        dimension_filters: dimFilters,
+      });
+      setFilteredSections(res.sections);
+      setFilterSummary(`${res.filter_summary} · 已应用 ${res.applied_count} 张卡片（${(res.elapsed_ms / 1000).toFixed(2)}s）`);
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "应用全局筛选失败");
+    } finally {
+      setFilterBusy(false);
+    }
+  };
+
+  const handleResetFilters = () => {
+    setFilterDateStart("");
+    setFilterDateEnd("");
+    setFilterDims({});
+    setFilteredSections(null);
+    setFilterSummary(null);
+  };
+
+  const handleOpenShareModal = async () => {
+    if (!report.saved_report_id) return;
+    setShareModalOpen(true);
+    try {
+      const list = await fetchReportShares(report.saved_report_id);
+      setShares(list);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleCreateShare = async () => {
+    if (!report.saved_report_id) return;
+    setShareBusy(true);
+    try {
+      const created = await createReportShare(report.saved_report_id, {
+        expires_in_days: shareExpiryDays,
+        hide_sql: shareHideSql,
+      });
+      setShares((prev) => [created, ...prev]);
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "生成分享链接失败");
+    } finally {
+      setShareBusy(false);
+    }
+  };
+
+  const handleRevokeShare = async (shareId: string) => {
+    try {
+      await revokeReportShare(shareId);
+      setShares((prev) =>
+        prev.map((s) => (s.id === shareId ? { ...s, is_revoked: true } : s))
+      );
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "撤销失败");
+    }
+  };
+
+  const handlePrintWithSnapshots = () => {
+    const root = dashboardRef.current;
+    const tempImgs: Array<{ img: HTMLImageElement; canvas: HTMLCanvasElement; origDisplay: string }> = [];
+    if (root) {
+      root.querySelectorAll("canvas").forEach((canvas) => {
+        try {
+          const dataUrl = canvas.toDataURL("image/png", 1.0);
+          const img = document.createElement("img");
+          img.src = dataUrl;
+          img.className = "w-full h-auto";
+          const origDisplay = canvas.style.display;
+          canvas.style.display = "none";
+          canvas.parentElement?.insertBefore(img, canvas);
+          tempImgs.push({ img, canvas, origDisplay });
+        } catch {
+          // ignore tainted canvas
+        }
+      });
+    }
+    const cleanup = () => {
+      tempImgs.forEach(({ img, canvas, origDisplay }) => {
+        img.remove();
+        canvas.style.display = origDisplay;
+      });
+      window.removeEventListener("afterprint", cleanup);
+    };
+    window.addEventListener("afterprint", cleanup);
+    window.print();
+    window.setTimeout(cleanup, 1500);
+  };
 
   const handleJumpToSection = (sectionId?: string) => {
     if (!sectionId) return;
@@ -420,7 +608,10 @@ export function ReportDashboard({
   };
 
   const content = (
-    <div className="space-y-4 rounded-2xl border border-indigo-200/80 bg-gradient-to-b from-indigo-50/50 to-slate-50/60 p-4 shadow-xs">
+    <div
+      ref={dashboardRef}
+      className="space-y-4 rounded-2xl border border-indigo-200/80 bg-gradient-to-b from-indigo-50/50 to-slate-50/60 p-4 shadow-xs"
+    >
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-indigo-100 pb-3">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
@@ -464,7 +655,22 @@ export function ReportDashboard({
         </div>
 
         <div className="print:hidden flex flex-wrap items-center gap-1.5">
-          {report.saved_report_id ? (
+          {!readOnly && effectiveKbId && !streaming && (
+            <button
+              type="button"
+              onClick={() => void handleToggleFilter()}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium shadow-2xs transition ${
+                filterOpen || filteredSections
+                  ? "border-indigo-400 bg-indigo-50 text-indigo-700"
+                  : "border-slate-200 bg-white text-slate-700 hover:border-indigo-300"
+              }`}
+              title="按日期或核心维度联动重筛全报表（0 LLM）"
+            >
+              <Filter className="h-3.5 w-3.5" />
+              全局筛选
+            </button>
+          )}
+          {!readOnly && report.saved_report_id ? (
             <>
               <button
                 type="button"
@@ -486,8 +692,18 @@ export function ReportDashboard({
                 <Bell className="h-3.5 w-3.5 text-amber-600" />
                 定时推送
               </button>
+              <button
+                type="button"
+                disabled={streaming}
+                onClick={() => void handleOpenShareModal()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-800 shadow-2xs transition hover:bg-emerald-100 disabled:opacity-50"
+                title="生成带有效期的只读分享链接"
+              >
+                <Share2 className="h-3.5 w-3.5 text-emerald-600" />
+                分享
+              </button>
             </>
-          ) : (
+          ) : !readOnly ? (
             <button
               type="button"
               disabled={streaming || saving}
@@ -502,7 +718,7 @@ export function ReportDashboard({
               )}
               {saving ? "保存中..." : "保存报表"}
             </button>
-          )}
+          ) : null}
           <button
             type="button"
             disabled={streaming || exporting}
@@ -515,7 +731,7 @@ export function ReportDashboard({
           <button
             type="button"
             disabled={streaming}
-            onClick={() => window.print()}
+            onClick={handlePrintWithSnapshots}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:border-indigo-300 hover:text-indigo-700 disabled:opacity-50"
           >
             <Printer className="h-3.5 w-3.5 text-slate-600" />
@@ -598,13 +814,89 @@ export function ReportDashboard({
         </div>
       )}
 
+      {!readOnly && filterOpen && (
+        <div className="print:hidden rounded-xl border border-indigo-200 bg-white p-3 shadow-2xs space-y-2.5">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-semibold text-slate-700">快捷日期：</span>
+            {(
+              [
+                ["all", "全部"],
+                ["7d", "近 7 天"],
+                ["30d", "近 30 天"],
+                ["month", "本月"],
+              ] as const
+            ).map(([k, lbl]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => applyDatePreset(k)}
+                className="rounded-md border border-slate-200 px-2 py-0.5 text-[11px] text-slate-600 hover:border-indigo-300 hover:text-indigo-700"
+              >
+                {lbl}
+              </button>
+            ))}
+            <input
+              type="date"
+              value={filterDateStart}
+              onChange={(e) => setFilterDateStart(e.target.value)}
+              className="rounded-md border border-slate-200 px-2 py-1 text-[11px] outline-none focus:border-indigo-500"
+            />
+            <span className="text-slate-400">至</span>
+            <input
+              type="date"
+              value={filterDateEnd}
+              onChange={(e) => setFilterDateEnd(e.target.value)}
+              className="rounded-md border border-slate-200 px-2 py-1 text-[11px] outline-none focus:border-indigo-500"
+            />
+            {(filterOptions?.dimension_columns || []).slice(0, 2).map((dim) => (
+              <select
+                key={dim.column}
+                value={filterDims[dim.column] || ""}
+                onChange={(e) =>
+                  setFilterDims((prev) => ({ ...prev, [dim.column]: e.target.value }))
+                }
+                className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] outline-none focus:border-indigo-500"
+              >
+                <option value="">{dim.label || dim.column}：全部</option>
+                {dim.values.map((v) => (
+                  <option key={v} value={v}>
+                    {v}
+                  </option>
+                ))}
+              </select>
+            ))}
+            <button
+              type="button"
+              disabled={filterBusy}
+              onClick={() => void handleApplyFilters()}
+              className="ml-auto inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1 text-[11px] font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3 w-3 ${filterBusy ? "animate-spin" : ""}`} />
+              {filterBusy ? "筛选中..." : "应用筛选"}
+            </button>
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] text-slate-600 hover:bg-slate-50"
+            >
+              <RotateCcw className="h-3 w-3" />
+              重置
+            </button>
+          </div>
+          {filterSummary && (
+            <div className="text-[11px] text-indigo-700">当前筛选：{filterSummary}</div>
+          )}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        {report.sections.map((section) => (
+        {displaySections.map((section) => (
           <SectionCard
             key={section.id}
             section={section}
             highlighted={highlightedSectionId === section.id}
             isBusy={isBusy}
+            readOnly={readOnly}
             onFollowUp={onFollowUp}
           />
         ))}
@@ -820,11 +1112,123 @@ export function ReportDashboard({
       </Suspense>
     ) : null;
 
+  const shareModal =
+    shareModalOpen && report.saved_report_id ? (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+        <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-5 shadow-xl space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h4 className="text-sm font-bold text-slate-900">生成只读分享链接</h4>
+              <p className="text-[11px] text-slate-500">外部免登录查看当前报表快照，可随时撤销</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShareModalOpen(false)}
+              className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs">
+            <select
+              value={shareExpiryDays}
+              onChange={(e) => setShareExpiryDays(Number(e.target.value))}
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none"
+            >
+              <option value={1}>有效期 1 天</option>
+              <option value={7}>有效期 7 天</option>
+              <option value={30}>有效期 30 天</option>
+              <option value={0}>长期有效</option>
+            </select>
+            <label className="inline-flex items-center gap-1.5 text-slate-700">
+              <input
+                type="checkbox"
+                checked={shareHideSql}
+                onChange={(e) => setShareHideSql(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              公开页面隐藏 SQL 源码
+            </label>
+            <button
+              type="button"
+              disabled={shareBusy}
+              onClick={() => void handleCreateShare()}
+              className="ml-auto rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+            >
+              {shareBusy ? "生成中..." : "生成链接"}
+            </button>
+          </div>
+
+          <div className="max-h-60 space-y-2 overflow-y-auto">
+            {shares.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-200 py-5 text-center text-xs text-slate-400">
+                暂无分享链接
+              </div>
+            ) : (
+              shares.map((s) => {
+                const fullUrl =
+                  typeof window !== "undefined"
+                    ? `${window.location.origin}${s.share_path}`
+                    : s.share_path;
+                return (
+                  <div
+                    key={s.id}
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2.5 text-xs ${
+                      s.is_revoked ? "border-slate-200 bg-slate-50 opacity-60" : "border-slate-200 bg-white"
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-mono text-[11px] text-slate-700">{fullUrl}</div>
+                      <div className="mt-0.5 text-[10px] text-slate-400">
+                        浏览 {s.view_count} 次 ·{" "}
+                        {s.is_revoked
+                          ? "已撤销"
+                          : s.expires_at
+                            ? `至 ${s.expires_at.slice(0, 10)}`
+                            : "长期有效"}{" "}
+                        · {s.hide_sql ? "隐藏 SQL" : "含 SQL"}
+                      </div>
+                    </div>
+                    {!s.is_revoked && (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(fullUrl);
+                            setCopiedToken(s.token);
+                            window.setTimeout(() => setCopiedToken(null), 1800);
+                          }}
+                          className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-1 text-[11px] text-slate-700 hover:bg-slate-50"
+                        >
+                          <Copy className="h-3 w-3" />
+                          {copiedToken === s.token ? "已复制" : "复制"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleRevokeShare(s.id)}
+                          className="rounded border border-slate-200 p-1 text-slate-400 hover:border-rose-200 hover:text-rose-600"
+                          title="撤销分享链接"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      </div>
+    ) : null;
+
   if (fullscreen) {
     return (
       <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-100 p-4 sm:p-6">
         <div className="mx-auto max-w-6xl">{content}</div>
         {subscriptionModal}
+        {shareModal}
       </div>
     );
   }
@@ -833,6 +1237,7 @@ export function ReportDashboard({
     <>
       {content}
       {subscriptionModal}
+      {shareModal}
     </>
   );
 }

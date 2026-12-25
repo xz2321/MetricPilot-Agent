@@ -426,20 +426,35 @@ export function MessageItem({
           </div>
         )}
 
-        {(message.elapsedMs !== undefined || canGiveFeedback) && (
+        {(message.elapsedMs !== undefined ||
+          message.cacheHit ||
+          (message.usage && message.usage.total_tokens > 0) ||
+          canGiveFeedback) && (
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
-              {message.elapsedMs !== undefined && (
+              {(message.elapsedMs !== undefined ||
+                message.cacheHit ||
+                (message.usage && message.usage.total_tokens > 0)) && (
                 <span className="inline-flex items-center gap-1">
                   <Clock className="h-3 w-3" />
-                  耗时 {(message.elapsedMs / 1000).toFixed(1)}s
-                  {message.usage && message.usage.total_tokens > 0 && (
-                    <span
-                      className="text-slate-400"
-                      title={`输入 ${message.usage.prompt_tokens.toLocaleString()} / 输出 ${message.usage.completion_tokens.toLocaleString()} tokens · ${message.usage.llm_calls} 次模型调用 · 约 ¥${message.usage.estimated_cost_cny.toFixed(4)}`}
-                    >
-                      · {message.usage.total_tokens.toLocaleString()} tokens
+                  {message.elapsedMs !== undefined && (
+                    <span>耗时 {(message.elapsedMs / 1000).toFixed(1)}s</span>
+                  )}
+                  {message.cacheHit ? (
+                    <span className="ml-1 inline-flex items-center rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-emerald-200/70">
+                      ⚡ 热点缓存命中 · 0 Token
                     </span>
+                  ) : (
+                    message.usage &&
+                    message.usage.total_tokens > 0 && (
+                      <span
+                        className="text-slate-400"
+                        title={`输入 ${message.usage.prompt_tokens.toLocaleString()} / 输出 ${message.usage.completion_tokens.toLocaleString()} tokens · ${message.usage.llm_calls} 次模型调用 · 约 ¥${message.usage.estimated_cost_cny.toFixed(4)}`}
+                      >
+                        {message.elapsedMs !== undefined ? "· " : ""}
+                        {message.usage.total_tokens.toLocaleString()} tokens
+                      </span>
+                    )
                   )}
                 </span>
               )}
