@@ -50,3 +50,68 @@ export function exportRowsToCsv(
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
 }
+
+function escapeHtml(value: unknown): string {
+  const str = value === null || value === undefined ? "" : String(value);
+  return str
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+export function buildExcelTableHtml(
+  columns: string[],
+  rows: Array<Record<string, unknown>>,
+  headerLabels?: Record<string, string>
+): string {
+  const thead = columns
+    .map(
+      (col) =>
+        `<th style="background:#f1f5f9;font-weight:600;border:1px solid #cbd5e1;padding:6px 10px;">${escapeHtml(
+          headerLabels?.[col] || col
+        )}</th>`
+    )
+    .join("");
+  const tbody = rows
+    .map((row) => {
+      const cells = columns
+        .map((col) => {
+          const raw = row[col];
+          const isNum = isNumericValue(raw);
+          const style = isNum
+            ? "border:1px solid #e2e8f0;padding:5px 10px;text-align:right;mso-number-format:'General';"
+            : "border:1px solid #e2e8f0;padding:5px 10px;mso-number-format:'\\@';";
+          return `<td style="${style}">${escapeHtml(raw)}</td>`;
+        })
+        .join("");
+      return `<tr>${cells}</tr>`;
+    })
+    .join("");
+  return (
+    '<!DOCTYPE html><html><head><meta charset="utf-8" /></head><body>' +
+    `<table border="1" cellspacing="0" cellpadding="0"><thead><tr>${thead}</tr></thead><tbody>${tbody}</tbody></table>` +
+    "</body></html>"
+  );
+}
+
+export function exportRowsToExcel(
+  columns: string[],
+  rows: Array<Record<string, unknown>>,
+  filename = "metricpilot-export.xls",
+  headerLabels?: Record<string, string>
+): void {
+  const html = buildExcelTableHtml(columns, rows, headerLabels);
+  const blob = new Blob(["\ufeff" + html], {
+    type: "application/vnd.ms-excel;charset=utf-8;",
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}

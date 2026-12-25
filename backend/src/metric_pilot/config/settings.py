@@ -71,6 +71,7 @@ class Settings(BaseSettings):
     webhook_retry_base_seconds: float = 1.0
     schema_drift_check_hours: int = 24
     schema_drift_webhook_url: str = ""
+    upload_retention_hours: int = 72
 
     @property
     def effective_fast_llm_model(self) -> str:

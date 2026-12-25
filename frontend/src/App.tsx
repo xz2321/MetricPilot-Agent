@@ -8,6 +8,7 @@ import { ReportDashboard } from "./components/ReportDashboard";
 import { SharedReportView } from "./components/SharedReportView";
 import { Sidebar } from "./components/Sidebar";
 import type { HubTab } from "./components/data-hub/DataHubModal";
+import { applyChatSseEvent, finalizeSteps } from "./hooks/useChatStream";
 import {
   batchDeleteSessions,
   clearAllSessions,
@@ -23,6 +24,7 @@ import {
   fetchSavedReports,
   fetchSessionDetail,
   fetchSessions,
+  logoutAccount,
   renameSession,
   streamChat,
 } from "./lib/api";
@@ -55,7 +57,6 @@ import {
   saveSelectedMcpTools,
 } from "./lib/storage";
 import type {
-  AgentStepEvent,
   ChatMessage,
   HealthStatus,
   KnowledgeBaseSummary,
@@ -78,18 +79,6 @@ function makeSessionId() {
     return crypto.randomUUID().replace(/-/g, "");
   }
   return Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
-}
-
-function finalizeSteps(
-  steps: AgentStepEvent[] | undefined,
-  terminal: "done" | "error" = "done"
-): AgentStepEvent[] | undefined {
-  if (!steps) return steps;
-  return steps.map((s) =>
-    s.status === "running" || s.status === "retrying"
-      ? { ...s, status: terminal }
-      : s
-  );
 }
 
 export default function App() {
@@ -185,6 +174,7 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    void logoutAccount().catch(() => undefined);
     clearAuthToken();
     resetUserWorkspace();
     setCurrentUser(null);
@@ -371,213 +361,7 @@ export default function App() {
     };
 
     const handleEvent = (evt: SseEvent) => {
-      if (evt.type === "agent_step" || evt.type === "step") {
-        const agent = evt.type === "agent_step" ? evt.agent || "sql_agent" : "sql_agent";
-        const stepName = evt.step || "";
-        const status = evt.status || "running";
-        const subQuery = evt.type === "agent_step" ? evt.sub_query : undefined;
-
-        updateAssistant((msg) => {
-          const nextSteps = [...(msg.steps || [])];
-          const existingIdx = nextSteps.findIndex(
-            (s) =>
-              s.agent === agent &&
-              s.step === stepName &&
-              (s.sub_query || "") === (subQuery || "")
-          );
-          const item: AgentStepEvent = {
-            agent,
-            step: stepName,
-            status,
-            sub_query: subQuery,
-            intent: evt.type === "agent_step" ? evt.intent : undefined,
-            ambiguity_level:
-              evt.type === "agent_step" ? evt.ambiguity_level : undefined,
-            model_tier: evt.model_tier,
-          };
-          if (existingIdx >= 0) {
-            nextSteps[existingIdx] = item;
-          } else {
-            nextSteps.push(item);
-          }
-          return { ...msg, steps: nextSteps };
-        });
-      } else if (evt.type === "sql") {
-        updateAssistant((msg) => ({
-          ...msg,
-          sqls: [
-            ...(msg.sqls || []),
-            {
-              sql: evt.sql,
-              explanation: evt.explanation,
-              sub_query: evt.sub_query,
-              retry: evt.retry,
-            },
-          ],
-        }));
-      } else if (evt.type === "result") {
-        updateAssistant((msg) => ({
-          ...msg,
-          results: [
-            ...(msg.results || []),
-            {
-              columns: evt.columns,
-              rows: evt.rows,
-              row_count: evt.row_count,
-              truncated: evt.truncated,
-              row_limit: evt.row_limit,
-              sql: evt.sql,
-              sub_query: evt.sub_query,
-            },
-          ],
-        }));
-      } else if (evt.type === "chart") {
-        updateAssistant((msg) => ({
-          ...msg,
-          chart: {
-            chart_type: evt.chart_type,
-            title: evt.title,
-            option: evt.option,
-            note: evt.note,
-            is_dynamic: evt.is_dynamic,
-          },
-        }));
-      } else if (evt.type === "tool_call") {
-        updateAssistant((msg) => ({
-          ...msg,
-          toolTraces: [
-            ...(msg.toolTraces || []),
-            { agent: evt.agent, name: evt.name, args: evt.args },
-          ],
-        }));
-      } else if (evt.type === "tool_result") {
-        updateAssistant((msg) => {
-          const traces = [...(msg.toolTraces || [])];
-          for (let i = traces.length - 1; i >= 0; i--) {
-            if (traces[i].name === evt.name && traces[i].result === undefined) {
-              traces[i] = {
-                ...traces[i],
-                result: evt.result,
-                is_error: evt.is_error,
-              };
-              break;
-            }
-          }
-          return { ...msg, toolTraces: traces };
-        });
-      } else if (evt.type === "clarification") {
-        updateAssistant((msg) => ({
-          ...msg,
-          clarification: {
-            question: evt.question,
-            options: evt.options,
-            round: evt.round,
-            session_id: evt.session_id || targetSessionId,
-          },
-        }));
-      } else if (evt.type === "report_blueprint") {
-        updateAssistant((msg) => ({
-          ...msg,
-          report: {
-            report_id: evt.report_id,
-            report_kind: evt.report_kind,
-            title: evt.title,
-            subtitle: evt.subtitle,
-            scope_note: evt.scope_note,
-            kb_name: evt.kb_name,
-            generated_at: evt.generated_at,
-            sections: evt.sections,
-          },
-        }));
-      } else if (evt.type === "report_section") {
-        updateAssistant((msg) => {
-          const prevReport = msg.report;
-          if (!prevReport) return msg;
-          const nextSections = [...prevReport.sections];
-          const idx = nextSections.findIndex((s) => s.id === evt.section.id);
-          if (idx >= 0) {
-            nextSections[idx] = evt.section;
-          } else {
-            nextSections.push(evt.section);
-          }
-          return {
-            ...msg,
-            report: { ...prevReport, sections: nextSections },
-          };
-        });
-      } else if (evt.type === "report_anomalies") {
-        updateAssistant((msg) => ({
-          ...msg,
-          report: msg.report
-            ? {
-                ...msg.report,
-                anomalies: evt.anomalies || [],
-              }
-            : msg.report,
-        }));
-      } else if (evt.type === "report_complete") {
-        updateAssistant((msg) => ({
-          ...msg,
-          followUpSuggestions: evt.follow_up_suggestions || msg.followUpSuggestions,
-          report: msg.report
-            ? {
-                ...msg.report,
-                executive_summary: evt.executive_summary,
-                key_findings: evt.key_findings || [],
-                recommendations: evt.recommendations || [],
-                anomalies: evt.anomalies?.length ? evt.anomalies : msg.report.anomalies || [],
-                hypotheses: evt.hypotheses || [],
-                action_items: evt.action_items || [],
-                verification_stats: evt.verification_stats,
-                reflection_count: evt.reflection_count,
-                follow_up_suggestions: evt.follow_up_suggestions || [],
-              }
-            : msg.report,
-        }));
-      } else if (evt.type === "answer_delta") {
-        updateAssistant((msg) => ({
-          ...msg,
-          content: (msg.content || "") + evt.delta,
-        }));
-      } else if (evt.type === "answer") {
-        updateAssistant((msg) => ({
-          ...msg,
-          content: evt.message,
-          followUpSuggestions: evt.follow_up_suggestions || [],
-        }));
-      } else if (evt.type === "notice") {
-        updateAssistant((msg) => {
-          const prev = msg.notice || "";
-          const nextNotice = !prev
-            ? evt.message
-            : evt.message && !prev.includes(evt.message)
-              ? `${prev}\n\n${evt.message}`
-              : prev;
-          return {
-            ...msg,
-            notice: nextNotice,
-            suggestedKbs: evt.suggested_kbs?.length ? evt.suggested_kbs : msg.suggestedKbs,
-            canUploadData: evt.can_upload_data ?? msg.canUploadData,
-            noticeOriginalQuery: evt.original_query || msg.noticeOriginalQuery,
-            followUpSuggestions:
-              evt.suggested_alternatives && evt.suggested_alternatives.length > 0
-                ? evt.suggested_alternatives
-                : msg.followUpSuggestions,
-          };
-        });
-      } else if (evt.type === "error") {
-        updateAssistant((msg) => ({ ...msg, error: evt.message }));
-      } else if (evt.type === "done") {
-        updateAssistant((msg) => ({
-          ...msg,
-          streaming: false,
-          elapsedMs: evt.elapsed_ms,
-          serverMessageId: evt.message_id || msg.serverMessageId,
-          usage: evt.usage && evt.usage.total_tokens > 0 ? evt.usage : msg.usage,
-          cacheHit: Boolean(evt.cache_hit) || msg.cacheHit,
-          steps: finalizeSteps(msg.steps, msg.error ? "error" : "done"),
-        }));
-      }
+      updateAssistant((msg) => applyChatSseEvent(msg, evt, targetSessionId));
     };
 
     try {
@@ -753,6 +537,10 @@ export default function App() {
           elapsedMs:
             typeof payload.elapsed_ms === "number" ? payload.elapsed_ms : undefined,
           cacheHit: Boolean(payload.cache_hit),
+          lineage:
+            payload.lineage && typeof payload.lineage === "object"
+              ? (payload.lineage as ChatMessage["lineage"])
+              : undefined,
           usage:
             payload.usage && typeof payload.usage === "object"
               ? (payload.usage as ChatMessage["usage"])

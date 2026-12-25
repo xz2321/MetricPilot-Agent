@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import * as echarts from "echarts";
+import type { ECharts } from "echarts/core";
+import echarts from "../lib/echarts";
 import { Download, Info, Maximize2, Sparkles, X } from "lucide-react";
 import { formatBilingualLabel } from "../lib/labels";
 
@@ -400,7 +401,7 @@ export function EChartsCanvas({ option, title, note, isDynamic }: EChartsCanvasP
     offscreen.style.height = `${exportHeight}px`;
     document.body.appendChild(offscreen);
 
-    let tempChart: echarts.ECharts | null = null;
+    let tempChart: ECharts | null = null;
     try {
       tempChart = echarts.init(offscreen, undefined, {
         width: exportWidth,

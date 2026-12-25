@@ -350,6 +350,15 @@ export interface SuggestedKbItem {
   matched_items?: string[];
 }
 
+export interface LineageMeta {
+  kb_name: string;
+  dialect: string;
+  tables: string[];
+  sql_count: number;
+  rls_applied: boolean;
+  masking_applied: boolean;
+}
+
 export type SseEvent =
   | { type: "agent_step"; agent?: string; step?: string; status?: "running" | "done" | "retrying" | "error"; sub_query?: string; intent?: string; ambiguity_level?: string; model_tier?: "fast" | "strong" }
   | { type: "step"; step?: string; status?: "running" | "done" | "retrying" | "error"; model_tier?: "fast" | "strong" }
@@ -363,12 +372,13 @@ export type SseEvent =
   | { type: "report_blueprint"; report_id: string; report_kind?: "standard" | "autonomous_diagnosis"; knowledge_base_id?: string; title: string; subtitle?: string; scope_note?: string; kb_name?: string; generated_at?: string; sections: ReportSection[] }
   | { type: "report_section"; report_id: string; section: ReportSection }
   | { type: "report_anomalies"; report_id: string; anomalies: string[] }
+  | { type: "report_summary_delta"; report_id: string; delta: string }
   | { type: "report_complete"; report_id: string; executive_summary: string; key_findings?: string[]; recommendations?: string[]; anomalies?: string[]; hypotheses?: DiagnosticHypothesis[]; action_items?: DiagnosticActionItem[]; verification_stats?: VerificationStats; reflection_count?: number; follow_up_suggestions?: string[] }
   | { type: "answer_delta"; delta: string }
   | { type: "answer"; message: string; follow_up_suggestions?: string[] }
   | { type: "notice"; message: string; missing_concepts?: string[]; suggested_alternatives?: string[]; suggested_kbs?: SuggestedKbItem[]; can_upload_data?: boolean; original_query?: string }
   | { type: "error"; message: string }
-  | { type: "done"; session_id?: string; message_id?: string; elapsed_ms?: number; usage?: TokenUsageSummary; cache_hit?: boolean };
+  | { type: "done"; session_id?: string; message_id?: string; elapsed_ms?: number; usage?: TokenUsageSummary; cache_hit?: boolean; lineage?: LineageMeta };
 
 export interface ReportKpiItem {
   key: string;
@@ -521,6 +531,7 @@ export interface ChatMessage {
   elapsedMs?: number;
   usage?: TokenUsageSummary;
   cacheHit?: boolean;
+  lineage?: LineageMeta;
   feedbackRating?: "up" | "down";
   feedback?: MessageFeedbackState | null;
 }

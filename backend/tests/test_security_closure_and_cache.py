@@ -350,8 +350,8 @@ def test_admin_audit_logs_and_policy_preview_endpoints():
     )
     with (
         TestClient(app) as client,
-        patch("metric_pilot.api.routers.admin.MetadataRepository") as mock_repo_cls,
-        patch("metric_pilot.api.routers.admin.resolve_query_executor", return_value=fake_exec),
+        patch("metric_pilot.api.routers.admin_access.MetadataRepository") as mock_repo_cls,
+        patch("metric_pilot.api.routers.admin_access.resolve_query_executor", return_value=fake_exec),
     ):
         mock_repo_cls.return_value.get_knowledge_base_scope = AsyncMock(return_value=scope)
 

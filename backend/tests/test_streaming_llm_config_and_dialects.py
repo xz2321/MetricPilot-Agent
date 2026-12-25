@@ -150,11 +150,11 @@ def test_admin_llm_configs_crud_exclusivity_and_probe():
 
     with (
         patch(
-            "metric_pilot.api.routers.admin.reload_runtime_llms",
+            "metric_pilot.api.routers.admin_llm.reload_runtime_llms",
             new=AsyncMock(return_value=None),
         ) as mock_reload,
         patch(
-            "metric_pilot.api.routers.admin.load_active_llm_pair",
+            "metric_pilot.api.routers.admin_llm.load_active_llm_pair",
             new=AsyncMock(
                 return_value=(
                     None,
@@ -171,7 +171,7 @@ def test_admin_llm_configs_crud_exclusivity_and_probe():
             ),
         ),
         patch(
-            "metric_pilot.api.routers.admin.create_chat_model_from_config",
+            "metric_pilot.api.routers.admin_llm.create_chat_model_from_config",
             return_value=fake_client,
         ),
     ):

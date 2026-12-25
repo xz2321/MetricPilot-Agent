@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from metric_pilot.agents.analysis_agent import run_analysis_and_viz
 from metric_pilot.agents.sql_agent import _extract_text, _parse_json_object
+from metric_pilot.agents.streaming import stream_json_field
 from metric_pilot.config.errors import reraise_if_fatal_llm_error
 from metric_pilot.config.logging import get_logger
 from metric_pilot.tools.time_tools import format_current_time_context
@@ -486,7 +487,8 @@ async def run_report_pipeline(
 
     report_title = blueprint.title or f"{kb_name} 经营分析报表"
     try:
-        synth_resp = await llm.ainvoke(
+        raw_synth_text = await stream_json_field(
+            llm,
             [
                 SystemMessage(content=REPORT_SYNTHESIZER_SYSTEM),
                 HumanMessage(
@@ -497,10 +499,14 @@ async def run_report_pipeline(
                         sections=completed_sections,
                     )
                 ),
-            ]
+            ],
+            field_name="executive_summary",
+            writer=writer,
+            event_type="report_summary_delta",
+            extra_payload={"report_id": report_id},
         )
         synth = ReportSynthesisOutput.model_validate(
-            _parse_json_object(_extract_text(synth_resp.content))
+            _parse_json_object(raw_synth_text)
         )
     except Exception as exc:
         reraise_if_fatal_llm_error(exc)

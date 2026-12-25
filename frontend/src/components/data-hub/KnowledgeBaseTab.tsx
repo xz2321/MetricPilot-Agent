@@ -5,6 +5,7 @@ import {
   Building2,
   Check,
   CheckCircle2,
+  Download,
   FileText,
   Globe,
   Loader2,
@@ -20,8 +21,10 @@ import {
   batchSaveKbMetrics,
   checkKbSchemaDrift,
   deleteKnowledgeBase,
+  exportKbBundle,
   extractMetricsFromDocument,
   fetchDriftAlerts,
+  importKbBundle,
   renameKnowledgeBase,
   updateKbVisibility,
 } from "../../lib/api";
@@ -371,6 +374,71 @@ export function KnowledgeBaseTab({
                           <FileText className="h-3 w-3" />
                           导入口径文档
                         </button>
+                        <button
+                          type="button"
+                          disabled={busyId === `exp-${kb.id}`}
+                          onClick={() => {
+                            setBusyId(`exp-${kb.id}`);
+                            setError(null);
+                            void exportKbBundle(kb.id)
+                              .then((bundle) => {
+                                const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+                                  type: "application/json;charset=utf-8;",
+                                });
+                                const url = URL.createObjectURL(blob);
+                                const a = document.createElement("a");
+                                a.href = url;
+                                a.download = `${kb.id}-metadata.json`;
+                                document.body.appendChild(a);
+                                a.click();
+                                document.body.removeChild(a);
+                                URL.revokeObjectURL(url);
+                                setDocNotice(`已导出知识库「${kb.name}」配置包`);
+                              })
+                              .catch((err) => {
+                                setError(err instanceof Error ? err.message : "导出配置包失败");
+                              })
+                              .finally(() => setBusyId(null));
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:border-indigo-300 hover:text-indigo-700"
+                          title="导出表描述、指标与黄金 SQL 配置包 (JSON)"
+                        >
+                          <Download className="h-3 w-3" />
+                          导出配置
+                        </button>
+                        <label
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:border-indigo-300 hover:text-indigo-700"
+                          title="导入 JSON 配置包（迁移指标/描述/黄金 SQL）"
+                        >
+                          <Upload className="h-3 w-3" />
+                          导入配置
+                          <input
+                            type="file"
+                            accept=".json,application/json"
+                            className="hidden"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = "";
+                              if (!file) return;
+                              setBusyId(`imp-${kb.id}`);
+                              setError(null);
+                              void file
+                                .text()
+                                .then((raw) => JSON.parse(raw) as Record<string, unknown>)
+                                .then((parsed) => importKbBundle(kb.id, parsed))
+                                .then((res) => {
+                                  setDocNotice(
+                                    `已导入配置：表 ${res.tables_updated} / 列 ${res.columns_updated} / 指标 ${res.metrics_upserted} / 黄金SQL ${res.golden_sqls_imported}（跳过 ${res.golden_sqls_skipped}）`
+                                  );
+                                  return onRefresh();
+                                })
+                                .catch((err) => {
+                                  setError(err instanceof Error ? err.message : "导入配置包失败");
+                                })
+                                .finally(() => setBusyId(null));
+                            }}
+                          />
+                        </label>
                         <button
                           type="button"
                           disabled={busyId === kb.id}

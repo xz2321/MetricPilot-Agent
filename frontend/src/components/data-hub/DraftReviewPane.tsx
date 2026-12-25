@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, CheckCircle2, Link2, Loader2, Plus, Save, Trash2 } from "lucide-react";
+import { ArrowLeft, CheckCircle2, GitFork, Link2, Loader2, Plus, Save, SlidersHorizontal, Trash2 } from "lucide-react";
+import { SchemaErDiagram } from "./SchemaErDiagram";
 import {
   deleteDraft,
   fetchDraft,
@@ -64,6 +65,7 @@ export function DraftReviewPane({
   const [publishing, setPublishing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<"editor" | "er">("editor");
 
   useEffect(() => {
     if (!notice) return;
@@ -249,6 +251,33 @@ export function DraftReviewPane({
           返回列表
         </button>
 
+        <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px]">
+          <button
+            type="button"
+            onClick={() => setViewMode("editor")}
+            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition ${
+              viewMode === "editor"
+                ? "bg-white text-indigo-700 shadow-2xs"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <SlidersHorizontal className="h-3 w-3" />
+            字段编辑
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode("er")}
+            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition ${
+              viewMode === "er"
+                ? "bg-white text-indigo-700 shadow-2xs"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <GitFork className="h-3 w-3" />
+            表关系图 (ER)
+          </button>
+        </div>
+
         <div className="flex items-center gap-2">
           {!isKbMode && (
             <>
@@ -306,6 +335,13 @@ export function DraftReviewPane({
         </div>
       )}
 
+      {viewMode === "er" && (
+        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+          <SchemaErDiagram tables={editor.tables} joins={editor.suggested_joins} />
+        </div>
+      )}
+
+      <div className={viewMode === "er" ? "hidden" : "space-y-4"}>
       <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 sm:grid-cols-2">
         <div>
           <label className="mb-1 block text-[11px] font-medium text-slate-600">
@@ -680,6 +716,7 @@ export function DraftReviewPane({
             </div>
           ))}
         </div>
+      </div>
       </div>
     </div>
   );

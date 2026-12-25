@@ -18,7 +18,7 @@ from metric_pilot.ingestion.job_runner import IngestionJobRunner
 from metric_pilot.mcp.client import McpClientManager
 from metric_pilot.retrieval.embeddings import EmbeddingProvider
 from metric_pilot.retrieval.retriever import HybridRetriever, PgHybridRetriever
-from metric_pilot.security.auth import CurrentUser, decode_access_token
+from metric_pilot.security.auth import CurrentUser, decode_access_token, token_blacklist
 
 
 def get_app_settings() -> Settings:
@@ -118,6 +118,10 @@ async def get_current_user(
         payload = decode_access_token(token, settings)
     except ValueError as exc:
         raise HTTPException(status_code=401, detail="登录凭证无效或已过期，请重新登录") from exc
+
+    jti = str(payload.get("jti") or "")
+    if jti and token_blacklist.is_revoked(jti):
+        raise HTTPException(status_code=401, detail="登录凭证已注销，请重新登录")
 
     user_id = str(payload.get("sub") or "")
     async with db_manager.session() as session:

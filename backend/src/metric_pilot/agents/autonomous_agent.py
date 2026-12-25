@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, field_validator
 from metric_pilot.agents.analysis_agent import run_analysis_and_viz
 from metric_pilot.agents.report_agent import ReportSectionPlan, _extract_kpi_items
 from metric_pilot.agents.sql_agent import _extract_text, _parse_json_object
+from metric_pilot.agents.streaming import stream_json_field
 from metric_pilot.analytics.diagnostics import (
     scan_deterministic_anomalies,
     should_trigger_reflection,
@@ -822,8 +823,18 @@ async def run_autonomous_diagnosis(state: dict[str, Any], runtime: Any) -> dict[
                         )
                     ),
                 ]
-            synth_resp = await llm.ainvoke(messages)
-            last_raw_text = _extract_text(synth_resp.content)
+            if attempt == 0:
+                last_raw_text = await stream_json_field(
+                    llm,
+                    messages,
+                    field_name="executive_summary",
+                    writer=writer,
+                    event_type="report_summary_delta",
+                    extra_payload={"report_id": report_id},
+                )
+            else:
+                synth_resp = await llm.ainvoke(messages)
+                last_raw_text = _extract_text(synth_resp.content)
             try:
                 diag_result = AutonomousDiagnosisOutput.model_validate(
                     _parse_json_object(last_raw_text)

@@ -6,11 +6,14 @@ import hmac
 import json
 import secrets
 import time
+import uuid
+from threading import Lock
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 from metric_pilot.config.settings import Settings
+from metric_pilot.security.rate_limit import _RedisRespClient
 
 _SCRYPT_N = 16384
 _SCRYPT_R = 8
@@ -107,6 +110,7 @@ def create_access_token(
         "role": role,
         "display_name": display_name,
         "tv": int(token_version),
+        "jti": uuid.uuid4().hex,
         "iat": now,
         "exp": now + ttl_seconds,
     }
@@ -145,3 +149,64 @@ def decode_access_token(token: str, settings: Settings) -> dict[str, Any]:
     if not isinstance(exp, (int, float)) or int(exp) <= int(time.time()):
         raise ValueError("Token expired")
     return payload
+
+
+class TokenBlacklist:
+    """Thread-safe JWT jti revocation store with optional Redis HA backend."""
+
+    def __init__(self, redis_url: str = "") -> None:
+        self._revoked: dict[str, float] = {}
+        self._lock = Lock()
+        self._redis: _RedisRespClient | None = None
+        if redis_url:
+            self.configure_redis(redis_url)
+
+    def configure_redis(self, redis_url: str) -> None:
+        cleaned = (redis_url or "").strip()
+        self._redis = _RedisRespClient(cleaned) if cleaned else None
+
+    def _prune_locked(self, now: float) -> None:
+        expired = [k for k, exp_ts in self._revoked.items() if exp_ts <= now]
+        for k in expired:
+            self._revoked.pop(k, None)
+
+    def revoke(self, jti: str, exp_timestamp: float | int) -> None:
+        clean = (jti or "").strip()
+        if not clean:
+            return
+        now = time.time()
+        ttl = max(1, int(float(exp_timestamp) - now))
+        with self._lock:
+            self._prune_locked(now)
+            self._revoked[clean] = float(exp_timestamp)
+        if self._redis is not None:
+            try:
+                self._redis.execute_pipeline([("SETEX", f"mp:revoked_jti:{clean}", ttl, "1")])
+            except Exception:
+                pass
+
+    def is_revoked(self, jti: str) -> bool:
+        clean = (jti or "").strip()
+        if not clean:
+            return False
+        now = time.time()
+        with self._lock:
+            self._prune_locked(now)
+            exp_ts = self._revoked.get(clean)
+            if exp_ts is not None and exp_ts > now:
+                return True
+        if self._redis is not None:
+            try:
+                res = self._redis.execute_pipeline([("EXISTS", f"mp:revoked_jti:{clean}")])
+                if res and res[0] == 1:
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def clear(self) -> None:
+        with self._lock:
+            self._revoked.clear()
+
+
+token_blacklist = TokenBlacklist()

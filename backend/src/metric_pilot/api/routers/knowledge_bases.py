@@ -1,5 +1,6 @@
 """Knowledge base listing, catalog, rename, and delete endpoints."""
 
+import uuid
 from datetime import datetime, timezone
 from typing import Annotated, Any, Literal
 
@@ -24,11 +25,14 @@ from metric_pilot.datasources.drift import inspect_kb_schema_drift, record_drift
 from metric_pilot.datasources.file_parser import slugify_identifier
 from metric_pilot.db.engine import DatabaseManager
 from metric_pilot.db.models import (
+    ColumnMetaModel,
+    GoldenSqlExampleModel,
     KnowledgeBaseDepartmentModel,
     KnowledgeBaseModel,
     MetadataVectorModel,
     MetricMetaModel,
     SchemaDriftAlertModel,
+    TableMetaModel,
 )
 from metric_pilot.db.repositories import MetadataRepository, can_access_kb, can_manage_kb
 from metric_pilot.ingestion.enricher import DraftReviewPayload
@@ -44,6 +48,7 @@ from metric_pilot.ingestion.publisher import (
 from metric_pilot.retrieval.embeddings import EmbeddingProvider
 from metric_pilot.security.admin_audit import record_admin_audit
 from metric_pilot.security.auth import CurrentUser
+from metric_pilot.security.sql_guard import validate_and_rewrite_sql
 
 kb_router = APIRouter(prefix="/api/knowledge-bases", tags=["knowledge-bases"])
 
@@ -481,3 +486,272 @@ async def save_kb_editor(
         raise HTTPException(status_code=status_code, detail=msg) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"更新知识库失败: {exc}") from exc
+
+
+class KbBundleGoldenSqlItem(BaseModel):
+    """Portable golden SQL example inside an exported/imported KB metadata bundle."""
+
+    question: str = Field(..., min_length=1, max_length=1000)
+    sql: str = Field(..., min_length=1, max_length=8000)
+    business_rule: str = Field(default="", max_length=2000)
+
+
+class KbBundleImportRequest(BaseModel):
+    """Metadata bundle payload for migrating/restoring KB descriptions, metrics, and golden SQL."""
+
+    schema_version: int = 1
+    knowledge_base_name: str | None = None
+    knowledge_base_description: str | None = None
+    tables: list[dict[str, Any]] = Field(default_factory=list)
+    metrics: list[dict[str, Any]] = Field(default_factory=list)
+    golden_sqls: list[KbBundleGoldenSqlItem] = Field(default_factory=list, max_length=200)
+
+
+@kb_router.get("/{kb_id}/export-bundle")
+async def export_kb_bundle(
+    kb_id: str,
+    repo: Annotated[MetadataRepository, Depends(get_metadata_repository)],
+    db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+) -> dict[str, Any]:
+    """Export portable KB metadata (tables, columns, metrics, joins, and golden SQLs) as JSON."""
+    await _require_kb_read(repo, kb_id, current_user)
+    payload = await get_knowledge_base_editor_payload(db_manager, kb_id)
+    if payload is None:
+        raise HTTPException(status_code=404, detail="知识库不存在")
+    async with db_manager.session() as session:
+        golden_rows = (
+            await session.execute(
+                select(GoldenSqlExampleModel).where(
+                    GoldenSqlExampleModel.knowledge_base_id == kb_id,
+                    GoldenSqlExampleModel.is_active.is_(True),
+                )
+            )
+        ).scalars().all()
+    return {
+        "schema_version": 1,
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "knowledge_base_id": kb_id,
+        "knowledge_base_name": payload.get("knowledge_base_name", ""),
+        "knowledge_base_description": payload.get("knowledge_base_description", ""),
+        "dialect": payload.get("dialect", "postgres"),
+        "tables": payload.get("tables", []),
+        "metrics": payload.get("metrics", []),
+        "suggested_joins": payload.get("suggested_joins", []),
+        "golden_sqls": [
+            {
+                "question": g.question,
+                "sql": g.sql,
+                "business_rule": g.business_rule or "",
+            }
+            for g in golden_rows
+        ],
+    }
+
+
+@kb_router.post("/{kb_id}/import-bundle")
+async def import_kb_bundle(
+    kb_id: str,
+    body: KbBundleImportRequest,
+    repo: Annotated[MetadataRepository, Depends(get_metadata_repository)],
+    db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
+    embedding_provider: Annotated[EmbeddingProvider, Depends(get_embedding_provider)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+) -> dict[str, Any]:
+    """Import descriptions, aliases, metrics, and validated golden SQLs into an existing KB."""
+    await _require_kb_manage(repo, kb_id, current_user)
+    scope = await repo.get_knowledge_base_scope(kb_id)
+    if scope is None:
+        raise HTTPException(status_code=404, detail="知识库不存在")
+
+    tables_updated = 0
+    columns_updated = 0
+    metrics_upserted = 0
+    golden_imported = 0
+    golden_skipped = 0
+
+    async with db_manager.session() as session:
+        async with session.begin():
+            existing_tables = (
+                await session.execute(
+                    select(TableMetaModel).where(TableMetaModel.knowledge_base_id == kb_id)
+                )
+            ).scalars().all()
+            tbl_by_name = {t.name.lower(): t for t in existing_tables}
+            existing_cols = (
+                await session.execute(
+                    select(ColumnMetaModel).where(ColumnMetaModel.knowledge_base_id == kb_id)
+                )
+            ).scalars().all()
+            col_by_key = {(c.table_id, c.name.lower()): c for c in existing_cols}
+
+            for t_item in body.tables:
+                tname = str(t_item.get("name") or "").strip().lower()
+                trow = tbl_by_name.get(tname)
+                if trow is None:
+                    continue
+                if t_item.get("description"):
+                    trow.description = str(t_item["description"])[:1000]
+                    tables_updated += 1
+                for c_item in t_item.get("columns") or []:
+                    cname = str(c_item.get("name") or "").strip().lower()
+                    crow = col_by_key.get((trow.id, cname))
+                    if crow is None:
+                        continue
+                    changed = False
+                    if c_item.get("description"):
+                        crow.description = str(c_item["description"])[:1000]
+                        changed = True
+                    if isinstance(c_item.get("aliases"), list):
+                        crow.aliases = [
+                            str(a).strip() for a in c_item["aliases"] if str(a).strip()
+                        ][:20]
+                        changed = True
+                    if changed:
+                        columns_updated += 1
+
+            existing_metrics = (
+                await session.execute(
+                    select(MetricMetaModel).where(MetricMetaModel.knowledge_base_id == kb_id)
+                )
+            ).scalars().all()
+            metric_by_name = {m.name.lower(): m for m in existing_metrics}
+            metric_rows_to_embed: list[MetricMetaModel] = []
+            for m_item in body.metrics:
+                mname = str(m_item.get("name") or "").strip()
+                if not mname:
+                    continue
+                desc_val = str(m_item.get("description") or "").strip()
+                formula_val = str(m_item.get("formula_sql") or "").strip()
+                aliases_val = (
+                    [str(a).strip() for a in m_item.get("aliases", []) if str(a).strip()][:20]
+                    if isinstance(m_item.get("aliases"), list)
+                    else []
+                )
+                dep_cols = (
+                    [str(c).strip() for c in m_item.get("dependent_columns", []) if str(c).strip()]
+                    if isinstance(m_item.get("dependent_columns"), list)
+                    else []
+                )
+                mrow = metric_by_name.get(mname.lower())
+                if mrow is None:
+                    mrow = MetricMetaModel(
+                        id=f"met_{kb_id}_{slugify_identifier(mname, prefix='m')[:40]}_{uuid.uuid4().hex[:6]}"[:128],
+                        knowledge_base_id=kb_id,
+                        name=mname,
+                        aliases=aliases_val,
+                        description=desc_val or mname,
+                        formula_sql=formula_val,
+                        dependent_columns=dep_cols,
+                        is_default=bool(m_item.get("is_default", False)),
+                    )
+                    session.add(mrow)
+                    metric_by_name[mname.lower()] = mrow
+                else:
+                    if desc_val:
+                        mrow.description = desc_val
+                    if formula_val:
+                        mrow.formula_sql = formula_val
+                    if aliases_val:
+                        mrow.aliases = aliases_val
+                    if dep_cols:
+                        mrow.dependent_columns = dep_cols
+                metric_rows_to_embed.append(mrow)
+                metrics_upserted += 1
+
+            if metric_rows_to_embed:
+                texts = [
+                    f"指标 {m.name}（别名: {', '.join(m.aliases or [])}）：{m.description}；公式: {m.formula_sql}"
+                    for m in metric_rows_to_embed
+                ]
+                try:
+                    embeddings = await embedding_provider.embed_texts(texts)
+                except Exception:
+                    embeddings = []
+                for idx, m in enumerate(metric_rows_to_embed):
+                    await session.execute(
+                        delete(MetadataVectorModel).where(
+                            MetadataVectorModel.entity_type == "metric",
+                            MetadataVectorModel.entity_id == m.id,
+                        )
+                    )
+                    vec = embeddings[idx] if idx < len(embeddings) else None
+                    if vec is not None:
+                        session.add(
+                            MetadataVectorModel(
+                                id=f"vec_metric_{m.id}"[:256],
+                                knowledge_base_id=kb_id,
+                                entity_type="metric",
+                                entity_id=m.id,
+                                table_name="",
+                                content=texts[idx],
+                                embedding=vec,
+                                metadata_json={"metric_name": m.name},
+                            )
+                        )
+
+            existing_golden = (
+                await session.execute(
+                    select(GoldenSqlExampleModel).where(
+                        GoldenSqlExampleModel.knowledge_base_id == kb_id
+                    )
+                )
+            ).scalars().all()
+            existing_questions = {g.question.strip().lower() for g in existing_golden}
+            dialect = (
+                scope.dialect
+                if scope.dialect in {"mysql", "starrocks", "doris", "clickhouse", "mssql"}
+                else "postgres"
+            )
+            for g in body.golden_sqls:
+                q_text = g.question.strip()
+                if not q_text or q_text.lower() in existing_questions:
+                    golden_skipped += 1
+                    continue
+                try:
+                    validated = validate_and_rewrite_sql(
+                        g.sql,
+                        dialect=dialect,  # type: ignore[arg-type]
+                        allowed_tables=set(scope.allowed_tables),
+                        allowed_schema=scope.schema_name,
+                        max_rows=1000,
+                    )
+                    session.add(
+                        GoldenSqlExampleModel(
+                            id=f"gold_{uuid.uuid4().hex[:12]}",
+                            knowledge_base_id=kb_id,
+                            question=q_text,
+                            sql=validated.sql,
+                            business_rule=g.business_rule.strip(),
+                            created_by=current_user.username,
+                            is_active=True,
+                        )
+                    )
+                    existing_questions.add(q_text.lower())
+                    golden_imported += 1
+                except Exception:
+                    golden_skipped += 1
+
+            await record_admin_audit(
+                session,
+                actor=current_user,
+                action="kb.import_bundle",
+                target_type="knowledge_base",
+                target_id=kb_id,
+                detail={
+                    "tables_updated": tables_updated,
+                    "columns_updated": columns_updated,
+                    "metrics_upserted": metrics_upserted,
+                    "golden_sqls_imported": golden_imported,
+                    "golden_sqls_skipped": golden_skipped,
+                },
+            )
+
+    query_cache.invalidate_kb(kb_id)
+    return {
+        "tables_updated": tables_updated,
+        "columns_updated": columns_updated,
+        "metrics_upserted": metrics_upserted,
+        "golden_sqls_imported": golden_imported,
+        "golden_sqls_skipped": golden_skipped,
+    }

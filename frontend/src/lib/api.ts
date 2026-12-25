@@ -1138,3 +1138,30 @@ export function testAdminLlmConfig(payload: {
     body: JSON.stringify(payload),
   });
 }
+
+export function exportKbBundle(kbId: string): Promise<Record<string, unknown>> {
+  return jsonRequest<Record<string, unknown>>(
+    `/api/knowledge-bases/${encodeURIComponent(kbId)}/export-bundle`
+  );
+}
+
+export function importKbBundle(
+  kbId: string,
+  bundle: Record<string, unknown>
+): Promise<{
+  tables_updated: number;
+  columns_updated: number;
+  metrics_upserted: number;
+  golden_sqls_imported: number;
+  golden_sqls_skipped: number;
+}> {
+  return jsonRequest(`/api/knowledge-bases/${encodeURIComponent(kbId)}/import-bundle`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(bundle),
+  });
+}
+
+export function logoutAccount(): Promise<{ status: string }> {
+  return jsonRequest<{ status: string }>("/api/auth/logout", { method: "POST" });
+}

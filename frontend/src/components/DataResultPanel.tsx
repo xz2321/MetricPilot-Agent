@@ -6,6 +6,7 @@ import {
   Code2,
   Copy,
   Download,
+  FileSpreadsheet,
   Table as TableIcon,
 } from "lucide-react";
 import {
@@ -14,8 +15,13 @@ import {
   getAvailableChartModes,
   type ChartViewMode,
 } from "../lib/chartBuilder";
-import { exportRowsToCsv, formatCellValue, isNumericValue } from "../lib/format";
-import { splitBilingualLabel } from "../lib/labels";
+import {
+  exportRowsToCsv,
+  exportRowsToExcel,
+  formatCellValue,
+  isNumericValue,
+} from "../lib/format";
+import { formatBilingualLabel, splitBilingualLabel } from "../lib/labels";
 import type { ChartPayload, ResultPayload, SqlEntry } from "../types/api";
 import { EChartsCanvas } from "./EChartsCanvas";
 
@@ -184,6 +190,25 @@ export function DataResultPanel({
             >
               <Download className="h-3 w-3" />
               导出 CSV
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const labels: Record<string, string> = {};
+                for (const c of currentResult.columns) {
+                  labels[c] = formatBilingualLabel(c);
+                }
+                exportRowsToExcel(
+                  currentResult.columns,
+                  currentResult.rows,
+                  "metricpilot-export.xls",
+                  labels
+                );
+              }}
+              className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50/50 px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-50"
+            >
+              <FileSpreadsheet className="h-3 w-3" />
+              导出 Excel
             </button>
           </div>
         )}

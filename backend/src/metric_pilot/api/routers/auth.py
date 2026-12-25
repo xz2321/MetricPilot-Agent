@@ -15,7 +15,9 @@ from metric_pilot.db.models import UserModel
 from metric_pilot.security.auth import (
     CurrentUser,
     create_access_token,
+    decode_access_token,
     hash_password,
+    token_blacklist,
     verify_password,
 )
 from metric_pilot.security.rate_limit import auth_rate_limiter
@@ -215,3 +217,59 @@ async def change_password(
                 token_version=next_tv,
             )
     return {"status": "ok", "access_token": new_token}
+
+
+@auth_router.post("/logout")
+async def logout_user(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_app_settings)],
+) -> dict[str, str]:
+    """Revoke the current Bearer token's jti until its natural expiration."""
+    auth_header = (request.headers.get("Authorization") or "").strip()
+    if auth_header.lower().startswith("bearer "):
+        token = auth_header[7:].strip()
+        try:
+            payload = decode_access_token(token, settings)
+            jti = str(payload.get("jti") or "")
+            exp = payload.get("exp")
+            if jti and isinstance(exp, (int, float)):
+                token_blacklist.revoke(jti, exp)
+        except ValueError:
+            pass
+    return {"status": "ok"}
+
+
+@auth_router.post("/refresh")
+async def refresh_token(
+    request: Request,
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+    db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
+    settings: Annotated[Settings, Depends(get_app_settings)],
+) -> dict[str, Any]:
+    """Rotate the authenticated user's JWT, revoking the old jti and issuing a fresh token."""
+    auth_header = (request.headers.get("Authorization") or "").strip()
+    if auth_header.lower().startswith("bearer "):
+        old_token = auth_header[7:].strip()
+        try:
+            old_payload = decode_access_token(old_token, settings)
+            old_jti = str(old_payload.get("jti") or "")
+            old_exp = old_payload.get("exp")
+            if old_jti and isinstance(old_exp, (int, float)):
+                token_blacklist.revoke(old_jti, old_exp)
+        except ValueError:
+            pass
+
+    async with db_manager.session() as session:
+        user = await session.get(UserModel, current_user.id)
+        if user is None or not user.is_active:
+            raise HTTPException(status_code=401, detail="账号不存在或已被禁用")
+        token_version = int(getattr(user, "token_version", 1) or 1)
+        new_token = create_access_token(
+            user_id=user.id,
+            username=user.username,
+            role=user.role,
+            display_name=user.display_name or user.username,
+            settings=settings,
+            token_version=token_version,
+        )
+        return {"access_token": new_token, "token_type": "bearer", "user": _user_dict(user)}

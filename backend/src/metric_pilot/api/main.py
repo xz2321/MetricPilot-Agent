@@ -37,7 +37,9 @@ from metric_pilot.mcp.server import configure_mcp_runtime, create_mcp_server
 from metric_pilot.observability.metrics import metrics_registry
 from metric_pilot.reports.scheduler import ReportSubscriptionScheduler
 from metric_pilot.retrieval.embeddings import create_embedding_provider
+from metric_pilot.security.auth import token_blacklist
 from metric_pilot.security.rate_limit import auth_rate_limiter
+from metric_pilot.security.startup_guard import enforce_production_security
 
 _DEFAULT_CORS_ORIGINS = [
     "http://localhost:5173",
@@ -73,7 +75,9 @@ def create_app() -> FastAPI:
     async def lifespan(app: FastAPI):
         settings = get_settings()
         configure_logging()
+        enforce_production_security(settings)
         auth_rate_limiter.configure_redis(settings.redis_url)
+        token_blacklist.configure_redis(settings.redis_url)
         query_cache.configure_redis(settings.redis_url)
         query_cache.configure_limits(
             settings.query_cache_ttl_seconds, settings.query_cache_max_entries
@@ -101,7 +105,9 @@ def create_app() -> FastAPI:
             db_manager, embedding_provider, llm, settings, fast_llm=fast_llm
         )
         external_db_connector = ExternalDbConnector()
-        job_runner = IngestionJobRunner(db_manager, fast_llm)
+        job_runner = IngestionJobRunner(
+            db_manager, fast_llm, retention_hours=settings.upload_retention_hours
+        )
         subscription_scheduler = ReportSubscriptionScheduler(db_manager, settings)
         drift_monitor = SchemaDriftMonitor(db_manager, settings)
         if settings.run_embedded_workers:

@@ -4,12 +4,14 @@ import {
   Bot,
   Check,
   Clock,
+  Copy,
   Database,
   FileSpreadsheet,
   Info,
   RefreshCw,
   RotateCcw,
   Server,
+  ShieldCheck,
   Sparkles,
   ThumbsDown,
   ThumbsUp,
@@ -54,6 +56,7 @@ export function MessageItem({
 }: MessageItemProps) {
   const [recovering, setRecovering] = useState(false);
   const [recoverHint, setRecoverHint] = useState("");
+  const [copiedMd, setCopiedMd] = useState(false);
   const [feedbackRating, setFeedbackRating] = useState<"up" | "down" | null>(
     message.feedback?.rating ?? message.feedbackRating ?? null
   );
@@ -290,8 +293,68 @@ export function MessageItem({
         )}
 
         {message.content && !message.report && (
-          <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
-            <MarkdownView content={message.content} />
+          <div className="group relative rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
+            <button
+              type="button"
+              onClick={() => {
+                void navigator.clipboard.writeText(message.content).then(() => {
+                  setCopiedMd(true);
+                  window.setTimeout(() => setCopiedMd(false), 1500);
+                });
+              }}
+              className="absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white/95 px-2 py-0.5 text-[10px] font-medium text-slate-500 opacity-80 shadow-2xs transition hover:border-indigo-300 hover:text-indigo-700"
+              title="复制完整 Markdown 回答"
+            >
+              {copiedMd ? (
+                <>
+                  <Check className="h-3 w-3 text-emerald-600" />
+                  <span className="text-emerald-700">已复制</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3 w-3" />
+                  <span>复制 Markdown</span>
+                </>
+              )}
+            </button>
+            <div className="pr-24">
+              <MarkdownView content={message.content} />
+            </div>
+          </div>
+        )}
+
+        {message.lineage && !message.streaming && !message.error && (
+          <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-200/80 bg-slate-50/80 px-2.5 py-1.5 text-[10px] text-slate-600">
+            <span className="inline-flex items-center gap-1 font-medium text-slate-500">
+              <Database className="h-3 w-3 text-indigo-500" />
+              口径来源
+            </span>
+            <span className="rounded bg-white px-1.5 py-0.5 ring-1 ring-slate-200">
+              知识库: {message.lineage.kb_name}
+            </span>
+            <span className="rounded bg-white px-1.5 py-0.5 font-mono ring-1 ring-slate-200">
+              {message.lineage.dialect}
+            </span>
+            {message.lineage.tables.length > 0 && (
+              <span className="rounded bg-white px-1.5 py-0.5 font-mono ring-1 ring-slate-200">
+                表: {message.lineage.tables.join(", ")}
+              </span>
+            )}
+            <span className="rounded bg-white px-1.5 py-0.5 ring-1 ring-slate-200">
+              SQL ×{message.lineage.sql_count}
+            </span>
+            {message.lineage.rls_applied && (
+              <span className="inline-flex items-center gap-0.5 rounded bg-emerald-50 px-1.5 py-0.5 font-medium text-emerald-700 ring-1 ring-emerald-200">
+                <ShieldCheck className="h-3 w-3" />
+                RLS 行级过滤生效
+              </span>
+            )}
+            {message.lineage.masking_applied && (
+              <span className="inline-flex items-center gap-0.5 rounded bg-emerald-50 px-1.5 py-0.5 font-medium text-emerald-700 ring-1 ring-emerald-200">
+                <ShieldCheck className="h-3 w-3" />
+                敏感字段已脱敏
+              </span>
+            )}
           </div>
         )}
 

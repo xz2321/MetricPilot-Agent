@@ -1,6 +1,7 @@
 """Async background job runner for file parsing, DW staging, profiling, and draft generation."""
 
 import asyncio
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,34 @@ from metric_pilot.ingestion.publisher import (
 logger = get_logger(__name__)
 
 
+def cleanup_expired_uploads(
+    uploads_dir: Path,
+    retention_hours: int,
+    protected_paths: set[str] | None = None,
+) -> int:
+    """Remove uploaded temporary files older than retention_hours unless protected."""
+    if retention_hours <= 0 or not uploads_dir.exists():
+        return 0
+    cutoff = time.time() - (float(retention_hours) * 3600.0)
+    protected_resolved = {
+        str(Path(p).resolve()) for p in (protected_paths or set()) if p
+    }
+    removed = 0
+    for item in uploads_dir.iterdir():
+        if not item.is_file():
+            continue
+        try:
+            resolved = str(item.resolve())
+            if resolved in protected_resolved:
+                continue
+            if item.stat().st_mtime < cutoff:
+                item.unlink()
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
 class IngestionJobRunner:
     """Manage background file ingestion tasks with PostgreSQL persistence and retry support."""
 
@@ -33,12 +62,44 @@ class IngestionJobRunner:
         llm: BaseChatModel | None,
         *,
         uploads_dir: Path | None = None,
+        retention_hours: int = 72,
     ) -> None:
         self.db_manager = db_manager
         self.llm = llm
         default_dir = Path(__file__).resolve().parents[4] / "data" / "uploads"
         self.uploads_dir = uploads_dir or default_dir
+        self.retention_hours = int(retention_hours)
         self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._cleanup_task: asyncio.Task[None] | None = None
+
+    async def _run_retention_cleanup(self) -> int:
+        protected: set[str] = set()
+        try:
+            async with self.db_manager.session() as session:
+                rows = (
+                    await session.execute(
+                        select(IngestionJobModel.file_path).where(
+                            IngestionJobModel.status.in_(["queued", "running", "failed"])
+                        )
+                    )
+                ).scalars().all()
+                protected = {str(p) for p in rows if p}
+        except Exception:
+            pass
+        removed = cleanup_expired_uploads(
+            self.uploads_dir, self.retention_hours, protected
+        )
+        if removed:
+            logger.info("expired_uploads_cleaned", count=removed, retention_hours=self.retention_hours)
+        return removed
+
+    async def _cleanup_loop(self) -> None:
+        while True:
+            await asyncio.sleep(6 * 3600)
+            try:
+                await self._run_retention_cleanup()
+            except Exception as exc:
+                logger.warning("upload_cleanup_loop_failed", error=str(exc))
 
     async def start(self) -> None:
         """Mark interrupted jobs as failed and purge succeeded jobs whose drafts were deleted."""
@@ -61,9 +122,19 @@ class IngestionJobRunner:
                         ~IngestionJobModel.draft_id.in_(select(IngestionDraftModel.id)),
                     )
                 )
+        await self._run_retention_cleanup()
+        if self.retention_hours > 0 and self._cleanup_task is None:
+            self._cleanup_task = asyncio.create_task(self._cleanup_loop())
 
     async def stop(self) -> None:
         """Cancel and await active background ingestion tasks on shutdown."""
+        if self._cleanup_task is not None:
+            self._cleanup_task.cancel()
+            try:
+                await self._cleanup_task
+            except asyncio.CancelledError:
+                pass
+            self._cleanup_task = None
         pending = list(self._tasks.values())
         for task in pending:
             task.cancel()

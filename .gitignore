@@ -26,6 +26,8 @@ evals/charts_eval_report.json
 # Frontend
 node_modules/
 frontend/dist/
+frontend/playwright-report/
+frontend/test-results/
 .vite/
 
 # IDE

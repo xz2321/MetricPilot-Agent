@@ -62,6 +62,41 @@ def _sse_frame(payload: dict[str, Any]) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
 
 
+def _extract_tables_from_sqls(sql_list: list[Any], dialect: str) -> list[str]:
+    """Extract unique referenced table names from executed SQL entries via sqlglot."""
+    try:
+        from sqlglot import exp
+        from sqlglot import parse as sqlglot_parse
+    except Exception:
+        return []
+    read_d = "tsql" if dialect == "mssql" else ("mysql" if dialect in {"starrocks", "doris"} else dialect)
+    tables: list[str] = []
+    seen: set[str] = set()
+    for item in sql_list:
+        sql_text = str(item.get("sql") if isinstance(item, dict) else item or "").strip()
+        if not sql_text:
+            continue
+        try:
+            stmts = sqlglot_parse(sql_text, read=read_d)
+        except Exception:
+            continue
+        for stmt in stmts:
+            if stmt is None:
+                continue
+            cte_names = {
+                cte.alias_or_name.lower()
+                for cte in stmt.find_all(exp.CTE)
+                if cte.alias_or_name
+            }
+            for tbl in stmt.find_all(exp.Table):
+                name = (tbl.name or "").strip()
+                if not name or name.lower() in cte_names or name.lower() in seen:
+                    continue
+                seen.add(name.lower())
+                tables.append(name)
+    return tables
+
+
 @chat_router.post("/chat")
 async def chat_stream(
     body: ChatRequest,
@@ -208,6 +243,23 @@ async def chat_stream(
             if body.mcp_server and body.mcp_server.enabled_tools:
                 resolved_mcp_configs.append(body.mcp_server)
 
+            rls_rules: list[Any] = []
+            mask_rules: list[Any] = []
+            lineage_meta: dict[str, Any] | None = None
+            kb_scope = None
+            try:
+                kb_scope = await repo.get_knowledge_base_scope(body.knowledge_base_id)
+                async with db_manager.session() as pol_session:
+                    rls_rules, mask_rules = await load_user_kb_policies(
+                        pol_session,
+                        catalog["id"],
+                        user_id=current_user.id,
+                        is_admin=current_user.is_admin,
+                        user_department_ids=current_user.department_ids,
+                    )
+            except Exception:
+                rls_rules, mask_rules = [], []
+
             cache_kb_id = catalog["id"]
             cache_eligible = (
                 int(getattr(settings, "query_cache_ttl_seconds", 0) or 0) > 0
@@ -219,18 +271,7 @@ async def chat_stream(
                 and bool(body.query.strip())
             )
             if cache_eligible:
-                try:
-                    async with db_manager.session() as pol_session:
-                        rls_rules, mask_rules = await load_user_kb_policies(
-                            pol_session,
-                            cache_kb_id,
-                            user_id=current_user.id,
-                            is_admin=current_user.is_admin,
-                            user_department_ids=current_user.department_ids,
-                        )
-                    policy_fp = compute_policy_fingerprint(rls_rules, mask_rules)
-                except Exception:
-                    policy_fp = "default"
+                policy_fp = compute_policy_fingerprint(rls_rules, mask_rules)
 
                 cached = query_cache.get(cache_kb_id, body.mode, body.query, policy_fp)
                 if cached is not None:
@@ -258,6 +299,9 @@ async def chat_stream(
                     assistant_payload["results"] = list(cached.get("results") or [])
                     if cached.get("chart"):
                         assistant_payload["chart"] = dict(cached["chart"])
+                    if cached.get("lineage"):
+                        lineage_meta = dict(cached["lineage"])
+                        assistant_payload["lineage"] = lineage_meta
                     assistant_payload["cache_hit"] = True
                     assistant_payload["elapsed_ms"] = max(
                         1, int((time.perf_counter() - started) * 1000)
@@ -514,6 +558,26 @@ async def chat_stream(
                 if tracker.total_tokens > 0:
                     assistant_payload["usage"] = tracker.to_dict()
 
+                lineage_sqls = list(assistant_payload.get("sqls") or [])
+                rep_for_lineage = assistant_payload.get("report")
+                if isinstance(rep_for_lineage, dict):
+                    for sec in rep_for_lineage.get("sections") or []:
+                        if isinstance(sec, dict) and sec.get("sql"):
+                            lineage_sqls.append({"sql": sec["sql"]})
+                if lineage_sqls:
+                    effective_dialect = (
+                        kb_scope.dialect if kb_scope is not None else str(catalog.get("dialect") or "postgres")
+                    )
+                    lineage_meta = {
+                        "kb_name": kb_scope.name if kb_scope is not None else str(catalog.get("name") or body.knowledge_base_id),
+                        "dialect": effective_dialect,
+                        "tables": _extract_tables_from_sqls(lineage_sqls, effective_dialect),
+                        "sql_count": len(lineage_sqls),
+                        "rls_applied": bool(rls_rules),
+                        "masking_applied": bool(mask_rules),
+                    }
+                    assistant_payload["lineage"] = lineage_meta
+
                 if session_id and (assistant_summary or has_rich_payload):
                     try:
                         assistant_message_id = await repo.append_message(
@@ -541,6 +605,7 @@ async def chat_stream(
                             "sqls": list(assistant_payload.get("sqls") or []),
                             "results": list(assistant_payload.get("results") or []),
                             "chart": assistant_payload.get("chart"),
+                            "lineage": lineage_meta,
                         },
                         ttl_seconds=settings.query_cache_ttl_seconds,
                     )
@@ -642,6 +707,8 @@ async def chat_stream(
         }
         if cache_hit:
             done_frame["cache_hit"] = True
+        if lineage_meta:
+            done_frame["lineage"] = lineage_meta
         if assistant_message_id:
             done_frame["message_id"] = assistant_message_id
         yield _sse_frame(done_frame)
