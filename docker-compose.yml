@@ -37,7 +37,8 @@ services:
     container_name: metricpilot-backend
     restart: unless-stopped
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-metricpilot}:${POSTGRES_PASSWORD:-metricpilot123}@postgres:5432/${POSTGRES_DB:-metricpilot}
       REDIS_URL: redis://redis:6379/0
@@ -66,7 +67,8 @@ services:
     restart: unless-stopped
     command: ["python", "-m", "metric_pilot.scripts.worker"]
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-metricpilot}:${POSTGRES_PASSWORD:-metricpilot123}@postgres:5432/${POSTGRES_DB:-metricpilot}
       REDIS_URL: redis://redis:6379/0
