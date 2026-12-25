@@ -45,6 +45,22 @@ from metric_pilot.tools.time_tools import execute_builtin_tool
 
 logger = get_logger(__name__)
 
+
+def _extract_chunk_text(content: Any) -> str:
+    """Extract raw text from a streaming LLM chunk without stripping whitespace."""
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            str(block.get("text", ""))
+            for block in content
+            if isinstance(block, dict) and block.get("text")
+        )
+    return str(content)
+
+
 class _JsonFieldStreamExtractor:
     """Incrementally extracts and unescapes a target string field from streamed JSON chunks."""
 
@@ -1048,7 +1064,9 @@ async def synthesize_node(
                 streamed_any = False
                 try:
                     async for chunk in llm.astream(messages):
-                        piece = _extract_text(getattr(chunk, "content", chunk))
+                        piece = _extract_chunk_text(
+                            chunk.content if hasattr(chunk, "content") else chunk
+                        )
                         if not piece:
                             continue
                         raw_parts.append(piece)
@@ -1056,7 +1074,7 @@ async def synthesize_node(
                         if delta:
                             streamed_any = True
                             writer({"type": "answer_delta", "delta": delta})
-                    last_raw_text = "".join(raw_parts)
+                    last_raw_text = "".join(raw_parts).strip()
                 except (NotImplementedError, TypeError):
                     if streamed_any:
                         raise

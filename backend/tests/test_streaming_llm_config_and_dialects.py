@@ -12,7 +12,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from metric_pilot.agents.llm_runtime import mask_api_key
-from metric_pilot.agents.orchestrator import _JsonFieldStreamExtractor
+from metric_pilot.agents.orchestrator import (
+    _extract_chunk_text,
+    _JsonFieldStreamExtractor,
+    synthesize_node,
+)
 from metric_pilot.api.dependencies import get_app_settings, get_current_user, get_db_manager
 from metric_pilot.api.main import create_app
 from metric_pilot.config.settings import Settings
@@ -431,3 +435,58 @@ async def test_mssql_tds_executor_mocked_pytds():
         assert res["row_count"] == 2
         assert res["truncated"] is True
         assert any("READ UNCOMMITTED" in s for s in executed_sqls)
+
+
+@pytest.mark.asyncio
+async def test_streaming_preserves_markdown_whitespace():
+    assert _extract_chunk_text(" ") == " "
+    assert _extract_chunk_text("## ") == "## "
+    assert _extract_chunk_text([{"type": "text", "text": "- "}]) == "- "
+    assert _extract_chunk_text(None) == ""
+
+    chunks = [
+        '{"answer_markdown": "',
+        "##",
+        " ",
+        "核心结论",
+        "\\n\\n",
+        "-",
+        " ",
+        "**抖音直播间**",
+        "\\n",
+        "-",
+        " ",
+        "**天猫旗舰店**",
+        '", "follow_up_suggestions": ["下一步"]}',
+    ]
+
+    class _FakeStreamingLlm:
+        async def astream(self, _messages):
+            for part in chunks:
+                yield SimpleNamespace(content=part)
+
+        async def ainvoke(self, _messages):
+            raise AssertionError("astream should be used on attempt 0")
+
+    events: list[dict] = []
+    fake_runtime = SimpleNamespace(
+        stream_writer=events.append,
+        context={"llm": _FakeStreamingLlm()},
+    )
+    state = {
+        "query": "为什么3月GMV下滑",
+        "sql_results": [],
+        "analytics_summary": {},
+        "mcp_result": {},
+        "assumption_note": "",
+    }
+
+    result = await synthesize_node(state, fake_runtime)
+    expected = "## 核心结论\n\n- **抖音直播间**\n- **天猫旗舰店**"
+    streamed = "".join(e["delta"] for e in events if e.get("type") == "answer_delta")
+    final_evt = next(e for e in events if e.get("type") == "answer")
+
+    assert streamed == expected
+    assert final_evt["message"] == expected
+    assert result["final_answer"] == expected
+    assert result["follow_up_suggestions"] == ["下一步"]
