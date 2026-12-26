@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import secrets
 import socket
 import time
 import uuid
@@ -27,6 +28,7 @@ from metric_pilot.config.settings import Settings
 from metric_pilot.db.engine import DatabaseManager
 from metric_pilot.db.models import (
     ReportDeliveryLogModel,
+    ReportShareModel,
     ReportSubscriptionModel,
     SavedReportModel,
     UserDepartmentModel,
@@ -169,6 +171,71 @@ def compute_next_run_at(
     return candidate.astimezone(timezone.utc)
 
 
+def _resolve_public_base_url(settings: Settings) -> str:
+    """Resolve external web UI base URL for clickable dashboard share links."""
+    raw = getattr(settings, "public_base_url", "") or getattr(
+        settings, "sso_frontend_redirect_url", ""
+    )
+    return str(raw or "").strip().rstrip("/")
+
+
+async def _create_delivery_share_link(
+    db_manager: DatabaseManager,
+    settings: Settings,
+    *,
+    saved_report_id: str,
+    owner_id: str | None,
+    title: str,
+    report_snapshot: dict[str, Any],
+    now: datetime,
+) -> str | None:
+    """Persist a read-only expiring dashboard snapshot and return its share URL."""
+    if not bool(getattr(settings, "subscription_attach_share_link", True)):
+        return None
+    base_url = _resolve_public_base_url(settings)
+    if not base_url:
+        return None
+
+    hide_sql = bool(getattr(settings, "subscription_share_hide_sql", True))
+    snapshot = dict(report_snapshot or {})
+    snapshot.pop("saved_report_id", None)
+    if hide_sql:
+        clean_secs: list[dict[str, Any]] = []
+        for sec in snapshot.get("sections") or []:
+            s_copy = dict(sec)
+            s_copy.pop("sql", None)
+            s_copy.pop("base_sql", None)
+            clean_secs.append(s_copy)
+        snapshot["sections"] = clean_secs
+
+    expire_days = int(getattr(settings, "subscription_share_expire_days", 7) or 0)
+    expires_at = now + timedelta(days=expire_days) if expire_days > 0 else None
+    share = ReportShareModel(
+        id=f"shr_{uuid.uuid4().hex[:12]}",
+        token=secrets.token_urlsafe(24),
+        saved_report_id=saved_report_id,
+        owner_id=owner_id,
+        title=title,
+        hide_sql=hide_sql,
+        snapshot_json=snapshot,
+        expires_at=expires_at,
+        is_revoked=False,
+        view_count=0,
+    )
+    try:
+        async with db_manager.session() as session:
+            async with session.begin():
+                session.add(share)
+    except Exception as exc:
+        logger.warning(
+            "subscription_share_link_failed",
+            saved_report_id=saved_report_id,
+            error=str(exc),
+        )
+        return None
+    return f"{base_url}/?share={share.token}"
+
+
 def format_report_digest(
     *,
     title: str,
@@ -177,6 +244,7 @@ def format_report_digest(
     anomalies: list[str],
     refresh_diff: dict[str, Any] | None,
     elapsed_ms: int,
+    share_url: str | None = None,
 ) -> tuple[str, str]:
     """Format a compact Chinese Markdown report digest suitable for IM group bots."""
     now_text = format_current_time_context()
@@ -226,6 +294,9 @@ def format_report_digest(
     err_cards = sum(1 for s in sections if s.get("status") == "error")
     summary_line = f"共刷新 **{len(sections)}** 张分析卡片（成功 {ok_cards}，失败 {err_cards}）。"
     lines.append(summary_line)
+    if share_url:
+        lines.append("")
+        lines.append(f"[📊 查看交互式完整看板（只读快照）]({share_url})")
     markdown_body = "\n".join(lines).strip()
     short_summary = (
         f"刷新 {ok_cards}/{len(sections)} 张卡片，活跃异动 {len(active_anoms)} 条，"
@@ -241,6 +312,7 @@ def build_webhook_request(
     markdown_body: str,
     *,
     secret: str | None = None,
+    share_url: str | None = None,
 ) -> tuple[str, dict[str, Any], dict[str, str]]:
     """Build target URL, JSON payload, and headers for Feishu, DingTalk, WeCom, or generic webhook."""
     channel = (channel_type or "webhook").strip().lower()
@@ -249,6 +321,26 @@ def build_webhook_request(
     now_sec = str(int(time.time()))
 
     if channel == "feishu":
+        elements: list[dict[str, Any]] = [
+            {
+                "tag": "div",
+                "text": {"tag": "lark_md", "content": markdown_body},
+            }
+        ]
+        if share_url:
+            elements.append(
+                {
+                    "tag": "action",
+                    "actions": [
+                        {
+                            "tag": "button",
+                            "text": {"tag": "plain_text", "content": "查看交互式完整看板"},
+                            "type": "primary",
+                            "url": share_url,
+                        }
+                    ],
+                }
+            )
         payload: dict[str, Any] = {
             "msg_type": "interactive",
             "card": {
@@ -257,12 +349,7 @@ def build_webhook_request(
                     "template": "indigo",
                     "title": {"tag": "plain_text", "content": f"📊 {title}"},
                 },
-                "elements": [
-                    {
-                        "tag": "div",
-                        "text": {"tag": "lark_md", "content": markdown_body},
-                    }
-                ],
+                "elements": elements,
             },
         }
         if sec:
@@ -311,6 +398,8 @@ def build_webhook_request(
         "markdown": markdown_body,
         "sent_at": datetime.now(timezone.utc).isoformat(),
     }
+    if share_url:
+        payload["share_url"] = share_url
     if sec:
         raw_bytes = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         headers["X-MetricPilot-Signature"] = hmac.new(
@@ -481,6 +570,7 @@ async def execute_subscription_delivery(
     status = "ok"
     error_message: str | None = None
     summary_text = ""
+    share_url: str | None = None
 
     try:
         if owner_access_error:
@@ -534,6 +624,15 @@ async def execute_subscription_delivery(
                 if sub_meta["secret_encrypted"]
                 else None
             )
+            share_url = await _create_delivery_share_link(
+                db_manager,
+                settings,
+                saved_report_id=sub_meta["saved_report_id"],
+                owner_id=owner_id,
+                title=report_title,
+                report_snapshot=updated_report,
+                now=now,
+            )
             markdown_body, summary_text = format_report_digest(
                 title=f"{report_title}（{sub_meta['name']}）",
                 kb_name=str(updated_report.get("kb_name") or scope.name),
@@ -541,6 +640,7 @@ async def execute_subscription_delivery(
                 anomalies=refreshed_anomalies,
                 refresh_diff=refresh_diff,
                 elapsed_ms=refresh_ms,
+                share_url=share_url,
             )
             target_url, payload, headers = build_webhook_request(
                 sub_meta["channel_type"],
@@ -548,6 +648,7 @@ async def execute_subscription_delivery(
                 report_title,
                 markdown_body,
                 secret=plain_secret,
+                share_url=share_url,
             )
             attempts = await _post_webhook(
                 sub_meta["channel_type"],
@@ -611,6 +712,7 @@ async def execute_subscription_delivery(
         "elapsed_ms": elapsed_ms,
         "last_run_at": now.isoformat(),
         "next_run_at": next_run.isoformat(),
+        "share_url": share_url,
     }
 
 

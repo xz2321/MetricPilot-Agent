@@ -33,6 +33,10 @@ class Settings(BaseSettings):
     allow_private_external_db: bool = False
     subscription_poll_seconds: int = 30
     subscription_timezone: str = "Asia/Shanghai"
+    public_base_url: str = ""
+    subscription_attach_share_link: bool = True
+    subscription_share_expire_days: int = 7
+    subscription_share_hide_sql: bool = True
     database_url: str = (
         "postgresql+asyncpg://metricpilot:metricpilot123@localhost:5433/metricpilot"
     )

@@ -32,7 +32,7 @@ MetricPilot-Agent 是一套从零构建的企业级智能数据分析与问数�
 - **多用户 RBAC 隔离与管理员后台**：内置零依赖 `scrypt` 密码哈希 + HS256 JWT（支持 `token_version` 改密/重置密码即时踢下线）与滑动窗口防爆破限流（可配置 `TRUST_PROXY_HEADERS`）；知识库 / 会话 / 报表 / 导入任务 / 草稿全面支持 `owner_id` 与 `public`/`private` 隔离；管理员后台提供用户管理、全局 **「查询审计日志」**（统计、耗时与 SQL 预览筛选）以及 **「MCP 工具」** 集中下发。
 - **加密多 MCP 管理与细粒度工具授权**：外部 MCP Token 通过 `build_secret_box` 对称加密存储，支持公共下发 + 个人私有、单工具独立勾选与 `mcp_tool_overrides` 白名单交集、多服务 ReAct 冲突消歧路由；对外 `/mcp` 服务端仅暴露 `public` 知识库，并支持可选 `MCP_SERVER_API_KEY` Bearer 鉴权。
 - **生产级安全加固与部署体验**：严格 CORS 域名白名单、外部数据库直连 SSRF 与平台自身库防护（`ALLOW_PRIVATE_EXTERNAL_DB`）、双语中英文表头/图表动态标签同步、防重叠高清宽幅导出 PNG、可收起侧边栏与待审核草稿红点角标、历史会话搜索/重命名/批量清理、前端 `manualChunks` + `React.lazy` 按需拆包（入口包 `132.36 kB`），以及根目录 `docker-compose.yml` 一键全栈启动（PostgreSQL + FastAPI + Nginx）。
-- **定时报表订阅与消息推送（主动送数）**：基于现有零模型并发刷新与异动扫描，支持为常用报表配置每天 / 每周 / 固定间隔调度及**仅异动时推送**；内置 SSRF 防护与加密存储的 **飞书 / 钉钉 / 企业微信 / 通用 Webhook**（含 HMAC 加签）、手动立即推送测试及完整推送日志审计。
+- **定时报表订阅与消息推送（主动送数 + 只读看板直达）**：基于现有零模型并发刷新与异动扫描，支持为常用报表配置每天 / 每周 / 固定间隔调度及**仅异动时推送**；内置 SSRF 防护与加密存储的 **飞书 / 钉钉 / 企业微信 / 通用 Webhook**（含 HMAC 加签）、手动立即推送测试及完整推送日志审计。每次推送自动生成带有效期的**只读交互式看板快照链接**（默认 7 天有效、自动隐藏 SQL，可通过 `PUBLIC_BASE_URL` / `SUBSCRIPTION_ATTACH_SHARE_LINK` 配置）：飞书卡片附主按钮直达，钉钉/企微附 Markdown 链接，通用 Webhook 附 `share_url` 字段。
 - **用户反馈纠偏与黄金 SQL 案例库（越用越准）**：问答结果底部支持一键点赞（再次点击可取消、同消息去重更新）与口径纠偏（附说明与参考 SQL）；管理员或知识库负责人在后台 **「纠偏与案例」** 标签页审核后，经 `sqlglot` 安全校验入库并自动同步 `pgvector`（`entity_type="few_shot"`），SQL Agent 检索时自动召回匹配案例（向量优先、关键词兜底）并注入 Prompt 优先复用，同时统计 `hit_count` 命中次数。
 - **成本控制与运维可观测性**：基于 LangChain 回调按快/慢模型分层统计每次问数的 Token 消耗与预估费用（CNY），支持全局与按用户配置**每日 Token 配额上限**；内置线程安全 Prometheus `/metrics` 端点（可选 `METRICS_API_KEY` Bearer 鉴权），暴露 HTTP/SQL P50/P95、慢 SQL、LLM 错误分类、活跃流式数与配额拦截计数；管理员后台 **「成本与监控」** 标签页提供 7/14/30 天消耗趋势、用户配额在线调整、知识库成本排行与进程实时指标看板。
 - **企业级权限与单点登录（部门共享 / RLS / 脱敏 / OIDC SSO）**：支持部门创建与成员分配、知识库三级可见性（`public` / `team` 指定部门 / `private`）；基于 `sqlglot` AST 自动注入**行级过滤（RLS）**并支持 `phone` / `email` / `id_card` / `redact` / `hash` **敏感字段脱敏**，在对话取数与零模型报表刷新两条路径均强制生效；内置无状态 HMAC `state` 的标准 **OIDC SSO** 一键登录（可对接飞书/钉钉/企微网关并按部门名自动入组）。
@@ -46,7 +46,7 @@ MetricPilot-Agent 是一套从零构建的企业级智能数据分析与问数�
 - **前端工程化单测与后台模块化**：引入 **Vitest** 单元测试套件（`format`、`labels`、`chartBuilder` 共 `11` 条用例）与 **Playwright** 端到端冒烟测试（登录流式 Markdown/图表/血缘、后台 8 标签页巡检、ER 图渲染）并纳入 GitHub Actions CI；将 `AdminModal.tsx` 拆解为 `AdminUsersTab`、`AdminMcpTab`、`AdminAuditTab`、`AdminLlmTab`，并拆分后端 `admin.py`（`admin_audit` / `admin_access` / `admin_llm`）与前端 `useChatStream.ts` / `ReportFilterAndShareBar.tsx`。
 - **全场景流式输出、快捷导出与 ECharts 按需瘦身**：将 `stream_json_field` 共享流式引擎接入普通对话、**一句话报表**与 **AI 自主体检**（`report_summary_delta`）；单轮明细表支持一键导出 **CSV / Excel（`.xls`）**，回答卡片支持一键 **复制 Markdown**；ECharts 切换为 `echarts/core` 按需引入，图表包体积从 `1,036.33 kB`（gzip `343.42 kB`）降至 **`798.58 kB`（gzip `264.66 kB`，瘦身 `22.9%`）**。
 - **口径血缘条、知识库配置迁移与 ER 关系图**：问答与报表底部自动展示 **口径来源/可信度条**（知识库、方言、引用表、SQL 条数、RLS 行级过滤与脱敏生效标识）；知识库支持 **JSON 配置包导出/导入**（含表列描述、同义词、指标与经 `sqlglot` 校验的黄金 SQL）；数据中心编辑器内置纯 SVG 交互式 **实体关系图（ER 图）** 可视化外键关联。
-- **生产安全基线与运维闭环**：新增 `startup_guard.py` 在 `APP_ENV=production` 启动时强制拦截弱 `JWT_SECRET_KEY` / `APP_SECRET_KEY` / 默认弱口令与通配符 CORS；JWT 携带 `jti` 并新增 `POST /api/auth/logout` 黑名单注销与 `POST /api/auth/refresh` 无感轮换（支持 Redis HA 同步）；临时上传文件支持按 `UPLOAD_RETENTION_HOURS`（默认 `72h`）自动清理。
+- **生产安全基线与运维闭环**：新增 `startup_guard.py` 在 `APP_ENV=production` 启动时强制拦截弱 `JWT_SECRET_KEY` / `APP_SECRET_KEY` / 默认弱口令与通配符 CORS；JWT 携带 `jti` 并新增 `POST /api/auth/logout` 黑名单注销与 `POST /api/auth/refresh` **前端单飞无感续期**（到期前自动轮换并支持标签页切换/聚焦校验及多标签安全同步，支持 Redis HA）；临时上传文件支持按 `UPLOAD_RETENTION_HOURS`（默认 `72h`）自动清理。
 - **受控 Python 沙箱高级建模（Code Interpreter）**：面向预测、线性回归、皮尔逊相关性、K-Means 聚类、RFM 分群与 Welch A/B 显著性检验（`python_sandbox.py` + `python_agent.py`），通过 **AST 导入白名单 + 双下划线/危险函数拦截 + 无密钥隔离子进程 + 超时强杀** 安全执行 `numpy`/`math`/`statistics` 代码（预注入 `linear_forecast` / `pearson_corr` / `kmeans_cluster` / `welch_ttest`），自动失败重试 1 次并将校验后的动态预测曲线、结果表与可折叠代码卡片回传前端。
 - **OpenTelemetry 分布式链路追踪与瀑布图**：接入标准 OTel SDK（`observability/tracing.py`），为 `chat.stream`、Supervisor、SQL 检索/生成/执行、Python 沙箱、报表与自主体检打满父子 Span 埋点；支持可选 `OTEL_EXPORTER_OTLP_ENDPOINT` 对接 Jaeger / Langfuse，同时内置线程安全 RingBuffer 与后台 **「成本与监控 → 链路追踪 (OTel)」** 交互式瀑布耗时图，回答血缘条附带可复制 `Trace ID`。
 
@@ -191,8 +191,8 @@ metric-pilot/
 │   │   ├── observability/   # LLM Token 计费回调、每日配额追踪与线程安全 Prometheus 指标注册表
 │   │   ├── reports/         # 全局筛选 AST 引擎、SKIP LOCKED 定时推送与重试引擎
 │   │   └── scripts/         # seed_demo、evaluate、eval_autonomous、eval_charts 与独立高可用 worker
-│   └── tests/               # 单元测试、流式/在线模型/ClickHouse/MSSQL/Python沙箱/OTel/安全闭环/RBAC/RLS/SSO/MCP/HA 测试 (207 cases)
-├── frontend/                # React 19 + TypeScript + Vite + Tailwind + ECharts (echarts/core) + Vitest (11 tests) + Playwright E2E (3 specs)
+│   └── tests/               # 单元测试、流式/在线模型/ClickHouse/MSSQL/Python沙箱/OTel/无感续期/推送分享/安全闭环/RBAC/RLS/SSO/MCP/HA 测试 (211 cases)
+├── frontend/                # React 19 + TypeScript + Vite + Tailwind + ECharts (echarts/core) + Vitest (17 tests) + Playwright E2E (3 specs)
 ├── docs/screenshots/        # README 系统效果展示截图
 ├── docker/                  # 单容器 pgvector/pg16 Compose 与扩展初始化 SQL
 ├── docker-compose.yml       # 一键全栈部署编排（PostgreSQL + Backend + Frontend Nginx）

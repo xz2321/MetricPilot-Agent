@@ -25,6 +25,7 @@ import {
   fetchSessionDetail,
   fetchSessions,
   logoutAccount,
+  refreshAuthToken,
   renameSession,
   streamChat,
 } from "./lib/api";
@@ -46,8 +47,10 @@ const ChangePasswordModal = lazy(() =>
 );
 import {
   AUTH_UNAUTHORIZED_EVENT,
+  TOKEN_KEY,
   clearAuthToken,
   getAuthToken,
+  getTokenRefreshDelayMs,
   setAuthToken,
 } from "./lib/auth";
 import {
@@ -221,6 +224,78 @@ export default function App() {
     window.addEventListener(AUTH_UNAUTHORIZED_EVENT, onUnauthorized);
     return () => window.removeEventListener(AUTH_UNAUTHORIZED_EVENT, onUnauthorized);
   }, []);
+
+  useEffect(() => {
+    if (!currentUser) return;
+    const MAX_TIMEOUT_MS = 2_147_483_000;
+    const RETRY_DELAY_MS = 60_000;
+    let cancelled = false;
+    let timerId: number | null = null;
+
+    const clearTimer = () => {
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
+    };
+
+    const runRefresh = async () => {
+      clearTimer();
+      const res = await refreshAuthToken();
+      if (cancelled) return;
+      if (res?.access_token) {
+        if (res.user) {
+          setCurrentUser(res.user);
+        }
+        scheduleNext();
+        return;
+      }
+      if (getAuthToken()) {
+        timerId = window.setTimeout(() => {
+          if (!cancelled) void runRefresh();
+        }, RETRY_DELAY_MS);
+      }
+    };
+
+    const scheduleNext = () => {
+      clearTimer();
+      const delay = getTokenRefreshDelayMs(getAuthToken());
+      if (delay === null) return;
+      if (delay === 0) {
+        void runRefresh();
+        return;
+      }
+      timerId = window.setTimeout(() => {
+        if (!cancelled) scheduleNext();
+      }, Math.min(delay, MAX_TIMEOUT_MS));
+    };
+
+    const onWake = () => {
+      if (document.visibilityState !== "visible") return;
+      if (getTokenRefreshDelayMs(getAuthToken()) === 0) {
+        void runRefresh();
+      }
+    };
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === TOKEN_KEY && e.newValue) {
+        scheduleNext();
+      }
+    };
+
+    scheduleNext();
+    document.addEventListener("visibilitychange", onWake);
+    window.addEventListener("focus", onWake);
+    window.addEventListener("storage", onStorage);
+
+    return () => {
+      cancelled = true;
+      clearTimer();
+      document.removeEventListener("visibilitychange", onWake);
+      window.removeEventListener("focus", onWake);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [currentUser?.id]);
 
   const refreshMcpServers = async () => {
     try {

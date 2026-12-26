@@ -4,6 +4,7 @@ import {
   Bell,
   CheckCircle2,
   Clock,
+  ExternalLink,
   History,
   Loader2,
   Plus,
@@ -67,10 +68,11 @@ export function ReportSubscriptionModal({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [lastShareUrl, setLastShareUrl] = useState<string | null>(null);
 
   useEffect(() => {
     if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(null), 3000);
+    const timer = window.setTimeout(() => setNotice(null), 5000);
     return () => window.clearTimeout(timer);
   }, [notice]);
 
@@ -106,6 +108,7 @@ export function ReportSubscriptionModal({
       void loadSubscriptions();
       setNotice(null);
       setError(null);
+      setLastShareUrl(null);
       setShowForm(false);
       setExpandedLogSubId(null);
     }
@@ -182,10 +185,12 @@ export function ReportSubscriptionModal({
     setBusyId(sub.id);
     setError(null);
     setNotice(null);
+    setLastShareUrl(null);
     try {
       const res = await runReportSubscription(sub.id);
       if (res.status === "ok") {
         setNotice(`已立即完成零模型刷新并推送：${res.summary_text}`);
+        setLastShareUrl(res.share_url || null);
       } else if (res.status === "skipped") {
         setNotice(res.summary_text);
       } else {
@@ -250,6 +255,13 @@ export function ReportSubscriptionModal({
         </div>
 
         <div className="flex-1 space-y-4 overflow-y-auto p-5">
+          <div className="flex items-start gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-[11px] leading-relaxed text-indigo-800">
+            <ExternalLink className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-600" />
+            <span>
+              每次推送自动生成并附带<strong>只读交互式看板分享链接</strong>（默认 7 天有效、自动隐藏 SQL）；
+              飞书以卡片按钮呈现，钉钉/企微以 Markdown 链接呈现，通用 Webhook 附带 <code className="rounded bg-indigo-100 px-1 py-0.5 font-mono text-[10px]">share_url</code> 字段。
+            </span>
+          </div>
           {error && (
             <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
               <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -257,9 +269,22 @@ export function ReportSubscriptionModal({
             </div>
           )}
           {notice && (
-            <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
-              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>{notice}</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
+              <div className="flex items-start gap-2">
+                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{notice}</span>
+              </div>
+              {lastShareUrl && (
+                <a
+                  href={lastShareUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-300 bg-white px-2 py-0.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  打开本次推送的只读看板
+                </a>
+              )}
             </div>
           )}
 

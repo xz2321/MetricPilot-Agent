@@ -47,7 +47,7 @@ import type {
   SsoProviderItem,
   UserProfile,
 } from "../types/api";
-import { getAuthToken, notifyUnauthorized } from "./auth";
+import { getAuthToken, notifyUnauthorized, setAuthToken } from "./auth";
 
 function buildHeaders(extra?: HeadersInit): Headers {
   const headers = new Headers(extra);
@@ -105,6 +105,40 @@ export function registerUser(
 
 export function fetchCurrentUser(): Promise<UserProfile> {
   return jsonRequest<UserProfile>("/api/auth/me");
+}
+
+let refreshAuthInFlight: Promise<AuthResponse | null> | null = null;
+
+export function refreshAuthToken(): Promise<AuthResponse | null> {
+  if (refreshAuthInFlight) return refreshAuthInFlight;
+  const tokenBefore = getAuthToken();
+  if (!tokenBefore) return Promise.resolve(null);
+
+  refreshAuthInFlight = (async () => {
+    try {
+      const resp = await fetch("/api/auth/refresh", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${tokenBefore}` },
+      });
+      if (resp.ok) {
+        const data = (await resp.json()) as AuthResponse;
+        if (data?.access_token && getAuthToken() === tokenBefore) {
+          setAuthToken(data.access_token);
+        }
+        return data;
+      }
+      if (resp.status === 401 && getAuthToken() === tokenBefore) {
+        notifyUnauthorized();
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      refreshAuthInFlight = null;
+    }
+  })();
+
+  return refreshAuthInFlight;
 }
 
 export function changeOwnPassword(
@@ -816,7 +850,9 @@ export function deleteReportSubscription(subId: string): Promise<{ status: strin
   });
 }
 
-export function runReportSubscription(subId: string): Promise<ReportDeliveryLog & { next_run_at?: string }> {
+export function runReportSubscription(
+  subId: string
+): Promise<ReportDeliveryLog & { next_run_at?: string; share_url?: string | null }> {
   return jsonRequest(`/api/report-subscriptions/${encodeURIComponent(subId)}/run`, {
     method: "POST",
   });
