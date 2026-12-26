@@ -1,7 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ECharts } from "echarts/core";
 import echarts from "../lib/echarts";
-import { Download, Info, Maximize2, Sparkles, X } from "lucide-react";
+import { Check, Download, Info, Maximize2, Palette, Sparkles, X } from "lucide-react";
+import {
+  CHART_PALETTES,
+  CHART_THEME_CHANGE_EVENT,
+  CHART_THEME_STORAGE_KEY,
+  applyChartPalette,
+  loadDefaultChartTheme,
+  normalizeHex,
+  resolveChartPalette,
+  saveDefaultChartTheme,
+  type ChartThemePref,
+} from "../lib/chartThemes";
 import { formatBilingualLabel } from "../lib/labels";
 
 interface EChartsCanvasProps {
@@ -40,7 +51,12 @@ function hasBottomLegend(option: Record<string, unknown>): boolean {
 function buildRenderOption(
   option: Record<string, unknown>,
   containerWidth: number,
-  opts?: { forExport?: boolean; exportTitle?: string; exportSubtext?: string }
+  opts?: {
+    forExport?: boolean;
+    exportTitle?: string;
+    exportSubtext?: string;
+    themePref?: ChartThemePref;
+  }
 ): {
   renderOption: Record<string, unknown>;
   headerTitle: string;
@@ -291,25 +307,181 @@ function buildRenderOption(
     };
   }
 
-  return { renderOption, headerTitle, headerSubtext, extraHeightMode };
+  const finalOption = opts?.themePref
+    ? applyChartPalette(renderOption, opts.themePref)
+    : renderOption;
+
+  return { renderOption: finalOption, headerTitle, headerSubtext, extraHeightMode };
 }
 
 export function EChartsCanvas({ option, title, note, isDynamic }: EChartsCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const modalContainerRef = useRef<HTMLDivElement | null>(null);
+  const paletteRef = useRef<HTMLDivElement | null>(null);
+  const modalPaletteRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState(640);
   const [modalWidth, setModalWidth] = useState(960);
   const [enlarged, setEnlarged] = useState(false);
+  const [globalTheme, setGlobalTheme] = useState<ChartThemePref>(() => loadDefaultChartTheme());
+  const [localOverride, setLocalOverride] = useState<ChartThemePref | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [modalPaletteOpen, setModalPaletteOpen] = useState(false);
+
+  const activeTheme = localOverride ?? globalTheme;
+  const activePalette = useMemo(() => resolveChartPalette(activeTheme), [activeTheme]);
+  const customHex = normalizeHex(
+    activeTheme.id === "custom" ? activeTheme.customColor : activePalette.colors[0]
+  );
+
+  useEffect(() => {
+    const onThemeChange = (e: Event) => {
+      const detail = (e as CustomEvent<ChartThemePref>).detail;
+      if (detail && typeof detail.id === "string") {
+        setGlobalTheme(detail);
+      } else {
+        setGlobalTheme(loadDefaultChartTheme());
+      }
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === CHART_THEME_STORAGE_KEY) {
+        setGlobalTheme(loadDefaultChartTheme());
+      }
+    };
+    window.addEventListener(CHART_THEME_CHANGE_EVENT, onThemeChange);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener(CHART_THEME_CHANGE_EVENT, onThemeChange);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!paletteOpen && !modalPaletteOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (paletteOpen && paletteRef.current && !paletteRef.current.contains(target)) {
+        setPaletteOpen(false);
+      }
+      if (
+        modalPaletteOpen &&
+        modalPaletteRef.current &&
+        !modalPaletteRef.current.contains(target)
+      ) {
+        setModalPaletteOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setPaletteOpen(false);
+        setModalPaletteOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [paletteOpen, modalPaletteOpen]);
 
   const { renderOption, headerTitle, headerSubtext, extraHeightMode } = useMemo(
-    () => buildRenderOption(option, containerWidth),
-    [option, containerWidth]
+    () => buildRenderOption(option, containerWidth, { themePref: activeTheme }),
+    [option, containerWidth, activeTheme]
   );
   const modalRenderOption = useMemo(
-    () => buildRenderOption(option, modalWidth).renderOption,
-    [option, modalWidth]
+    () => buildRenderOption(option, modalWidth, { themePref: activeTheme }).renderOption,
+    [option, modalWidth, activeTheme]
   );
   const displayTitle = headerTitle || title;
+
+  const renderPalettePopover = (onClose: () => void) => (
+    <div
+      className="absolute right-0 top-full z-30 mt-1.5 w-64 rounded-xl border border-slate-200 bg-white p-3 shadow-xl"
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div className="mb-2 flex items-center justify-between">
+        <span className="text-xs font-semibold text-slate-800">图表配色</span>
+        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">
+          {localOverride ? "仅当前图" : "全局默认"}
+        </span>
+      </div>
+      <div className="space-y-1">
+        {CHART_PALETTES.map((pal) => {
+          const isSelected = activeTheme.id === pal.id;
+          return (
+            <button
+              key={pal.id}
+              type="button"
+              onClick={() => setLocalOverride({ id: pal.id })}
+              className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs transition ${
+                isSelected
+                  ? "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200"
+                  : "text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              <span className="flex items-center gap-1.5 font-medium">
+                {pal.label}
+                {isSelected && <Check className="h-3 w-3 text-indigo-600" />}
+              </span>
+              <span className="flex items-center gap-1">
+                {pal.colors.slice(0, 5).map((c) => (
+                  <span
+                    key={c}
+                    className="h-3 w-3 rounded-full ring-1 ring-black/10"
+                    style={{ backgroundColor: c }}
+                  />
+                ))}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="mt-2.5 flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5">
+        <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700">
+          <input
+            type="color"
+            value={customHex}
+            onChange={(e) => setLocalOverride({ id: "custom", customColor: e.target.value })}
+            className="h-5 w-6 cursor-pointer rounded border-0 bg-transparent p-0"
+            aria-label="自定义主色"
+          />
+          <span className="font-medium">自定义主色</span>
+        </label>
+        <span className="font-mono text-[11px] text-slate-500">{customHex}</span>
+      </div>
+
+      <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-slate-100 pt-2">
+        <button
+          type="button"
+          onClick={() => {
+            saveDefaultChartTheme(activeTheme);
+            setGlobalTheme(activeTheme);
+            setLocalOverride(null);
+            onClose();
+          }}
+          className="flex-1 rounded-lg bg-slate-900 px-2 py-1.5 text-[11px] font-medium text-white transition hover:bg-slate-800"
+        >
+          设为全局默认
+        </button>
+        {(activeTheme.id !== "default" || localOverride !== null) && (
+          <button
+            type="button"
+            onClick={() => {
+              if (globalTheme.id === "default") {
+                setLocalOverride(null);
+              } else {
+                setLocalOverride({ id: "default" });
+              }
+            }}
+            className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+          >
+            恢复默认
+          </button>
+        )}
+      </div>
+    </div>
+  );
 
   useEffect(() => {
     const el = containerRef.current;
@@ -411,6 +583,7 @@ export function EChartsCanvas({ option, title, note, isDynamic }: EChartsCanvasP
         forExport: true,
         exportTitle: displayTitle,
         exportSubtext: headerSubtext,
+        themePref: activeTheme,
       });
       tempChart.setOption(exportOpt, true);
       const dataUrl = tempChart.getDataURL({
@@ -457,6 +630,23 @@ export function EChartsCanvas({ option, title, note, isDynamic }: EChartsCanvasP
             )}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
+            <div ref={paletteRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setPaletteOpen((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                title="切换图表配色"
+                aria-label="切换图表配色"
+              >
+                <Palette className="h-3 w-3" />
+                <span
+                  className="h-2.5 w-2.5 rounded-full ring-1 ring-black/10"
+                  style={{ backgroundColor: activePalette.colors[0] }}
+                />
+                配色
+              </button>
+              {paletteOpen && renderPalettePopover(() => setPaletteOpen(false))}
+            </div>
             <button
               type="button"
               onClick={() => setEnlarged(true)}
@@ -508,6 +698,22 @@ export function EChartsCanvas({ option, title, note, isDynamic }: EChartsCanvasP
                 )}
               </div>
               <div className="flex shrink-0 items-center gap-2">
+                <div ref={modalPaletteRef} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setModalPaletteOpen((v) => !v)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    title="切换图表配色"
+                  >
+                    <Palette className="h-3.5 w-3.5" />
+                    <span
+                      className="h-2.5 w-2.5 rounded-full ring-1 ring-black/10"
+                      style={{ backgroundColor: activePalette.colors[0] }}
+                    />
+                    配色
+                  </button>
+                  {modalPaletteOpen && renderPalettePopover(() => setModalPaletteOpen(false))}
+                </div>
                 <button
                   type="button"
                   onClick={handleExportPng}

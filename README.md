@@ -23,7 +23,7 @@ MetricPilot-Agent 是一套从零构建的企业级智能数据分析与问数�
 - **我的常用报表与秒级零模型刷新**：支持将任意已生成的分析报表或「自主体检档案」收藏至侧边栏「我的常用报表」持久化保存；点击「刷新数据」直接跳过大模型与向量检索，经 `sqlglot` 二次安全校验后并发重跑全部卡片 SQL 并重算 KPI、ECharts 配置与**复查对比（本次 vs 上次刷新 KPI 涨跌及新增/消除异动）**，**0 次 LLM 调用**、实测 `0.07s ~ 0.63s` 完成全量刷新；ChatBI 问答与报表卡片共享前端零请求 11 种视图一键切换（自动 / 柱状 / 条形 / 折线 / 环形 / 漏斗 / 帕累托 / 堆叠 / 热力 / 散点 / 瀑布）。
 - **自动时间感知与内置时间工具**：每次对话自动向编排节点与 SQL Agent 注入当前系统日期/时间/星期，并内置 `get_current_time` 与 `resolve_relative_date_range` 工具，直接响应时间查询并精确锚定“上个月 / 本周 / 去年”等相对时间口径。
 - **人机协同追问（HITL）**：基于原生异步 `PostgresCheckpointSaver` 与 LangGraph `interrupt()` / `Command(resume=...)`，面对阻塞性歧义暂停并推送可点击选项卡片，用户确认后从断点续跑，且历史会话回放时自动标记已选择项。
-- **两层专业数据分析图表与受控 AI 动态兜底绘图**：Python 确定性函数完成缺失周期零填充、环比增速（MoM）、IQR/Z-Score 离群与帕累托集中度扫描、跨期维度归因以及诊断报告**数字忠实度核验（Fidelity Verifier）**；**Tier 1 确定性模板库**基于自然语言意图与数据形态自动路由并生成无重叠独立标题栏、多维两行 X 轴标签的专业分析师图表（热力图、四象限散点图含中位线分区、漏斗图、瀑布归因桥、帕累托 80/20 线、堆叠柱状/面积、水平条形 TopN、双轴与环形图）；**Tier 2 有界 AI 动态兜底引擎**针对模板外需求（雷达图、桑基图、旭日图、矩形树图、南丁格尔玫瑰图、箱线图、极坐标、单行核心 KPI 仪表盘）生成纯 JSON ECharts 配置并强制通过 **XSS/脚本拦截、series 白名单、桑基 DAG 环路检测与底层数值溯源核验**，遇到无 GeoJSON 地理底图或单值无意义图表时自动零额外模型调用优雅降级并附带透明说明。
+- **两层专业数据分析图表与受控 AI 动态兜底绘图**：Python 确定性函数完成缺失周期零填充、环比增速（MoM）、IQR/Z-Score 离群与帕累托集中度扫描、跨期维度归因以及诊断报告**数字忠实度核验（Fidelity Verifier）**；**Tier 1 确定性模板库**基于自然语言意图与数据形态自动路由并生成无重叠独立标题栏、多维两行 X 轴标签的专业分析师图表（热力图、四象限散点图含中位线分区、漏斗图、瀑布归因桥、帕累托 80/20 线、堆叠柱状/面积、水平条形 TopN、双轴与环形图）；**Tier 2 有界 AI 动态兜底引擎**针对模板外需求（雷达图、桑基图、旭日图、矩形树图、南丁格尔玫瑰图、箱线图、极坐标、单行核心 KPI 仪表盘）生成纯 JSON ECharts 配置并强制通过 **XSS/脚本拦截、series 白名单、桑基 DAG 环路检测与底层数值溯源核验**，遇到无 GeoJSON 地理底图或单值无意义图表时自动零额外模型调用优雅降级并附带透明说明。图表工具栏内置 **配色选择器**（7 套专业色板 + 自定义品牌主色取色器），支持单图切换与「设为全局默认」，并同步作用于放大视图与高清 PNG 导出。
 - **全屏数据中心与知识库在线编辑**：支持 **Excel（多 Sheet）/ CSV（UTF-8/GBK 自动探测）上传** 与 **外部 PostgreSQL / MySQL 只读直连**；支持**知识库在线编辑**（含内置数仓 `local_dw` 表字段物理类型校验与同步变更）、跨知识库字段主键隔离、以及失败上传任务保留目标知识库原子重试。
 - **多会话并发流式、轨迹自动收起与完整持久化**：前端支持多会话互不阻塞的并发 SSE 流式输出与按会话独立终止，智能体执行轨迹在流式运行期间实时展开并在完成后自动折叠收起（支持按阶段聚合与明细切换）；后端完整持久化 SQL、结果表（最多 200 行）、图表配置、工具执行轨迹（`agent` / 参数 / 返回值）、追问卡片、提示与错误信息，并支持会话删除。
 - **全链路容错与友好告警体系**：Embedding 服务异常或超时时自动降级为 PostgreSQL 关键词 `ILIKE` + `pg_trgm` 枚举检索（小/中库兜底全表加载）并在前端醒目提示；大模型 `401 / 402 / 403 / 429` 致命接口错误统一分类、立即早停并推送清晰中文告警（杜绝无效重试与占位兜底文案）；外部 PostgreSQL / MySQL 连接配置 10s 超时、连接/认证/权限/SSL/查询超时故障自动脱敏转为中文提示且零无效 SQL 重写；前端配备顶层 React `ErrorBoundary` 防白屏与长流 SSE 断连一键恢复（`重新拉取会话结果` / `重新提问`）。
@@ -192,7 +192,7 @@ metric-pilot/
 │   │   ├── reports/         # 全局筛选 AST 引擎、SKIP LOCKED 定时推送与重试引擎
 │   │   └── scripts/         # seed_demo、evaluate、eval_autonomous、eval_charts 与独立高可用 worker
 │   └── tests/               # 单元测试、流式/在线模型/ClickHouse/MSSQL/Python沙箱/OTel/无感续期/推送分享/安全闭环/RBAC/RLS/SSO/MCP/HA 测试 (214 cases)
-├── frontend/                # React 19 + TypeScript + Vite + Tailwind + ECharts (echarts/core) + Vitest (17 tests) + Playwright E2E (3 specs)
+├── frontend/                # React 19 + TypeScript + Vite + Tailwind + ECharts (echarts/core) + Vitest (21 tests) + Playwright E2E (3 specs)
 ├── docs/screenshots/        # README 系统效果展示截图
 ├── docker/                  # 单容器 pgvector/pg16 Compose 与扩展初始化 SQL
 ├── docker-compose.yml       # 一键全栈部署编排（PostgreSQL + Backend + Frontend Nginx）
