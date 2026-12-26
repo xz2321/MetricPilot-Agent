@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { adminUpdateUser, fetchAdminObservability } from "../lib/api";
 import type { ObservabilityDashboard } from "../types/api";
+import { AdminTracesPanel } from "./AdminTracesPanel";
 
 interface AdminObservabilityTabProps {
   onError: (msg: string | null) => void;
@@ -30,6 +31,7 @@ export function AdminObservabilityTab({
   onNotice,
 }: AdminObservabilityTabProps) {
   const [days, setDays] = useState(7);
+  const [subTab, setSubTab] = useState<"metrics" | "traces">("metrics");
   const [data, setData] = useState<ObservabilityDashboard | null>(null);
   const [loading, setLoading] = useState(false);
   const [quotaDrafts, setQuotaDrafts] = useState<Record<string, string>>({});
@@ -99,6 +101,30 @@ export function AdminObservabilityTab({
     });
   };
 
+  if (subTab === "traces") {
+    return (
+      <div className="space-y-4">
+        <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+          <button
+            type="button"
+            onClick={() => setSubTab("metrics")}
+            className="rounded-md px-3 py-1 text-xs font-medium text-slate-600 hover:text-slate-900"
+          >
+            成本与监控
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab("traces")}
+            className="rounded-md bg-white px-3 py-1 text-xs font-medium text-indigo-700 shadow-2xs"
+          >
+            链路追踪 (OTel)
+          </button>
+        </div>
+        <AdminTracesPanel />
+      </div>
+    );
+  }
+
   if (loading && !data) {
     return (
       <div className="flex items-center justify-center py-12 text-xs text-slate-400">
@@ -117,19 +143,37 @@ export function AdminObservabilityTab({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-1">
-          {[7, 14, 30].map((d) => (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-1">
             <button
-              key={d}
               type="button"
-              onClick={() => setDays(d)}
-              className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
-                days === d ? "bg-white text-indigo-700 shadow-2xs" : "text-slate-600"
-              }`}
+              onClick={() => setSubTab("metrics")}
+              className="rounded-md bg-white px-3 py-1 text-xs font-medium text-indigo-700 shadow-2xs"
             >
-              近 {d} 天
+              成本与监控
             </button>
-          ))}
+            <button
+              type="button"
+              onClick={() => setSubTab("traces")}
+              className="rounded-md px-3 py-1 text-xs font-medium text-slate-600 hover:text-slate-900"
+            >
+              链路追踪 (OTel)
+            </button>
+          </div>
+          <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+            {[7, 14, 30].map((d) => (
+              <button
+                key={d}
+                type="button"
+                onClick={() => setDays(d)}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                  days === d ? "bg-white text-indigo-700 shadow-2xs" : "text-slate-600"
+                }`}
+              >
+                近 {d} 天
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

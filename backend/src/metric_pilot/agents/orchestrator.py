@@ -27,6 +27,10 @@ from metric_pilot.agents.orchestrator_prompts import (
     build_supervisor_human,
     build_synthesizer_human,
 )
+from metric_pilot.agents.python_agent import (
+    needs_python_modeling,
+    run_python_analysis_agent,
+)
 from metric_pilot.agents.report_agent import run_report_pipeline
 from metric_pilot.agents.sql_agent import _extract_text, _parse_json_object, sql_agent_graph
 from metric_pilot.agents.state import SqlAgentContext, SqlAgentState
@@ -38,11 +42,12 @@ from metric_pilot.agents.streaming import (
 from metric_pilot.analytics.charts import detect_custom_chart_request
 from metric_pilot.config.errors import reraise_if_fatal_llm_error
 from metric_pilot.config.logging import get_logger
-from metric_pilot.config.settings import Settings
+from metric_pilot.config.settings import Settings, get_settings
 from metric_pilot.datasources.external_db import resolve_query_executor
 from metric_pilot.db.engine import DatabaseManager
 from metric_pilot.db.repositories import MetadataRepository
 from metric_pilot.mcp.client import McpClientManager, McpServerConfig
+from metric_pilot.observability.tracing import traced_span
 from metric_pilot.retrieval.embeddings import EmbeddingProvider
 from metric_pilot.retrieval.retriever import PgHybridRetriever
 from metric_pilot.security.data_policy import PolicyEnforcedQueryExecutor, load_user_kb_policies
@@ -199,55 +204,59 @@ def make_sql_runner(
                 "truncated": False,
                 "sql": "",
             }
-            async for evt in sql_agent_graph.astream(
-                input=sql_state, context=sql_ctx, stream_mode="custom"
+            with traced_span(
+                "agent.sql_runner",
+                attributes={"mp.agent": "sql_agent", "mp.sub_query": sub_query[:120]},
             ):
-                if not isinstance(evt, dict):
-                    continue
-                etype = evt.get("type")
-                if etype == "step":
-                    step_evt: dict[str, Any] = {
-                        "type": "agent_step",
-                        "agent": "sql_agent",
-                        "sub_query": sub_query,
-                        "step": evt.get("step"),
-                        "status": evt.get("status"),
-                    }
-                    if evt.get("model_tier"):
-                        step_evt["model_tier"] = evt["model_tier"]
-                    if evt.get("intent"):
-                        step_evt["intent"] = evt["intent"]
-                    stream_writer(step_evt)
-                elif etype == "sql":
-                    collected["sql"] = evt.get("sql", "")
-                    collected["explanation"] = evt.get("explanation", "")
-                    stream_writer({**evt, "agent": "sql_agent", "sub_query": sub_query})
-                elif etype == "result":
-                    collected["columns"] = evt.get("columns", [])
-                    collected["rows"] = evt.get("rows", [])
-                    collected["row_count"] = evt.get("row_count", 0)
-                    collected["truncated"] = evt.get("truncated", False)
-                    collected["sql"] = evt.get("sql", collected["sql"])
-                    stream_writer({**evt, "agent": "sql_agent", "sub_query": sub_query})
-                elif etype in {"notice", "error"}:
-                    if etype == "notice":
-                        if evt.get("kind") != "embedding_degraded":
-                            collected["notice"] = evt.get("message", "")
-                        if evt.get("suggested_alternatives"):
-                            collected["suggested_alternatives"] = list(
-                                evt["suggested_alternatives"]
-                            )
-                        if evt.get("missing_concepts"):
-                            collected["missing_concepts"] = list(
-                                evt["missing_concepts"]
-                            )
-                        if evt.get("suggested_kbs"):
-                            collected["suggested_kbs"] = list(evt["suggested_kbs"])
-                        if evt.get("can_upload_data"):
-                            collected["can_upload_data"] = True
-                    else:
-                        collected["error"] = evt.get("message", "")
-                    stream_writer({**evt, "agent": "sql_agent", "sub_query": sub_query})
+                async for evt in sql_agent_graph.astream(
+                    input=sql_state, context=sql_ctx, stream_mode="custom"
+                ):
+                    if not isinstance(evt, dict):
+                        continue
+                    etype = evt.get("type")
+                    if etype == "step":
+                        step_evt: dict[str, Any] = {
+                            "type": "agent_step",
+                            "agent": "sql_agent",
+                            "sub_query": sub_query,
+                            "step": evt.get("step"),
+                            "status": evt.get("status"),
+                        }
+                        if evt.get("model_tier"):
+                            step_evt["model_tier"] = evt["model_tier"]
+                        if evt.get("intent"):
+                            step_evt["intent"] = evt["intent"]
+                        stream_writer(step_evt)
+                    elif etype == "sql":
+                        collected["sql"] = evt.get("sql", "")
+                        collected["explanation"] = evt.get("explanation", "")
+                        stream_writer({**evt, "agent": "sql_agent", "sub_query": sub_query})
+                    elif etype == "result":
+                        collected["columns"] = evt.get("columns", [])
+                        collected["rows"] = evt.get("rows", [])
+                        collected["row_count"] = evt.get("row_count", 0)
+                        collected["truncated"] = evt.get("truncated", False)
+                        collected["sql"] = evt.get("sql", collected["sql"])
+                        stream_writer({**evt, "agent": "sql_agent", "sub_query": sub_query})
+                    elif etype in {"notice", "error"}:
+                        if etype == "notice":
+                            if evt.get("kind") != "embedding_degraded":
+                                collected["notice"] = evt.get("message", "")
+                            if evt.get("suggested_alternatives"):
+                                collected["suggested_alternatives"] = list(
+                                    evt["suggested_alternatives"]
+                                )
+                            if evt.get("missing_concepts"):
+                                collected["missing_concepts"] = list(
+                                    evt["missing_concepts"]
+                                )
+                            if evt.get("suggested_kbs"):
+                                collected["suggested_kbs"] = list(evt["suggested_kbs"])
+                            if evt.get("can_upload_data"):
+                                collected["can_upload_data"] = True
+                        else:
+                            collected["error"] = evt.get("message", "")
+                        stream_writer({**evt, "agent": "sql_agent", "sub_query": sub_query})
             return collected
 
     return _run_sub_query
@@ -304,36 +313,37 @@ async def supervisor_route(
         }
 
     llm = runtime.context.get("fast_llm") or runtime.context["llm"]
-    try:
-        response = await llm.ainvoke(
-            [
-                SystemMessage(content=SUPERVISOR_SYSTEM),
-                HumanMessage(
-                    content=build_supervisor_human(
-                        query=query,
-                        kb_name=kb_name,
-                        catalog_summary=state.get("catalog_summary", ""),
-                        history=list(state.get("conversation_history") or []),
-                        enabled_mcp_tools=enabled_mcp,
-                        allow_clarification=allow_clarification,
-                        clarification_round=clarification_round,
-                        report_mode=report_mode,
-                    )
-                ),
-            ]
-        )
-        decision = SupervisorDecision.model_validate(
-            _parse_json_object(_extract_text(response.content))
-        )
-    except Exception as exc:
-        reraise_if_fatal_llm_error(exc)
-        logger.warning("supervisor_route_fallback", error=str(exc))
-        decision = SupervisorDecision(
-            intent="report_generation" if report_mode else "data_query",
-            rewritten_query=query,
-            ambiguity_level="clear",
-            sub_queries=[query],
-        )
+    with traced_span("agent.supervisor", attributes={"mp.agent": "supervisor"}):
+        try:
+            response = await llm.ainvoke(
+                [
+                    SystemMessage(content=SUPERVISOR_SYSTEM),
+                    HumanMessage(
+                        content=build_supervisor_human(
+                            query=query,
+                            kb_name=kb_name,
+                            catalog_summary=state.get("catalog_summary", ""),
+                            history=list(state.get("conversation_history") or []),
+                            enabled_mcp_tools=enabled_mcp,
+                            allow_clarification=allow_clarification,
+                            clarification_round=clarification_round,
+                            report_mode=report_mode,
+                        )
+                    ),
+                ]
+            )
+            decision = SupervisorDecision.model_validate(
+                _parse_json_object(_extract_text(response.content))
+            )
+        except Exception as exc:
+            reraise_if_fatal_llm_error(exc)
+            logger.warning("supervisor_route_fallback", error=str(exc))
+            decision = SupervisorDecision(
+                intent="report_generation" if report_mode else "data_query",
+                rewritten_query=query,
+                ambiguity_level="clear",
+                sub_queries=[query],
+            )
 
     intent = decision.intent
     rewritten = decision.rewritten_query.strip() or query
@@ -891,16 +901,38 @@ async def run_specialists_node(
 async def analyze_and_viz_node(
     state: OrchestratorState, runtime: Runtime[OrchestratorContext]
 ) -> dict[str, Any]:
-    """Run deterministic statistical & ECharts analysis over collected SQL results."""
+    """Run deterministic statistical & ECharts analysis plus optional Python sandbox modeling."""
     sql_results = list(state.get("sql_results") or [])
     if not sql_results:
         return {"analytics_summary": {}, "chart_spec": {}}
     query = state.get("rewritten_query") or state["query"]
     raw_query = state.get("query", "")
     chart_llm = runtime.context.get("fast_llm") or runtime.context.get("llm")
-    return await run_analysis_and_viz_async(
-        query, sql_results, raw_query=raw_query, llm=chart_llm, stream_writer=runtime.stream_writer
-    )
+    with traced_span("agent.analyze_and_viz", attributes={"mp.agent": "viz_agent"}):
+        analysis_out = await run_analysis_and_viz_async(
+            query, sql_results, raw_query=raw_query, llm=chart_llm, stream_writer=runtime.stream_writer
+        )
+        summary = dict(analysis_out.get("analytics_summary") or {})
+        chart_spec = analysis_out.get("chart_spec") or {}
+        has_rows = any(r.get("rows") for r in sql_results)
+        settings = get_settings()
+        if (
+            getattr(settings, "python_sandbox_enabled", True)
+            and has_rows
+            and needs_python_modeling(f"{raw_query} {query}")
+        ):
+            py_out = await run_python_analysis_agent(
+                raw_query or query,
+                sql_results,
+                runtime.context["llm"],
+                runtime.stream_writer,
+                timeout_seconds=int(getattr(settings, "python_sandbox_timeout_seconds", 8)),
+            )
+            if py_out.get("python_analysis"):
+                summary["python_analysis"] = py_out["python_analysis"]
+            if py_out.get("chart_spec"):
+                chart_spec = py_out["chart_spec"]
+        return {"analytics_summary": summary, "chart_spec": chart_spec}
 
 
 async def synthesize_node(
@@ -1015,14 +1047,16 @@ async def report_node(
     state: OrchestratorState, runtime: Runtime[OrchestratorContext]
 ) -> dict[str, Any]:
     """Generate a multi-card executive report dashboard with parallel SQL & deterministic viz."""
-    return await run_report_pipeline(state, runtime)
+    with traced_span("agent.report", attributes={"mp.agent": "report_agent"}):
+        return await run_report_pipeline(state, runtime)
 
 
 async def autonomous_node(
     state: OrchestratorState, runtime: Runtime[OrchestratorContext]
 ) -> dict[str, Any]:
     """Run autonomous multi-stage data exploration, hypothesis testing, and diagnosis."""
-    return await run_autonomous_diagnosis(state, runtime)
+    with traced_span("agent.autonomous", attributes={"mp.agent": "autonomous_agent"}):
+        return await run_autonomous_diagnosis(state, runtime)
 
 
 def _route_after_supervisor(state: OrchestratorState) -> str:

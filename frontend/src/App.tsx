@@ -541,6 +541,11 @@ export default function App() {
             payload.lineage && typeof payload.lineage === "object"
               ? (payload.lineage as ChatMessage["lineage"])
               : undefined,
+          traceId:
+            typeof payload.trace_id === "string" ? payload.trace_id : undefined,
+          pythonRuns: Array.isArray(payload.python_runs)
+            ? (payload.python_runs as ChatMessage["pythonRuns"])
+            : undefined,
           usage:
             payload.usage && typeof payload.usage === "object"
               ? (payload.usage as ChatMessage["usage"])

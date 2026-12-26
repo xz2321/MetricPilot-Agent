@@ -35,6 +35,7 @@ from metric_pilot.ingestion.job_runner import IngestionJobRunner
 from metric_pilot.mcp.client import McpClientManager
 from metric_pilot.mcp.server import configure_mcp_runtime, create_mcp_server
 from metric_pilot.observability.metrics import metrics_registry
+from metric_pilot.observability.tracing import init_tracing
 from metric_pilot.reports.scheduler import ReportSubscriptionScheduler
 from metric_pilot.retrieval.embeddings import create_embedding_provider
 from metric_pilot.security.auth import token_blacklist
@@ -75,6 +76,7 @@ def create_app() -> FastAPI:
     async def lifespan(app: FastAPI):
         settings = get_settings()
         configure_logging()
+        init_tracing(settings)
         enforce_production_security(settings)
         auth_rate_limiter.configure_redis(settings.redis_url)
         token_blacklist.configure_redis(settings.redis_url)

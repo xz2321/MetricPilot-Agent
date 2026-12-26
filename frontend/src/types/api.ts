@@ -350,6 +350,49 @@ export interface SuggestedKbItem {
   matched_items?: string[];
 }
 
+export interface PythonRunItem {
+  code: string;
+  explanation?: string;
+  stdout: string;
+  summary: Record<string, unknown>;
+  elapsed_ms: number;
+  status: "ok" | "error";
+  error?: string | null;
+}
+
+export interface TraceSpanItem {
+  span_id: string;
+  parent_span_id: string;
+  name: string;
+  agent: string;
+  start_offset_ms: number;
+  duration_ms: number;
+  status: "ok" | "error";
+  status_message?: string;
+  attributes: Record<string, string | number | boolean>;
+}
+
+export interface TraceSummaryItem {
+  trace_id: string;
+  root_name: string;
+  started_at: string;
+  total_duration_ms: number;
+  status: "ok" | "error";
+  span_count: number;
+  user: string;
+  kb_id: string;
+  mode: string;
+  query_preview: string;
+  spans: TraceSpanItem[];
+}
+
+export interface AdminTracesResponse {
+  otel_enabled: boolean;
+  otlp_configured: boolean;
+  service_name: string;
+  traces: TraceSummaryItem[];
+}
+
 export interface LineageMeta {
   kb_name: string;
   dialect: string;
@@ -357,6 +400,7 @@ export interface LineageMeta {
   sql_count: number;
   rls_applied: boolean;
   masking_applied: boolean;
+  trace_id?: string;
 }
 
 export type SseEvent =
@@ -374,11 +418,12 @@ export type SseEvent =
   | { type: "report_anomalies"; report_id: string; anomalies: string[] }
   | { type: "report_summary_delta"; report_id: string; delta: string }
   | { type: "report_complete"; report_id: string; executive_summary: string; key_findings?: string[]; recommendations?: string[]; anomalies?: string[]; hypotheses?: DiagnosticHypothesis[]; action_items?: DiagnosticActionItem[]; verification_stats?: VerificationStats; reflection_count?: number; follow_up_suggestions?: string[] }
+  | { type: "python_code"; code: string; explanation?: string; stdout: string; summary: Record<string, unknown>; elapsed_ms: number; status: "ok" | "error"; error?: string | null }
   | { type: "answer_delta"; delta: string }
   | { type: "answer"; message: string; follow_up_suggestions?: string[] }
   | { type: "notice"; message: string; missing_concepts?: string[]; suggested_alternatives?: string[]; suggested_kbs?: SuggestedKbItem[]; can_upload_data?: boolean; original_query?: string }
   | { type: "error"; message: string }
-  | { type: "done"; session_id?: string; message_id?: string; elapsed_ms?: number; usage?: TokenUsageSummary; cache_hit?: boolean; lineage?: LineageMeta };
+  | { type: "done"; session_id?: string; message_id?: string; elapsed_ms?: number; usage?: TokenUsageSummary; cache_hit?: boolean; lineage?: LineageMeta; trace_id?: string };
 
 export interface ReportKpiItem {
   key: string;
@@ -532,6 +577,8 @@ export interface ChatMessage {
   usage?: TokenUsageSummary;
   cacheHit?: boolean;
   lineage?: LineageMeta;
+  traceId?: string;
+  pythonRuns?: PythonRunItem[];
   feedbackRating?: "up" | "down";
   feedback?: MessageFeedbackState | null;
 }

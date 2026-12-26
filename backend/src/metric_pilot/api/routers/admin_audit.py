@@ -7,13 +7,15 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, desc, func, or_, select
 
-from metric_pilot.api.dependencies import get_db_manager, require_admin
+from metric_pilot.api.dependencies import get_app_settings, get_db_manager, require_admin
+from metric_pilot.config.settings import Settings
 from metric_pilot.db.engine import DatabaseManager
 from metric_pilot.db.models import (
     AdminAuditLogModel,
     MessageModel,
     QueryAuditLogModel,
 )
+from metric_pilot.observability.tracing import trace_ring_store
 from metric_pilot.security.admin_audit import record_admin_audit
 from metric_pilot.security.auth import CurrentUser
 
@@ -159,6 +161,7 @@ async def batch_delete_audit_logs(
     return {"status": "ok", "deleted_count": deleted}
 
 
+
 @admin_audit_router.delete("/audit-logs")
 async def clear_audit_logs(
     admin: Annotated[CurrentUser, Depends(require_admin)],
@@ -178,6 +181,7 @@ async def clear_audit_logs(
                 detail={"deleted_count": deleted},
             )
     return {"status": "ok", "deleted_count": deleted}
+
 
 
 @admin_audit_router.get("/audit-logs/{log_id}")
@@ -371,6 +375,7 @@ async def batch_delete_admin_audit_logs(
     return {"status": "ok", "deleted_count": deleted}
 
 
+
 @admin_audit_router.delete("/admin-audit-logs")
 async def clear_admin_audit_logs(
     admin: Annotated[CurrentUser, Depends(require_admin)],
@@ -384,4 +389,30 @@ async def clear_admin_audit_logs(
             deleted = int(getattr(res, "rowcount", 0) or 0)
     return {"status": "ok", "deleted_count": deleted}
 
+@admin_audit_router.get("/traces")
+async def list_admin_traces(
+    admin: Annotated[CurrentUser, Depends(require_admin)],
+    settings: Annotated[Settings, Depends(get_app_settings)],
+    limit: int = Query(default=30, ge=1, le=100),
+) -> dict[str, Any]:
+    """List recent OpenTelemetry multi-agent request traces from the ring buffer."""
+    del admin
+    return {
+        "otel_enabled": bool(getattr(settings, "otel_enabled", True)),
+        "otlp_configured": bool((getattr(settings, "otel_exporter_otlp_endpoint", "") or "").strip()),
+        "service_name": str(getattr(settings, "otel_service_name", "metric-pilot") or "metric-pilot"),
+        "traces": trace_ring_store.list_traces(limit=limit),
+    }
 
+
+@admin_audit_router.get("/traces/{trace_id}")
+async def get_admin_trace_detail(
+    trace_id: str,
+    admin: Annotated[CurrentUser, Depends(require_admin)],
+) -> dict[str, Any]:
+    """Return a single OpenTelemetry trace with full span waterfall."""
+    del admin
+    trace_obj = trace_ring_store.get_trace(trace_id)
+    if trace_obj is None:
+        raise HTTPException(status_code=404, detail="未找到对应链路记录（可能已被环形缓冲淘汰）")
+    return trace_obj

@@ -255,6 +255,61 @@ async function installApiMocks(page: Page) {
         },
       });
     }
+    if (path === "/api/admin/traces") {
+      return route.fulfill({
+        json: {
+          otel_enabled: true,
+          otlp_configured: false,
+          service_name: "metric-pilot",
+          traces: [
+            {
+              trace_id: "0123456789abcdef0123456789abcdef",
+              root_name: "chat.stream",
+              started_at: new Date().toISOString(),
+              total_duration_ms: 420.5,
+              status: "ok",
+              span_count: 3,
+              user: "admin",
+              kb_id: "retail_demo",
+              mode: "auto",
+              query_preview: "预测未来3个月GMV",
+              spans: [
+                {
+                  span_id: "1111111111111111",
+                  parent_span_id: "",
+                  name: "chat.stream",
+                  agent: "api",
+                  start_offset_ms: 0,
+                  duration_ms: 420.5,
+                  status: "ok",
+                  attributes: { "mp.agent": "api" },
+                },
+                {
+                  span_id: "2222222222222222",
+                  parent_span_id: "1111111111111111",
+                  name: "agent.supervisor",
+                  agent: "supervisor",
+                  start_offset_ms: 5,
+                  duration_ms: 120,
+                  status: "ok",
+                  attributes: { "mp.agent": "supervisor" },
+                },
+                {
+                  span_id: "3333333333333333",
+                  parent_span_id: "1111111111111111",
+                  name: "agent.python_sandbox",
+                  agent: "python_sandbox",
+                  start_offset_ms: 130,
+                  duration_ms: 280,
+                  status: "ok",
+                  attributes: { "mp.agent": "python_sandbox" },
+                },
+              ],
+            },
+          ],
+        },
+      });
+    }
     if (path === "/api/admin/llm-configs") {
       return route.fulfill({
         json: {
@@ -405,6 +460,10 @@ test.describe("MetricPilot E2E smoke tests", () => {
     for (const label of tabs) {
       await page.getByRole("button", { name: new RegExp(label) }).first().click();
       await page.waitForTimeout(150);
+      if (label === "成本与监控") {
+        await page.getByRole("button", { name: "链路追踪 (OTel)" }).click();
+        await expect(page.getByText("agent.python_sandbox").first()).toBeVisible();
+      }
     }
     await expect(page.getByText("deepseek-v4-pro")).toBeVisible();
     expect(errors).toEqual([]);

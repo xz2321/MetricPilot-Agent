@@ -3,7 +3,10 @@ import {
   AlertTriangle,
   Bot,
   Check,
+  ChevronDown,
+  ChevronUp,
   Clock,
+  Code2,
   Copy,
   Database,
   FileSpreadsheet,
@@ -57,6 +60,8 @@ export function MessageItem({
   const [recovering, setRecovering] = useState(false);
   const [recoverHint, setRecoverHint] = useState("");
   const [copiedMd, setCopiedMd] = useState(false);
+  const [copiedTrace, setCopiedTrace] = useState(false);
+  const [openPyIdx, setOpenPyIdx] = useState<number | null>(null);
   const [feedbackRating, setFeedbackRating] = useState<"up" | "down" | null>(
     message.feedback?.rating ?? message.feedbackRating ?? null
   );
@@ -323,6 +328,103 @@ export function MessageItem({
           </div>
         )}
 
+        {message.pythonRuns && message.pythonRuns.length > 0 && (
+          <div className="space-y-2">
+            {message.pythonRuns.map((run, idx) => {
+              const isOpen = openPyIdx === idx;
+              const summaryEntries = Object.entries(run.summary || {}).slice(0, 8);
+              return (
+                <div
+                  key={idx}
+                  className="overflow-hidden rounded-xl border border-violet-200 bg-violet-50/40 shadow-2xs"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setOpenPyIdx(isOpen ? null : idx)}
+                    className="flex w-full flex-wrap items-center justify-between gap-2 px-3 py-2 text-left text-xs transition hover:bg-violet-50"
+                  >
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-violet-900">
+                      <Code2 className="h-3.5 w-3.5 text-violet-600" />
+                      Python 沙箱建模代码与计算结果
+                      <span
+                        className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                          run.status === "ok"
+                            ? "bg-emerald-100 text-emerald-700"
+                            : "bg-rose-100 text-rose-700"
+                        }`}
+                      >
+                        {run.status === "ok" ? "执行成功" : "执行异常"}
+                      </span>
+                      <span className="font-mono text-[10px] font-normal text-violet-600">
+                        {run.elapsed_ms}ms
+                      </span>
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-[11px] text-violet-700">
+                      {isOpen ? (
+                        <>
+                          收起代码 <ChevronUp className="h-3.5 w-3.5" />
+                        </>
+                      ) : (
+                        <>
+                          展开代码与输出 <ChevronDown className="h-3.5 w-3.5" />
+                        </>
+                      )}
+                    </span>
+                  </button>
+                  {run.explanation && (
+                    <div className="border-t border-violet-100 px-3 py-1.5 text-[11px] text-slate-600">
+                      {run.explanation}
+                    </div>
+                  )}
+                  {summaryEntries.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 border-t border-violet-100 px-3 py-2">
+                      {summaryEntries.map(([k, v]) => (
+                        <span
+                          key={k}
+                          className="rounded-md bg-white px-2 py-0.5 font-mono text-[10px] text-slate-700 ring-1 ring-violet-200/80"
+                        >
+                          {k}: {typeof v === "object" ? JSON.stringify(v) : String(v)}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {run.error && (
+                    <div className="border-t border-rose-200 bg-rose-50 px-3 py-2 font-mono text-[11px] text-rose-700">
+                      {run.error}
+                    </div>
+                  )}
+                  {isOpen && (
+                    <div className="space-y-2 border-t border-violet-100 bg-slate-900 p-3">
+                      <div className="flex items-center justify-between text-[10px] text-slate-400">
+                        <span>隔离沙箱 · 仅允许 numpy / math / statistics</span>
+                        <button
+                          type="button"
+                          onClick={() => void navigator.clipboard.writeText(run.code)}
+                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-slate-300 hover:bg-slate-800"
+                        >
+                          <Copy className="h-3 w-3" />
+                          复制代码
+                        </button>
+                      </div>
+                      <pre className="max-h-64 overflow-auto font-mono text-[11px] leading-relaxed text-emerald-300">
+                        {run.code}
+                      </pre>
+                      {run.stdout && (
+                        <div className="rounded border border-slate-700 bg-slate-950 p-2">
+                          <div className="mb-1 text-[10px] text-slate-400">标准输出 (stdout)</div>
+                          <pre className="max-h-32 overflow-auto font-mono text-[10px] text-slate-200">
+                            {run.stdout}
+                          </pre>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
         {message.lineage && !message.streaming && !message.error && (
           <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-200/80 bg-slate-50/80 px-2.5 py-1.5 text-[10px] text-slate-600">
             <span className="inline-flex items-center gap-1 font-medium text-slate-500">
@@ -354,6 +456,28 @@ export function MessageItem({
                 <ShieldCheck className="h-3 w-3" />
                 敏感字段已脱敏
               </span>
+            )}
+            {(message.lineage.trace_id || message.traceId) && (
+              <button
+                type="button"
+                onClick={() => {
+                  const tid = message.lineage?.trace_id || message.traceId || "";
+                  if (!tid) return;
+                  void navigator.clipboard.writeText(tid).then(() => {
+                    setCopiedTrace(true);
+                    window.setTimeout(() => setCopiedTrace(false), 1500);
+                  });
+                }}
+                className="inline-flex items-center gap-1 rounded bg-white px-1.5 py-0.5 font-mono text-slate-500 ring-1 ring-slate-200 hover:border-indigo-300 hover:text-indigo-700"
+                title={`点击复制完整 OpenTelemetry Trace ID：${message.lineage.trace_id || message.traceId}`}
+              >
+                {copiedTrace ? (
+                  <Check className="h-2.5 w-2.5 text-emerald-600" />
+                ) : (
+                  <Copy className="h-2.5 w-2.5" />
+                )}
+                Trace: {(message.lineage.trace_id || message.traceId || "").slice(0, 8)}
+              </button>
             )}
           </div>
         )}

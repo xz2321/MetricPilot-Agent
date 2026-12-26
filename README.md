@@ -47,6 +47,8 @@ MetricPilot-Agent 是一套从零构建的企业级智能数据分析与问数�
 - **全场景流式输出、快捷导出与 ECharts 按需瘦身**：将 `stream_json_field` 共享流式引擎接入普通对话、**一句话报表**与 **AI 自主体检**（`report_summary_delta`）；单轮明细表支持一键导出 **CSV / Excel（`.xls`）**，回答卡片支持一键 **复制 Markdown**；ECharts 切换为 `echarts/core` 按需引入，图表包体积从 `1,036.33 kB`（gzip `343.42 kB`）降至 **`798.58 kB`（gzip `264.66 kB`，瘦身 `22.9%`）**。
 - **口径血缘条、知识库配置迁移与 ER 关系图**：问答与报表底部自动展示 **口径来源/可信度条**（知识库、方言、引用表、SQL 条数、RLS 行级过滤与脱敏生效标识）；知识库支持 **JSON 配置包导出/导入**（含表列描述、同义词、指标与经 `sqlglot` 校验的黄金 SQL）；数据中心编辑器内置纯 SVG 交互式 **实体关系图（ER 图）** 可视化外键关联。
 - **生产安全基线与运维闭环**：新增 `startup_guard.py` 在 `APP_ENV=production` 启动时强制拦截弱 `JWT_SECRET_KEY` / `APP_SECRET_KEY` / 默认弱口令与通配符 CORS；JWT 携带 `jti` 并新增 `POST /api/auth/logout` 黑名单注销与 `POST /api/auth/refresh` 无感轮换（支持 Redis HA 同步）；临时上传文件支持按 `UPLOAD_RETENTION_HOURS`（默认 `72h`）自动清理。
+- **受控 Python 沙箱高级建模（Code Interpreter）**：面向预测、线性回归、皮尔逊相关性、K-Means 聚类、RFM 分群与 Welch A/B 显著性检验（`python_sandbox.py` + `python_agent.py`），通过 **AST 导入白名单 + 双下划线/危险函数拦截 + 无密钥隔离子进程 + 超时强杀** 安全执行 `numpy`/`math`/`statistics` 代码（预注入 `linear_forecast` / `pearson_corr` / `kmeans_cluster` / `welch_ttest`），自动失败重试 1 次并将校验后的动态预测曲线、结果表与可折叠代码卡片回传前端。
+- **OpenTelemetry 分布式链路追踪与瀑布图**：接入标准 OTel SDK（`observability/tracing.py`），为 `chat.stream`、Supervisor、SQL 检索/生成/执行、Python 沙箱、报表与自主体检打满父子 Span 埋点；支持可选 `OTEL_EXPORTER_OTLP_ENDPOINT` 对接 Jaeger / Langfuse，同时内置线程安全 RingBuffer 与后台 **「成本与监控 → 链路追踪 (OTel)」** 交互式瀑布耗时图，回答血缘条附带可复制 `Trace ID`。
 
 ---
 
@@ -189,7 +191,7 @@ metric-pilot/
 │   │   ├── observability/   # LLM Token 计费回调、每日配额追踪与线程安全 Prometheus 指标注册表
 │   │   ├── reports/         # 全局筛选 AST 引擎、SKIP LOCKED 定时推送与重试引擎
 │   │   └── scripts/         # seed_demo、evaluate、eval_autonomous、eval_charts 与独立高可用 worker
-│   └── tests/               # 单元测试、流式/在线模型/ClickHouse/MSSQL/安全闭环/RBAC/RLS/SSO/MCP/HA 测试 (201 cases)
+│   └── tests/               # 单元测试、流式/在线模型/ClickHouse/MSSQL/Python沙箱/OTel/安全闭环/RBAC/RLS/SSO/MCP/HA 测试 (207 cases)
 ├── frontend/                # React 19 + TypeScript + Vite + Tailwind + ECharts (echarts/core) + Vitest (11 tests) + Playwright E2E (3 specs)
 ├── docs/screenshots/        # README 系统效果展示截图
 ├── docker/                  # 单容器 pgvector/pg16 Compose 与扩展初始化 SQL
@@ -303,7 +305,7 @@ uv run python -m metric_pilot.scripts.eval_charts --base-url http://127.0.0.1:80
 uv run python -m metric_pilot.scripts.evaluate --in-process --embedding-provider deterministic --ids agg_total_gmv_orders hitl_vague_request refusal_logistics
 ```
 
-> **150 题全链路实测基准**（`retail_demo`，DeepSeek + Qwen `text-embedding-v4`，全量 150 题端到端实测）：综合通过率 **99.3%（149/150）**，SQL 执行成功率 **100%**，结果集精确匹配率 **99.0%**，图表 / 归因 / HITL 追问 / 时间工具 / 拒答 / 时间越界 / 部分交付准确率均 **100%**；**14/15 大类达 100%**，P50 中位耗时 **4.32s**，并配套 **201 条后端 pytest**、**11 条前端 Vitest** 与 **3 条 Playwright E2E** 冒烟测试。
+> **150 题全链路实测基准**（`retail_demo`，DeepSeek + Qwen `text-embedding-v4`，全量 150 题端到端实测）：综合通过率 **99.3%（149/150）**，SQL 执行成功率 **100%**，结果集精确匹配率 **99.0%**，图表 / 归因 / HITL 追问 / 时间工具 / 拒答 / 时间越界 / 部分交付准确率均 **100%**；**14/15 大类达 100%**，P50 中位耗时 **4.32s**，并配套 **207 条后端 pytest**、**11 条前端 Vitest** 与 **3 条 Playwright E2E** 冒烟测试。
 > **AI 自主经营体检评测基准**（`evals/autonomous_benchmark.json`，3 大端到端场景实测，强制校验 `checked_numbers > 0` 防兜底假满分）：综合通过率 **100%（3/3）**，埋点异常召回均值 **91.7%**，24/24 张自主取数与多跳反思卡片 SQL 执行成功率 **100%**，报告数字防幻觉忠实度平均 **99.0%**（`282/285`，最高 `100%`）。
 > **专业图表与动态兜底评测基准**（`evals/charts_benchmark.json`，12 题端到端实测）：综合通过率 **100%（12/12）**——Tier 1 确定性专业模板（热力/散点/漏斗/帕累托/堆叠/水平条形）**6/6（100%）**，Tier 2 有界动态绘图（雷达/桑基/玫瑰/单行仪表盘）安全与数值溯源校验 **4/4（100%）**，Tier 3 缺失 GeoJSON/单值防误绘优雅降级 **2/2（100%）**，P50 中位耗时 **4.41s**。
 > **三套独立评测合计**：**164 / 165（99.4%）**。

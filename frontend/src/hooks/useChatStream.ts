@@ -214,6 +214,24 @@ export function applyChatSseEvent(
     };
   }
 
+  if (evt.type === "python_code") {
+    return {
+      ...msg,
+      pythonRuns: [
+        ...(msg.pythonRuns || []),
+        {
+          code: evt.code,
+          explanation: evt.explanation,
+          stdout: evt.stdout,
+          summary: evt.summary || {},
+          elapsed_ms: evt.elapsed_ms,
+          status: evt.status,
+          error: evt.error,
+        },
+      ],
+    };
+  }
+
   if (evt.type === "answer_delta") {
     return { ...msg, content: (msg.content || "") + evt.delta };
   }
@@ -259,6 +277,7 @@ export function applyChatSseEvent(
       usage: evt.usage && evt.usage.total_tokens > 0 ? evt.usage : msg.usage,
       cacheHit: Boolean(evt.cache_hit) || msg.cacheHit,
       lineage: evt.lineage || msg.lineage,
+      traceId: evt.trace_id || msg.traceId,
       steps: finalizeSteps(msg.steps, msg.error ? "error" : "done"),
     };
   }

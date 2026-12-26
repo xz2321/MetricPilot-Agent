@@ -72,6 +72,12 @@ class Settings(BaseSettings):
     schema_drift_check_hours: int = 24
     schema_drift_webhook_url: str = ""
     upload_retention_hours: int = 72
+    python_sandbox_enabled: bool = True
+    python_sandbox_timeout_seconds: int = 8
+    otel_enabled: bool = True
+    otel_service_name: str = "metric-pilot"
+    otel_exporter_otlp_endpoint: str = ""
+    otel_exporter_otlp_headers: str = ""
 
     @property
     def effective_fast_llm_model(self) -> str:

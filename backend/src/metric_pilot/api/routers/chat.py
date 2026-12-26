@@ -3,6 +3,7 @@
 import json
 import time
 import uuid
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from typing import Annotated, Any
 
@@ -50,6 +51,7 @@ from metric_pilot.observability.metrics import (
     current_usage_tracker,
     metrics_registry,
 )
+from metric_pilot.observability.tracing import current_trace_id, traced_span
 from metric_pilot.security.auth import CurrentUser
 from metric_pilot.security.data_policy import load_user_kb_policies
 
@@ -125,6 +127,22 @@ async def chat_stream(
         cache_eligible = False
         policy_fp = "default"
         cache_kb_id = body.knowledge_base_id
+        span_stack = ExitStack()
+        span_stack.enter_context(
+            traced_span(
+                "chat.stream",
+                attributes={
+                    "mp.agent": "api",
+                    "mp.user": current_user.username,
+                    "mp.kb_id": body.knowledge_base_id,
+                    "mp.mode": body.mode,
+                    "mp.query": (body.query or body.resume_input or "")[:200],
+                },
+            )
+        )
+        active_trace_id = current_trace_id()
+        if active_trace_id:
+            assistant_payload["trace_id"] = active_trace_id
 
         try:
             # Daily token quota check (gracefully skipped on minimal test DB mocks)
@@ -421,6 +439,20 @@ async def chat_stream(
                                     "is_error": bool(chunk.get("is_error", False)),
                                 }
                             )
+                    elif etype == "python_code":
+                        runs = list(assistant_payload.get("python_runs") or [])
+                        runs.append(
+                            {
+                                "code": str(chunk.get("code") or ""),
+                                "explanation": str(chunk.get("explanation") or ""),
+                                "stdout": str(chunk.get("stdout") or "")[:4000],
+                                "summary": chunk.get("summary") or {},
+                                "elapsed_ms": int(chunk.get("elapsed_ms") or 0),
+                                "status": str(chunk.get("status") or "ok"),
+                                "error": chunk.get("error"),
+                            }
+                        )
+                        assistant_payload["python_runs"] = runs
                     elif etype == "answer":
                         assistant_summary = str(chunk.get("message", ""))
                         if chunk.get("follow_up_suggestions"):
@@ -698,6 +730,7 @@ async def chat_stream(
         finally:
             current_usage_tracker.reset(usage_ctx_token)
             metrics_registry.dec_active_streams()
+            span_stack.close()
 
         done_frame: dict[str, Any] = {
             "type": "done",
@@ -708,7 +741,11 @@ async def chat_stream(
         if cache_hit:
             done_frame["cache_hit"] = True
         if lineage_meta:
+            if active_trace_id:
+                lineage_meta["trace_id"] = active_trace_id
             done_frame["lineage"] = lineage_meta
+        if active_trace_id:
+            done_frame["trace_id"] = active_trace_id
         if assistant_message_id:
             done_frame["message_id"] = assistant_message_id
         yield _sse_frame(done_frame)

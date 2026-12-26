@@ -33,6 +33,7 @@ from metric_pilot.config.errors import (
     reraise_if_fatal_llm_error,
 )
 from metric_pilot.config.logging import get_logger
+from metric_pilot.observability.tracing import traced_span
 from metric_pilot.security.sql_guard import validate_and_rewrite_sql
 
 logger = get_logger(__name__)
@@ -455,7 +456,11 @@ async def hybrid_retrieve(
     }
     if "user_query" in inspect.signature(retriever.retrieve).parameters:
         retrieve_kwargs["user_query"] = state["query"]
-    bundle = await retriever.retrieve(**retrieve_kwargs)
+    with traced_span(
+        "sql.retrieve",
+        attributes={"mp.agent": "sql_agent", "mp.kb_id": state["knowledge_base_id"]},
+    ):
+        bundle = await retriever.retrieve(**retrieve_kwargs)
 
     degraded_notice = str(getattr(bundle, "degraded_notice", "") or "").strip()
     golden_hits = list(getattr(bundle, "golden_examples", None) or [])
@@ -531,19 +536,23 @@ async def generate_sql(state: SqlAgentState, runtime: Runtime[SqlAgentContext]) 
         else (runtime.context.get("fast_llm") or runtime.context["llm"])
     )
 
-    response = await llm.ainvoke(
-        [
-            SystemMessage(content=GENERATE_SQL_SYSTEM.format(dialect=dialect, schema=schema)),
-            HumanMessage(
-                content=build_generate_sql_human(
-                    query=state["query"],
-                    kb_name=kb_name,
-                    dialect=dialect,
-                    retrieval_context=state.get("retrieval_context", ""),
-                )
-            ),
-        ]
-    )
+    with traced_span(
+        "sql.generate",
+        attributes={"mp.agent": "sql_agent", "mp.model_tier": model_tier, "mp.dialect": dialect},
+    ):
+        response = await llm.ainvoke(
+            [
+                SystemMessage(content=GENERATE_SQL_SYSTEM.format(dialect=dialect, schema=schema)),
+                HumanMessage(
+                    content=build_generate_sql_human(
+                        query=state["query"],
+                        kb_name=kb_name,
+                        dialect=dialect,
+                        retrieval_context=state.get("retrieval_context", ""),
+                    )
+                ),
+            ]
+        )
     raw = _parse_json_object(_extract_text(response.content))
     parsed = SqlGenerationOutput.model_validate(raw)
 
@@ -776,12 +785,16 @@ async def validate_and_execute(
             allowed_schema=allowed_schema,
             max_rows=max_rows,
         )
-        await executor.explain(validated.sql)
-        result = await executor.execute(
-            validated.sql,
-            effective_limit=validated.effective_limit,
-            check_truncation=validated.check_truncation,
-        )
+        with traced_span(
+            "sql.execute",
+            attributes={"mp.agent": "sql_agent", "mp.dialect": dialect},
+        ):
+            await executor.explain(validated.sql)
+            result = await executor.execute(
+                validated.sql,
+                effective_limit=validated.effective_limit,
+                check_truncation=validated.check_truncation,
+            )
     except Exception as exc:
         if (
             isinstance(exc, ExternalDbFriendlyError) and exc.is_connection_error

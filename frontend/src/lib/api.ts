@@ -1,6 +1,7 @@
 import type {
   AdminActionAuditResponse,
   AdminOverview,
+  AdminTracesResponse,
   AdminUserSummary,
   AuditLogDetail,
   AuditLogResponse,
@@ -1164,4 +1165,8 @@ export function importKbBundle(
 
 export function logoutAccount(): Promise<{ status: string }> {
   return jsonRequest<{ status: string }>("/api/auth/logout", { method: "POST" });
+}
+
+export function fetchAdminTraces(limit = 30): Promise<AdminTracesResponse> {
+  return jsonRequest<AdminTracesResponse>(`/api/admin/traces?limit=${encodeURIComponent(String(limit))}`);
 }
