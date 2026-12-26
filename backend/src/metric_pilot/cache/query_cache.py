@@ -59,6 +59,7 @@ class QueryResultCache:
     ) -> None:
         self._lock = Lock()
         self._memory: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
+        self._entry_kbs: dict[str, str] = {}
         self._generations: dict[str, int] = {}
         self._ttl_seconds = max(0, int(ttl_seconds))
         self._max_entries = max(16, int(max_entries))
@@ -125,6 +126,7 @@ class QueryResultCache:
             expires_at, payload = item
             if expires_at <= now:
                 self._memory.pop(key, None)
+                self._entry_kbs.pop(key, None)
                 return None
             self._memory.move_to_end(key)
             return copy.deepcopy(payload)
@@ -157,14 +159,16 @@ class QueryResultCache:
         expires_at = time.monotonic() + ttl
         with self._lock:
             self._memory[key] = (expires_at, copy.deepcopy(payload))
+            self._entry_kbs[key] = kb_id
             self._memory.move_to_end(key)
             while len(self._memory) > self._max_entries:
-                self._memory.popitem(last=False)
+                evicted_key, _ = self._memory.popitem(last=False)
+                self._entry_kbs.pop(evicted_key, None)
 
-    def invalidate_kb(self, kb_id: str) -> None:
+    def invalidate_kb(self, kb_id: str) -> int:
         """Invalidate all cached entries for a knowledge base by bumping its generation."""
         if not kb_id:
-            return
+            return 0
         if self._redis is not None:
             try:
                 self._redis.execute_pipeline([("INCR", self._gen_key(kb_id))])
@@ -172,11 +176,54 @@ class QueryResultCache:
                 pass
         with self._lock:
             self._generations[kb_id] = self._generations.get(kb_id, 0) + 1
+            stale_keys = [k for k, v in self._entry_kbs.items() if v == kb_id]
+            for k in stale_keys:
+                self._memory.pop(k, None)
+                self._entry_kbs.pop(k, None)
+            return len(stale_keys)
+
+    def invalidate_all(self, kb_ids: list[str] | None = None) -> int:
+        """Invalidate cached entries for all known knowledge bases across memory and Redis."""
+        with self._lock:
+            all_kb_ids = sorted(
+                {kid.strip() for kid in (kb_ids or []) if kid and kid.strip()}
+                | set(self._generations.keys())
+                | set(self._entry_kbs.values())
+            )
+            removed = len(self._memory)
+            self._memory.clear()
+            self._entry_kbs.clear()
+            for kid in all_kb_ids:
+                self._generations[kid] = self._generations.get(kid, 0) + 1
+        if self._redis is not None and all_kb_ids:
+            try:
+                self._redis.execute_pipeline([("INCR", self._gen_key(kid)) for kid in all_kb_ids])
+            except Exception:
+                pass
+        return removed
+
+    def stats(self) -> dict[str, Any]:
+        """Return cache backend configuration and live in-memory entry counts."""
+        now = time.monotonic()
+        with self._lock:
+            expired_keys = [k for k, (exp, _) in self._memory.items() if exp <= now]
+            for k in expired_keys:
+                self._memory.pop(k, None)
+                self._entry_kbs.pop(k, None)
+            return {
+                "enabled": self._ttl_seconds > 0,
+                "backend": "redis" if self._redis is not None else "memory",
+                "ttl_seconds": self._ttl_seconds,
+                "max_entries": self._max_entries,
+                "memory_entries": len(self._memory),
+                "tracked_kbs": len(self._generations),
+            }
 
     def clear(self) -> None:
         """Clear in-memory cache entries and generations (useful for tests)."""
         with self._lock:
             self._memory.clear()
+            self._entry_kbs.clear()
             self._generations.clear()
 
 

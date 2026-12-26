@@ -407,7 +407,11 @@ export function AdminModal({
                 onNotice={setNotice}
               />
             ) : tab === "observability" ? (
-              <AdminObservabilityTab onError={setError} onNotice={setNotice} />
+              <AdminObservabilityTab
+                knowledgeBases={knowledgeBases}
+                onError={setError}
+                onNotice={setNotice}
+              />
             ) : tab === "access" ? (
               <AdminAccessTab
                 users={users}

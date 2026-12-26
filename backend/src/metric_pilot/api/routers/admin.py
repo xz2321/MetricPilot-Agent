@@ -13,6 +13,7 @@ from metric_pilot.api.dependencies import get_app_settings, get_db_manager, requ
 from metric_pilot.api.routers.admin_access import admin_access_router
 from metric_pilot.api.routers.admin_audit import admin_audit_router
 from metric_pilot.api.routers.admin_llm import admin_llm_router
+from metric_pilot.cache.query_cache import query_cache
 from metric_pilot.config.settings import Settings
 from metric_pilot.db.engine import DatabaseManager
 from metric_pilot.db.models import (
@@ -491,6 +492,68 @@ async def get_observability_dashboard(
         "top_users": top_users,
         "top_kbs": top_kbs,
         "runtime": metrics_registry.snapshot(),
+        "cache": query_cache.stats(),
+    }
+
+
+class AdminClearCacheRequest(BaseModel):
+    """Admin request to manually clear query result cache."""
+
+    knowledge_base_id: str | None = Field(default=None, max_length=64)
+
+
+@admin_router.post("/cache/clear")
+async def clear_admin_query_cache(
+    admin: Annotated[CurrentUser, Depends(require_admin)],
+    db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
+    body: AdminClearCacheRequest | None = None,
+) -> dict[str, Any]:
+    """Manually invalidate query result cache globally or for a single knowledge base."""
+    target_kb = (body.knowledge_base_id or "").strip() if body else ""
+
+    async with db_manager.session() as session:
+        async with session.begin():
+            if target_kb:
+                kb_row = await session.get(KnowledgeBaseModel, target_kb)
+                if kb_row is None:
+                    raise HTTPException(status_code=404, detail="知识库不存在")
+                cleared = query_cache.invalidate_kb(target_kb)
+                await record_admin_audit(
+                    session,
+                    actor=admin,
+                    action="cache.clear",
+                    target_type="knowledge_base",
+                    target_id=target_kb,
+                    detail={
+                        "scope": "kb",
+                        "knowledge_base_name": kb_row.name,
+                        "cleared_memory_entries": cleared,
+                    },
+                )
+            else:
+                kb_ids = list(
+                    (await session.execute(select(KnowledgeBaseModel.id))).scalars().all()
+                )
+                cleared = query_cache.invalidate_all(kb_ids)
+                await record_admin_audit(
+                    session,
+                    actor=admin,
+                    action="cache.clear",
+                    target_type="query_cache",
+                    target_id="all",
+                    detail={
+                        "scope": "all",
+                        "kb_count": len(kb_ids),
+                        "cleared_memory_entries": cleared,
+                    },
+                )
+
+    return {
+        "status": "ok",
+        "scope": "kb" if target_kb else "all",
+        "knowledge_base_id": target_kb or None,
+        "cleared_memory_entries": cleared,
+        "cache": query_cache.stats(),
     }
 
 

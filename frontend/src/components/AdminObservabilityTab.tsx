@@ -8,12 +8,19 @@ import {
   RefreshCw,
   Save,
   ShieldAlert,
+  Trash2,
+  Zap,
 } from "lucide-react";
-import { adminUpdateUser, fetchAdminObservability } from "../lib/api";
-import type { ObservabilityDashboard } from "../types/api";
+import {
+  adminUpdateUser,
+  clearAdminQueryCache,
+  fetchAdminObservability,
+} from "../lib/api";
+import type { KnowledgeBaseSummary, ObservabilityDashboard } from "../types/api";
 import { AdminTracesPanel } from "./AdminTracesPanel";
 
 interface AdminObservabilityTabProps {
+  knowledgeBases?: KnowledgeBaseSummary[];
   onError: (msg: string | null) => void;
   onNotice: (msg: string | null) => void;
 }
@@ -27,6 +34,7 @@ function formatUptime(sec: number): string {
 }
 
 export function AdminObservabilityTab({
+  knowledgeBases = [],
   onError,
   onNotice,
 }: AdminObservabilityTabProps) {
@@ -37,6 +45,8 @@ export function AdminObservabilityTab({
   const [quotaDrafts, setQuotaDrafts] = useState<Record<string, string>>({});
   const [savingUserId, setSavingUserId] = useState<string | null>(null);
   const [copiedMetrics, setCopiedMetrics] = useState(false);
+  const [clearKbId, setClearKbId] = useState("");
+  const [clearingCache, setClearingCache] = useState(false);
 
   const load = async (targetDays = days) => {
     setLoading(true);
@@ -101,6 +111,33 @@ export function AdminObservabilityTab({
     });
   };
 
+  const handleClearCache = async () => {
+    const targetName = clearKbId
+      ? knowledgeBases.find((k) => k.id === clearKbId)?.name || clearKbId
+      : "全部知识库";
+    if (!window.confirm(`确定清空「${targetName}」的热点问数缓存吗？`)) return;
+    setClearingCache(true);
+    onError(null);
+    onNotice(null);
+    try {
+      const res = await clearAdminQueryCache(clearKbId || null);
+      if (res.scope === "kb") {
+        onNotice(
+          `已清空知识库「${targetName}」的热点缓存（释放 ${res.cleared_memory_entries} 条本地条目，并递增缓存版本）`
+        );
+      } else {
+        onNotice(
+          `已清空全部热点缓存（释放 ${res.cleared_memory_entries} 条本地条目，并递增全部知识库缓存版本）`
+        );
+      }
+      await load(days);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "清空热点缓存失败");
+    } finally {
+      setClearingCache(false);
+    }
+  };
+
   if (subTab === "traces") {
     return (
       <div className="space-y-4">
@@ -136,7 +173,7 @@ export function AdminObservabilityTab({
 
   if (!data) return null;
 
-  const { summary, daily_trend, top_users, top_kbs, runtime } = data;
+  const { summary, daily_trend, top_users, top_kbs, runtime, cache } = data;
   const maxTrendTokens = Math.max(1, ...daily_trend.map((d) => d.tokens));
   const maxTrendQueries = Math.max(1, ...daily_trend.map((d) => d.queries));
 
@@ -253,6 +290,69 @@ export function AdminObservabilityTab({
           <div className="text-[10px] text-emerald-700">
             已运行 {formatUptime(runtime.uptime_seconds)} · HTTP P95 {runtime.http_p95_ms}ms
           </div>
+        </div>
+      </div>
+
+      {/* Query Cache Management */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3">
+        <div className="flex flex-wrap items-center gap-2.5 text-xs">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800">
+            <Zap className="h-3.5 w-3.5 text-amber-500" />
+            热点问数缓存
+          </span>
+          <span
+            className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+              cache?.enabled === false
+                ? "bg-slate-100 text-slate-500"
+                : "bg-emerald-50 text-emerald-700"
+            }`}
+          >
+            {cache?.enabled === false
+              ? "已关闭"
+              : cache?.backend === "redis"
+                ? "Redis 共享"
+                : "进程内存"}
+          </span>
+          <span className="text-[11px] text-slate-500">
+            TTL {cache?.ttl_seconds ?? 300}s · 本地条目{" "}
+            <strong className="font-mono text-slate-700">
+              {cache?.memory_entries ?? 0}/{cache?.max_entries ?? 256}
+            </strong>{" "}
+            · 命中{" "}
+            <strong className="font-mono text-slate-700">
+              {runtime.cache_hits ?? 0}
+            </strong>{" "}
+            次（命中率 {runtime.cache_hit_rate ?? 0}%）
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={clearKbId}
+            onChange={(e) => setClearKbId(e.target.value)}
+            className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 focus:border-indigo-400 focus:bg-white focus:outline-none"
+            aria-label="选择要清理缓存的知识库"
+          >
+            <option value="">全部知识库</option>
+            {knowledgeBases.map((kb) => (
+              <option key={kb.id} value={kb.id}>
+                {kb.name}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            disabled={clearingCache}
+            onClick={() => void handleClearCache()}
+            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-700 transition hover:bg-rose-100 disabled:opacity-50"
+          >
+            {clearingCache ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Trash2 className="h-3.5 w-3.5" />
+            )}
+            清空缓存
+          </button>
         </div>
       </div>
 

@@ -27,6 +27,7 @@ import type {
   McpToolDef,
   ObservabilityDashboard,
   PolicyPreviewResponse,
+  QueryCacheStats,
   QueryFeedbackItem,
   QueryFeedbackListResponse,
   ReportDeliveryLog,
@@ -1205,4 +1206,18 @@ export function logoutAccount(): Promise<{ status: string }> {
 
 export function fetchAdminTraces(limit = 30): Promise<AdminTracesResponse> {
   return jsonRequest<AdminTracesResponse>(`/api/admin/traces?limit=${encodeURIComponent(String(limit))}`);
+}
+
+export function clearAdminQueryCache(knowledgeBaseId?: string | null): Promise<{
+  status: string;
+  scope: "all" | "kb";
+  knowledge_base_id: string | null;
+  cleared_memory_entries: number;
+  cache: QueryCacheStats;
+}> {
+  return jsonRequest("/api/admin/cache/clear", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ knowledge_base_id: knowledgeBaseId || null }),
+  });
 }

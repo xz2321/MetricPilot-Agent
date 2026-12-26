@@ -95,6 +95,15 @@ export interface ObservabilityKbCost {
   estimated_cost_cny: number;
 }
 
+export interface QueryCacheStats {
+  enabled: boolean;
+  backend: "redis" | "memory";
+  ttl_seconds: number;
+  max_entries: number;
+  memory_entries: number;
+  tracked_kbs: number;
+}
+
 export interface RuntimeMetricsSnapshot {
   uptime_seconds: number;
   active_chat_streams: number;
@@ -112,6 +121,9 @@ export interface RuntimeMetricsSnapshot {
   llm_total_tokens: number;
   llm_total_cost_cny: number;
   quota_rejections: number;
+  cache_hits?: number;
+  cache_misses?: number;
+  cache_hit_rate?: number;
 }
 
 export interface ObservabilityDashboard {
@@ -134,6 +146,7 @@ export interface ObservabilityDashboard {
   top_users: ObservabilityUserCost[];
   top_kbs: ObservabilityKbCost[];
   runtime: RuntimeMetricsSnapshot;
+  cache?: QueryCacheStats;
 }
 
 export interface AuditLogResponse {

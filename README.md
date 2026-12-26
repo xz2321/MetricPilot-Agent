@@ -38,7 +38,7 @@ MetricPilot-Agent 是一套从零构建的企业级智能数据分析与问数�
 - **企业级权限与单点登录（部门共享 / RLS / 脱敏 / OIDC SSO）**：支持部门创建与成员分配、知识库三级可见性（`public` / `team` 指定部门 / `private`）；基于 `sqlglot` AST 自动注入**行级过滤（RLS）**并支持 `phone` / `email` / `id_card` / `redact` / `hash` **敏感字段脱敏**，在对话取数与零模型报表刷新两条路径均强制生效；内置无状态 HMAC `state` 的标准 **OIDC SSO** 一键登录（可对接飞书/钉钉/企微网关并按部门名自动入组）。
 - **多实例高可用与规范化演进**：登录/注册限流器支持 **Redis 滑动窗口**（`REDIS_URL`，纯标准库 RESP 实现且故障自动降级内存）；定时推送调度采用 PostgreSQL `FOR UPDATE SKIP LOCKED` 乐观推进防多副本重复发送，并提供独立 Worker 进程（`python -m metric_pilot.scripts.worker`、`RUN_EMBEDDED_WORKERS=false`、`docker-compose.yml` `--profile ha`）；内置 **Alembic** 版本化异步迁移（`0001` / `0002` / `0003`）、**StarRocks / Apache Doris** 方言扩展与知识库**一键表结构漂移巡检**（`POST /api/knowledge-bases/{kb_id}/check-drift`）。
 - **安全闭环增强（定时 RLS / 脱敏 + 管理操作审计 + 策略沙盒）**：定时报表推送执行前强制校验创建人启用状态与知识库访问权，并按创建人策略自动注入 RLS 与敏感字段脱敏；新增 `app.admin_audit_logs` 记录角色变更、重置密码、部门/策略配置、知识库删除/批量指标导入、黄金 SQL 审核及公开 MCP / 报表分享操作（后台「审计日志」支持问数 SQL 审计与管理操作审计切换）；「部门与安全」提供**权限规则试跑预览沙盒**，可模拟指定成员实时查看改写后 SQL 与脱敏样例结果。
-- **热点缓存、推送重试与自动化 CI**：新增按知识库版本号与权限指纹隔离的 **Redis / 进程内 LRU 热点问数缓存**（命中可 0 Token 秒回，输入框支持「跳过缓存」开关，`/metrics` 暴露命中/未命中计数，策略/知识库/黄金 SQL 变更自动失效）；Webhook 推送支持 429/5xx/网络抖动**指数退避自动重试**；新增 `.github/workflows/ci.yml` 自动执行后端 `ruff` + `pytest`、前端 `tsc/vite build` 与 `docker compose config` 校验。
+- **热点缓存、推送重试与自动化 CI**：新增按知识库版本号与权限指纹隔离的 **Redis / 进程内 LRU 热点问数缓存**（命中可 0 Token 秒回，输入框支持「跳过缓存」开关，`/metrics` 暴露命中/未命中计数，策略/知识库/黄金 SQL 变更自动失效，管理后台 **「成本与监控」** 支持查看缓存状态及按全部或指定知识库一键手动清空并记入审计日志 `POST /api/admin/cache/clear`）；Webhook 推送支持 429/5xx/网络抖动**指数退避自动重试**；新增 `.github/workflows/ci.yml` 自动执行后端 `ruff` + `pytest`、前端 `tsc/vite build` 与 `docker compose config` 校验。
 - **看板交互筛选、只读分享与自动漂移告警**：报表顶部支持**全局日期与维度联动筛选**（`sqlglot` AST 安全注入并复用零模型并发刷新）；常用报表支持生成**带有效期、可选隐藏 SQL 源码的免登录只读分享链接**（`/?share=<token>`，支持浏览计数与随时撤销），升级 **A4 横版 PDF 打印**（自动将 ECharts 画布快照为高清图避免分页截断）；后台 Worker 与嵌入式任务定期巡检外部数仓**表结构漂移**并去重写入告警中心（支持可选 Webhook 推送与前端「知道了」确认）。
 - **口径文档自动提炼指标（冷启动提效）**：知识库管理页支持上传 `.md` / `.txt` / `.pdf` / `.docx` 指标口径说明文档（`POST /api/knowledge-bases/{kb_id}/extract-metrics`），自动结合当前表结构通过快模型提炼指标编码、口径、公式与同义词（附确定性正则解析兜底），人工核对后一键批量入库并同步 `pgvector` 检索索引。
 - **Token 级流式输出与在线模型配置（热切换）**：最终回答综合节点通过 `_JsonFieldStreamExtractor` 从 LLM 流式响应实时抽取 `answer_delta` SSE 事件逐字上屏；新增 `app.llm_configs` 表（Alembic `0004_llm_configs`）与后台 **「模型配置」** 标签页，支持强/快双层模型 API Key 加密托管、常用预设一键填入、在线连通性探测与**免重启热切换**（`reload_runtime_llms`）。
@@ -191,7 +191,7 @@ metric-pilot/
 │   │   ├── observability/   # LLM Token 计费回调、每日配额追踪与线程安全 Prometheus 指标注册表
 │   │   ├── reports/         # 全局筛选 AST 引擎、SKIP LOCKED 定时推送与重试引擎
 │   │   └── scripts/         # seed_demo、evaluate、eval_autonomous、eval_charts 与独立高可用 worker
-│   └── tests/               # 单元测试、流式/在线模型/ClickHouse/MSSQL/Python沙箱/OTel/无感续期/推送分享/安全闭环/RBAC/RLS/SSO/MCP/HA 测试 (211 cases)
+│   └── tests/               # 单元测试、流式/在线模型/ClickHouse/MSSQL/Python沙箱/OTel/无感续期/推送分享/安全闭环/RBAC/RLS/SSO/MCP/HA 测试 (214 cases)
 ├── frontend/                # React 19 + TypeScript + Vite + Tailwind + ECharts (echarts/core) + Vitest (17 tests) + Playwright E2E (3 specs)
 ├── docs/screenshots/        # README 系统效果展示截图
 ├── docker/                  # 单容器 pgvector/pg16 Compose 与扩展初始化 SQL
