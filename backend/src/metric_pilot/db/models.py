@@ -740,3 +740,84 @@ class LlmConfigModel(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
+
+
+class MetricAlertRuleModel(Base):
+    """Scheduled custom metric threshold alerting rule with cooldown anti-spam."""
+
+    __tablename__ = "metric_alert_rules"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    knowledge_base_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("app.knowledge_bases.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    owner_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    metric_label: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    sql_query: Mapped[str] = mapped_column(Text, nullable=False)
+    value_column: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    operator: Mapped[str] = mapped_column(String(16), nullable=False, default=">")
+    threshold: Mapped[float] = mapped_column(Float, nullable=False)
+    unit: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    severity: Mapped[str] = mapped_column(String(16), nullable=False, default="warning")
+    channel_type: Mapped[str] = mapped_column(String(32), nullable=False, default="feishu")
+    target_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    target_preview: Mapped[str] = mapped_column(String(256), nullable=False, default="")
+    secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    schedule_kind: Mapped[str] = mapped_column(String(16), nullable=False, default="interval")
+    schedule_time: Mapped[str] = mapped_column(String(16), nullable=False, default="09:00")
+    schedule_weekday: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    interval_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
+    cooldown_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=120)
+    is_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true", index=True
+    )
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_triggered_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    next_run_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+    last_value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    last_status: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    last_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class MetricAlertEventModel(Base):
+    """Execution and alert trigger log for a custom metric threshold rule."""
+
+    __tablename__ = "metric_alert_events"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    rule_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("app.metric_alert_rules.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    knowledge_base_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    trigger: Mapped[str] = mapped_column(String(16), nullable=False, default="scheduled")
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="ok")
+    observed_value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    threshold: Mapped[float] = mapped_column(Float, nullable=False)
+    operator: Mapped[str] = mapped_column(String(16), nullable=False)
+    summary_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_acknowledged: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false", index=True
+    )
+    acknowledged_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    elapsed_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+    )

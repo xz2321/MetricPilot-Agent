@@ -283,6 +283,20 @@ class MetadataRepository:
                     if a and not cjk_re.search(a) and a not in column_labels:
                         column_labels[a] = m_name
 
+        cols_by_table: dict[str, list[dict[str, Any]]] = {}
+        for col in sorted(columns, key=lambda c: c.name):
+            cols_by_table.setdefault(col.table_id, []).append(
+                {
+                    "id": col.id,
+                    "name": col.name,
+                    "data_type": col.data_type,
+                    "role": col.role,
+                    "description": col.description,
+                    "aliases": list(col.aliases or []),
+                    "enum_values": list(col.enum_values or [])[:12],
+                }
+            )
+
         return {
             "id": scope.id,
             "name": scope.name,
@@ -299,6 +313,7 @@ class MetadataRepository:
                     "time_column": t.time_column,
                     "min_date": t.min_date,
                     "max_date": t.max_date,
+                    "columns": cols_by_table.get(t.id, []),
                 }
                 for t in tables
             ],
@@ -309,6 +324,7 @@ class MetadataRepository:
                     "aliases": m.aliases,
                     "description": m.description,
                     "formula_sql": m.formula_sql,
+                    "dependent_columns": list(m.dependent_columns or []),
                     "is_default": m.is_default,
                 }
                 for m in metrics

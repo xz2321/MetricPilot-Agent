@@ -23,6 +23,7 @@ import {
   fetchKbCatalog,
   fetchKnowledgeBases,
   fetchMcpServers,
+  fetchMetricAlertsSummary,
   fetchSavedReportDetail,
   fetchSavedReports,
   fetchSessionDetail,
@@ -48,6 +49,17 @@ const ChangePasswordModal = lazy(() =>
     default: m.ChangePasswordModal,
   }))
 );
+const MetricCatalogModal = lazy(() =>
+  import("./components/MetricCatalogModal").then((m) => ({
+    default: m.MetricCatalogModal,
+  }))
+);
+const MetricAlertsModal = lazy(() =>
+  import("./components/MetricAlertsModal").then((m) => ({
+    default: m.MetricAlertsModal,
+  }))
+);
+import type { MetricAlertPrefill } from "./components/MetricCatalogModal";
 import {
   AUTH_UNAUTHORIZED_EVENT,
   TOKEN_KEY,
@@ -115,6 +127,23 @@ export default function App() {
   const [uiTheme, setUiTheme] = useState<UiTheme>(() => loadUiTheme());
   const [cmdPaletteOpen, setCmdPaletteOpen] = useState(false);
   const [pinDraft, setPinDraft] = useState<PinCardDraft | null>(null);
+  const [catalogOpen, setCatalogOpen] = useState(false);
+  const [alertsOpen, setAlertsOpen] = useState(false);
+  const [alertPrefill, setAlertPrefill] = useState<MetricAlertPrefill | null>(null);
+  const [unreadAlertCount, setUnreadAlertCount] = useState(0);
+
+  const refreshAlertSummary = async () => {
+    const res = await fetchMetricAlertsSummary();
+    setUnreadAlertCount(res.unread_triggered || 0);
+  };
+
+  useEffect(() => {
+    if (!currentUser) {
+      setUnreadAlertCount(0);
+      return;
+    }
+    void refreshAlertSummary();
+  }, [currentUser?.id]);
 
   useEffect(() => {
     applyUiTheme(uiTheme);
@@ -908,6 +937,12 @@ export default function App() {
         pendingDraftCount={pendingDraftCount}
         onOpenMcp={() => setMcpOpen(true)}
         enabledMcpCount={enabledMcpCount}
+        onOpenMetricCatalog={() => setCatalogOpen(true)}
+        onOpenMetricAlerts={() => {
+          setAlertPrefill(null);
+          setAlertsOpen(true);
+        }}
+        unreadAlertCount={unreadAlertCount}
         currentUser={currentUser}
         onOpenAdmin={currentUser.role === "admin" ? () => setAdminOpen(true) : undefined}
         onOpenChangePassword={() => setPwdModalOpen(true)}
@@ -1154,6 +1189,42 @@ export default function App() {
             onClose={() => setPwdModalOpen(false)}
           />
         )}
+
+        {catalogOpen && (
+          <MetricCatalogModal
+            open={catalogOpen}
+            knowledgeBases={knowledgeBases}
+            initialKbId={selectedKbId}
+            onClose={() => setCatalogOpen(false)}
+            onAskMetric={(kbId, prompt) => {
+              setSelectedKbId(kbId);
+              saveSelectedKbId(kbId);
+              setActiveSavedReport(null);
+              setActiveSessionId(null);
+              void runTurn({ displayUserText: prompt, query: prompt, knowledgeBaseId: kbId });
+            }}
+            onCreateAlert={(prefill) => {
+              setCatalogOpen(false);
+              setAlertPrefill(prefill);
+              setAlertsOpen(true);
+            }}
+          />
+        )}
+
+        {alertsOpen && (
+          <MetricAlertsModal
+            open={alertsOpen}
+            knowledgeBases={knowledgeBases}
+            initialKbId={selectedKbId}
+            initialDraft={alertPrefill}
+            onClose={() => {
+              setAlertsOpen(false);
+              setAlertPrefill(null);
+              void refreshAlertSummary();
+            }}
+            onChanged={() => void refreshAlertSummary()}
+          />
+        )}
       </Suspense>
 
       <PinToDashboardModal
@@ -1191,6 +1262,11 @@ export default function App() {
         onOpenDataHub={() => {
           setDataHubInitialTab("knowledge-bases");
           setDataHubOpen(true);
+        }}
+        onOpenMetricCatalog={() => setCatalogOpen(true)}
+        onOpenMetricAlerts={() => {
+          setAlertPrefill(null);
+          setAlertsOpen(true);
         }}
         onToggleTheme={handleToggleUiTheme}
         onOpenAdmin={currentUser.role === "admin" ? () => setAdminOpen(true) : undefined}

@@ -248,6 +248,15 @@ export interface KnowledgeBaseCatalog {
     time_column?: string | null;
     min_date?: string | null;
     max_date?: string | null;
+    columns?: Array<{
+      id: string;
+      name: string;
+      data_type: string;
+      role: string;
+      description: string;
+      aliases: string[];
+      enum_values: string[];
+    }>;
   }>;
   metrics: Array<{
     id: string;
@@ -255,6 +264,7 @@ export interface KnowledgeBaseCatalog {
     aliases: string[];
     description: string;
     formula_sql: string;
+    dependent_columns?: string[];
     is_default: boolean;
   }>;
 }
@@ -961,4 +971,56 @@ export interface ExtractedMetricCandidate {
   sql_expression: string;
   synonyms: string[];
   caveats: string;
+}
+
+export interface MetricAlertRule {
+  id: string;
+  knowledge_base_id: string;
+  kb_name?: string;
+  name: string;
+  metric_label: string;
+  sql_query: string;
+  value_column?: string | null;
+  operator: ">" | ">=" | "<" | "<=" | "==" | "!=";
+  threshold: number;
+  unit: string;
+  severity: "critical" | "warning" | "info";
+  channel_type: "feishu" | "dingtalk" | "wecom" | "webhook" | "email";
+  target_preview: string;
+  has_secret: boolean;
+  schedule_kind: "daily" | "weekly" | "interval";
+  schedule_time: string;
+  schedule_weekday?: number | null;
+  interval_minutes: number;
+  cooldown_minutes: number;
+  is_enabled: boolean;
+  last_checked_at?: string | null;
+  last_triggered_at?: string | null;
+  next_run_at?: string | null;
+  last_value?: number | null;
+  last_status?: "ok" | "triggered" | "cooldown" | "error" | null;
+  last_message?: string | null;
+  unread_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MetricAlertEvent {
+  id: string;
+  rule_id: string;
+  trigger: "scheduled" | "manual";
+  status: "ok" | "triggered" | "cooldown" | "error";
+  observed_value?: number | null;
+  threshold: number;
+  operator: string;
+  summary_text: string;
+  error_message?: string | null;
+  is_acknowledged: boolean;
+  elapsed_ms: number;
+  created_at: string;
+}
+
+export interface MetricAlertSummary {
+  unread_triggered: number;
+  active_rules: number;
 }

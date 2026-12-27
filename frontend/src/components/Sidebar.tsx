@@ -1,6 +1,8 @@
 import { useState } from "react";
 import {
+  BellRing,
   Bookmark,
+  BookOpen,
   Check,
   Database,
   KeyRound,
@@ -56,6 +58,9 @@ interface SidebarProps {
   pendingDraftCount?: number;
   onOpenMcp: () => void;
   enabledMcpCount: number;
+  onOpenMetricCatalog?: () => void;
+  onOpenMetricAlerts?: () => void;
+  unreadAlertCount?: number;
   currentUser: UserProfile;
   onOpenAdmin?: () => void;
   onOpenChangePassword?: () => void;
@@ -93,6 +98,9 @@ export function Sidebar({
   pendingDraftCount = 0,
   onOpenMcp,
   enabledMcpCount,
+  onOpenMetricCatalog,
+  onOpenMetricAlerts,
+  unreadAlertCount = 0,
   currentUser,
   onOpenAdmin,
   onOpenChangePassword,
@@ -261,6 +269,33 @@ export function Sidebar({
             <Plug className="h-3.5 w-3.5 text-emerald-600" />
             MCP {enabledMcpCount > 0 ? `(${enabledMcpCount})` : ""}
           </button>
+          {onOpenMetricCatalog && (
+            <button
+              type="button"
+              onClick={onOpenMetricCatalog}
+              className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50"
+              title="查看官方指标口径与表字段字典"
+            >
+              <BookOpen className="h-3.5 w-3.5 text-sky-600" />
+              指标目录
+            </button>
+          )}
+          {onOpenMetricAlerts && (
+            <button
+              type="button"
+              onClick={onOpenMetricAlerts}
+              className="relative flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50"
+              title="配置自定义指标阈值告警（主动盯盘）"
+            >
+              <BellRing className="h-3.5 w-3.5 text-amber-600" />
+              指标告警
+              {unreadAlertCount > 0 && (
+                <span className="ml-0.5 inline-flex min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold leading-4 text-white">
+                  {unreadAlertCount}
+                </span>
+              )}
+            </button>
+          )}
         </div>
       </div>
 
@@ -703,6 +738,33 @@ export function Sidebar({
             </span>
           )}
         </button>
+        {onOpenMetricCatalog && (
+          <button
+            type="button"
+            onClick={onOpenMetricCatalog}
+            className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-sky-600 transition hover:border-slate-300 hover:bg-slate-50"
+            aria-label="指标目录"
+            title="指标字典与数据目录"
+          >
+            <BookOpen className="h-4 w-4" />
+          </button>
+        )}
+        {onOpenMetricAlerts && (
+          <button
+            type="button"
+            onClick={onOpenMetricAlerts}
+            className="relative flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-amber-600 transition hover:border-slate-300 hover:bg-slate-50"
+            aria-label="指标告警"
+            title={unreadAlertCount > 0 ? `指标阈值告警（${unreadAlertCount} 条未读）` : "指标阈值告警"}
+          >
+            <BellRing className="h-4 w-4" />
+            {unreadAlertCount > 0 && (
+              <span className="absolute -top-1.5 -right-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold leading-none text-white ring-2 ring-white">
+                {unreadAlertCount}
+              </span>
+            )}
+          </button>
+        )}
       </div>
 
       <div className="flex flex-col items-center gap-2.5">

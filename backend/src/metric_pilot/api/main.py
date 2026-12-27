@@ -13,6 +13,7 @@ from metric_pilot.agents.llm import create_chat_model, create_fast_chat_model
 from metric_pilot.agents.llm_runtime import load_active_llm_pair
 from metric_pilot.agents.orchestrator import build_orchestrator_graph, make_sql_runner
 from metric_pilot.api.routers.admin import admin_router
+from metric_pilot.api.routers.alerts import alerts_router
 from metric_pilot.api.routers.auth import auth_router
 from metric_pilot.api.routers.chat import chat_router
 from metric_pilot.api.routers.feedback import feedback_router
@@ -234,6 +235,7 @@ def create_app() -> FastAPI:
     application.include_router(ingestion_router)
     application.include_router(datasource_router)
     application.include_router(subscriptions_router)
+    application.include_router(alerts_router)
     application.include_router(feedback_router)
     application.include_router(reports_router)
     application.mount("/", local_mcp_app)

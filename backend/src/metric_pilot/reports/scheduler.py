@@ -957,6 +957,12 @@ class ReportSubscriptionScheduler:
             except Exception as exc:
                 logger.warning("subscription_scheduler_tick_error", error=str(exc))
             try:
+                from metric_pilot.reports.alerts import run_due_metric_alerts_once
+
+                await run_due_metric_alerts_once(self._db_manager, self._settings)
+            except Exception as exc:
+                logger.warning("metric_alert_scheduler_tick_error", error=str(exc))
+            try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=poll_sec)
             except asyncio.TimeoutError:
                 continue

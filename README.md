@@ -48,6 +48,7 @@ MetricPilot-Agent 是一套从零构建的企业级智能数据分析与问数�
 - **口径血缘条、知识库配置迁移与 ER 关系图**：问答与报表底部自动展示 **口径来源/可信度条**（知识库、方言、引用表、SQL 条数、RLS 行级过滤与脱敏生效标识）；知识库支持 **JSON 配置包导出/导入**（含表列描述、同义词、指标与经 `sqlglot` 校验的黄金 SQL）；数据中心编辑器内置纯 SVG 交互式 **实体关系图（ER 图）** 可视化外键关联。
 - **生产安全基线与运维闭环**：新增 `startup_guard.py` 在 `APP_ENV=production` 启动时强制拦截弱 `JWT_SECRET_KEY` / `APP_SECRET_KEY` / 默认弱口令与通配符 CORS；JWT 携带 `jti` 并新增 `POST /api/auth/logout` 黑名单注销与 `POST /api/auth/refresh` **前端单飞无感续期**（到期前自动轮换并支持标签页切换/聚焦校验及多标签安全同步，支持 Redis HA）；临时上传文件支持按 `UPLOAD_RETENTION_HOURS`（默认 `72h`）自动清理。
 - **受控 Python 沙箱高级建模（Code Interpreter）**：面向预测、线性回归、皮尔逊相关性、K-Means 聚类、RFM 分群与 Welch A/B 显著性检验（`python_sandbox.py` + `python_agent.py`），通过 **AST 导入白名单 + 双下划线/危险函数拦截 + 无密钥隔离子进程 + 超时强杀** 安全执行 `numpy`/`math`/`statistics` 代码（预注入 `linear_forecast` / `pearson_corr` / `kmeans_cluster` / `welch_ttest`），自动失败重试 1 次并将校验后的动态预测曲线、结果表与可折叠代码卡片回传前端。
+- **自定义指标阈值告警（主动盯盘哨兵）与业务指标目录**：新增 `app.metric_alert_rules` / `app.metric_alert_events`（Alembic `0005_metric_alerts`）与 `/api/alerts/*`，支持按固定间隔/每日/每周定时执行零模型只读 SQL 监测（强制经 `sqlglot` AST 与 RLS/脱敏校验），越界自动推送飞书 / 钉钉 / 企微 / Webhook / SMTP 邮件，内置冷却期防刷屏、多实例 `SKIP LOCKED` 调度与未读告警角标确认；面向业务人员新增只读 **「指标字典与数据目录」**（公式、同义词、依赖字段、表字段与枚举预览），支持一键 **「立即分析」** 或带公式模板 **「设阈值告警」**。
 - **全能效率增强（看板拼装 · 微调 SQL · Word/PPT 导出 · 效率三件套）**：对话卡片支持一键 **「固定到看板」**（追加到已有看板或新建自定义看板，支持卡片上移/下移/删除）；问答与报表 SQL 面板支持分析师 **「编辑重跑」**（强制经 `sqlglot` 只读校验与 RLS/脱敏保护，0 Token 秒级重绘图表并可持久化回写卡片）；报表支持携当前配色高清图表快照一键导出 **Word（`.docx`）与 16:9 PowerPoint（`.pptx`）**；内置 **`Ctrl/Cmd + K` 全局快捷搜索**、**SMTP 邮件 HTML 早报推送**（附只读看板按钮）以及 **暗色模式（Dark Mode，含 ECharts 坐标轴对比度自动适配）**。
 - **OpenTelemetry 分布式链路追踪与瀑布图**：接入标准 OTel SDK（`observability/tracing.py`），为 `chat.stream`、Supervisor、SQL 检索/生成/执行、Python 沙箱、报表与自主体检打满父子 Span 埋点；支持可选 `OTEL_EXPORTER_OTLP_ENDPOINT` 对接 Jaeger / Langfuse，同时内置线程安全 RingBuffer 与后台 **「成本与监控 → 链路追踪 (OTel)」** 交互式瀑布耗时图，回答血缘条附带可复制 `Trace ID`。
 
@@ -175,7 +176,7 @@ flowchart TD
 metric-pilot/
 ├── backend/
 │   ├── pyproject.toml
-│   ├── alembic/             # Alembic 异步版本化数据库迁移脚本 (0001 / 0002 / 0003 / 0004)
+│   ├── alembic/             # Alembic 异步版本化数据库迁移脚本 (0001 / 0002 / 0003 / 0004 / 0005)
 │   ├── src/metric_pilot/
 │   │   ├── cache/           # 按权限指纹与知识库版本号隔离的 Redis / LRU 热点问数缓存
 │   │   ├── config/          # Pydantic Settings + structlog 请求日志 + 故障友好分类
@@ -192,7 +193,7 @@ metric-pilot/
 │   │   ├── observability/   # LLM Token 计费回调、每日配额追踪与线程安全 Prometheus 指标注册表
 │   │   ├── reports/         # 全局筛选 AST 引擎、SKIP LOCKED 定时推送与重试引擎
 │   │   └── scripts/         # seed_demo、evaluate、eval_autonomous、eval_charts 与独立高可用 worker
-│   └── tests/               # 单元测试、流式/在线模型/ClickHouse/MSSQL/Python沙箱/OTel/无感续期/推送分享/安全闭环/RBAC/RLS/SSO/MCP/HA 测试 (219 cases)
+│   └── tests/               # 单元测试、流式/在线模型/ClickHouse/MSSQL/Python沙箱/OTel/阈值告警/无感续期/推送分享/安全闭环/RBAC/RLS/SSO/MCP/HA 测试 (224 cases)
 ├── frontend/                # React 19 + TypeScript + Vite + Tailwind + ECharts (echarts/core) + Vitest (22 tests) + Playwright E2E (3 specs)
 ├── docs/screenshots/        # README 系统效果展示截图
 ├── docker/                  # 单容器 pgvector/pg16 Compose 与扩展初始化 SQL

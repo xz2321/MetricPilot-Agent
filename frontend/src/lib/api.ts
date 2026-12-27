@@ -26,6 +26,9 @@ import type {
   McpServerConfig,
   McpServerSummary,
   McpToolDef,
+  MetricAlertEvent,
+  MetricAlertRule,
+  MetricAlertSummary,
   ObservabilityDashboard,
   PolicyPreviewResponse,
   QueryCacheStats,
@@ -1308,5 +1311,83 @@ export function clearAdminQueryCache(knowledgeBaseId?: string | null): Promise<{
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ knowledge_base_id: knowledgeBaseId || null }),
+  });
+}
+
+// Custom Metric Threshold Alerts
+export function fetchMetricAlertsSummary(): Promise<MetricAlertSummary> {
+  return fetch("/api/alerts/summary", { headers: buildHeaders() })
+    .then((r) => (r.ok ? (r.json() as Promise<MetricAlertSummary>) : { unread_triggered: 0, active_rules: 0 }))
+    .catch(() => ({ unread_triggered: 0, active_rules: 0 }));
+}
+
+export function fetchMetricAlerts(kbId?: string): Promise<MetricAlertRule[]> {
+  const qs = kbId ? `?knowledge_base_id=${encodeURIComponent(kbId)}` : "";
+  return jsonRequest<MetricAlertRule[]>(`/api/alerts${qs}`);
+}
+
+export function createMetricAlert(payload: {
+  knowledge_base_id: string;
+  name: string;
+  metric_label?: string;
+  sql_query: string;
+  value_column?: string | null;
+  operator: MetricAlertRule["operator"];
+  threshold: number;
+  unit?: string;
+  severity: MetricAlertRule["severity"];
+  channel_type: MetricAlertRule["channel_type"];
+  target: string;
+  secret?: string | null;
+  schedule_kind: MetricAlertRule["schedule_kind"];
+  schedule_time: string;
+  schedule_weekday?: number | null;
+  interval_minutes?: number;
+  cooldown_minutes?: number;
+  is_enabled?: boolean;
+}): Promise<MetricAlertRule> {
+  return jsonRequest<MetricAlertRule>("/api/alerts", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateMetricAlert(
+  ruleId: string,
+  payload: Partial<{
+    name: string;
+    is_enabled: boolean;
+    operator: MetricAlertRule["operator"];
+    threshold: number;
+    cooldown_minutes: number;
+  }>
+): Promise<MetricAlertRule> {
+  return jsonRequest<MetricAlertRule>(`/api/alerts/${encodeURIComponent(ruleId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteMetricAlert(ruleId: string): Promise<{ status: string }> {
+  return jsonRequest(`/api/alerts/${encodeURIComponent(ruleId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function runMetricAlert(ruleId: string): Promise<MetricAlertEvent> {
+  return jsonRequest<MetricAlertEvent>(`/api/alerts/${encodeURIComponent(ruleId)}/run`, {
+    method: "POST",
+  });
+}
+
+export function fetchMetricAlertEvents(ruleId: string): Promise<MetricAlertEvent[]> {
+  return jsonRequest<MetricAlertEvent[]>(`/api/alerts/${encodeURIComponent(ruleId)}/events`);
+}
+
+export function ackMetricAlertEvent(eventId: string): Promise<{ status: string }> {
+  return jsonRequest(`/api/alerts/events/${encodeURIComponent(eventId)}/ack`, {
+    method: "POST",
   });
 }

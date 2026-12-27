@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  BellRing,
   Bookmark,
+  BookOpen,
   CornerDownLeft,
   Database,
   MessageSquare,
@@ -38,6 +40,8 @@ interface CommandPaletteModalProps {
   onSelectKb: (id: string) => void;
   onToggleReportMode: () => void;
   onOpenDataHub: () => void;
+  onOpenMetricCatalog?: () => void;
+  onOpenMetricAlerts?: () => void;
   onToggleTheme: () => void;
   onOpenAdmin?: () => void;
 }
@@ -56,6 +60,8 @@ export function CommandPaletteModal({
   onSelectKb,
   onToggleReportMode,
   onOpenDataHub,
+  onOpenMetricCatalog,
+  onOpenMetricAlerts,
   onToggleTheme,
   onOpenAdmin,
 }: CommandPaletteModalProps) {
@@ -104,6 +110,34 @@ export function CommandPaletteModal({
           onClose();
         },
       },
+      ...(onOpenMetricCatalog
+        ? [
+            {
+              id: "act-catalog",
+              group: "快捷操作",
+              label: "浏览指标字典与数据目录",
+              icon: <BookOpen className="h-3.5 w-3.5 text-sky-600" />,
+              onSelect: () => {
+                onOpenMetricCatalog();
+                onClose();
+              },
+            },
+          ]
+        : []),
+      ...(onOpenMetricAlerts
+        ? [
+            {
+              id: "act-alerts",
+              group: "快捷操作",
+              label: "打开自定义指标阈值告警（主动盯盘）",
+              icon: <BellRing className="h-3.5 w-3.5 text-amber-600" />,
+              onSelect: () => {
+                onOpenMetricAlerts();
+                onClose();
+              },
+            },
+          ]
+        : []),
       {
         id: "act-theme",
         group: "快捷操作",
@@ -192,6 +226,8 @@ export function CommandPaletteModal({
     onNewChat,
     onToggleReportMode,
     onOpenDataHub,
+    onOpenMetricCatalog,
+    onOpenMetricAlerts,
     onToggleTheme,
     onOpenAdmin,
     onSelectSavedReport,
