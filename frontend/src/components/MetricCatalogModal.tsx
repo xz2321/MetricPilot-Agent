@@ -25,6 +25,8 @@ interface MetricCatalogModalProps {
   open: boolean;
   knowledgeBases: KnowledgeBaseSummary[];
   initialKbId: string;
+  initialTab?: "metrics" | "tables";
+  initialTableName?: string | null;
   onClose: () => void;
   onAskMetric: (kbId: string, prompt: string) => void;
   onCreateAlert: (prefill: MetricAlertPrefill) => void;
@@ -42,12 +44,14 @@ export function MetricCatalogModal({
   open,
   knowledgeBases,
   initialKbId,
+  initialTab = "metrics",
+  initialTableName = null,
   onClose,
   onAskMetric,
   onCreateAlert,
 }: MetricCatalogModalProps) {
   const [kbId, setKbId] = useState(initialKbId);
-  const [tab, setTab] = useState<"metrics" | "tables">("metrics");
+  const [tab, setTab] = useState<"metrics" | "tables">(initialTab);
   const [query, setQuery] = useState("");
   const [catalog, setCatalog] = useState<KnowledgeBaseCatalog | null>(null);
   const [loading, setLoading] = useState(false);
@@ -57,9 +61,10 @@ export function MetricCatalogModal({
   useEffect(() => {
     if (open) {
       setKbId(initialKbId || knowledgeBases[0]?.id || "");
+      setTab(initialTab);
       setQuery("");
     }
-  }, [open, initialKbId, knowledgeBases]);
+  }, [open, initialKbId, initialTab, knowledgeBases]);
 
   useEffect(() => {
     if (!open || !kbId) return;
@@ -70,6 +75,24 @@ export function MetricCatalogModal({
       .then((res) => {
         if (!active) return;
         setCatalog(res);
+        if (initialTableName) {
+          const cleanTarget = initialTableName.trim().toLowerCase().split(".").pop() || "";
+          const matched = res.tables.find(
+            (t) =>
+              t.name.toLowerCase() === initialTableName.trim().toLowerCase() ||
+              t.name.toLowerCase().split(".").pop() === cleanTarget
+          );
+          if (matched) {
+            setTab("tables");
+            setExpandedTableId(matched.id);
+            window.setTimeout(() => {
+              document
+                .getElementById(`catalog-tbl-${matched.id}`)
+                ?.scrollIntoView({ behavior: "smooth", block: "center" });
+            }, 80);
+            return;
+          }
+        }
         setExpandedTableId(res.tables[0]?.id ?? null);
       })
       .catch((err) => {
@@ -82,7 +105,7 @@ export function MetricCatalogModal({
     return () => {
       active = false;
     };
-  }, [open, kbId]);
+  }, [open, kbId, initialTableName]);
 
   const filteredMetrics = useMemo(() => {
     const list = catalog?.metrics ?? [];
@@ -321,6 +344,7 @@ export function MetricCatalogModal({
                 return (
                   <div
                     key={tbl.id}
+                    id={`catalog-tbl-${tbl.id}`}
                     className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs"
                   >
                     <button

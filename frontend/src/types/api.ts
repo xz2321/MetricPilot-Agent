@@ -417,6 +417,7 @@ export interface AdminTracesResponse {
 }
 
 export interface LineageMeta {
+  kb_id?: string;
   kb_name: string;
   dialect: string;
   tables: string[];

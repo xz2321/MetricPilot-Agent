@@ -46,6 +46,9 @@ interface AdminModalProps {
   onRefreshKbs: () => Promise<void>;
   mcpServers: McpServerSummary[];
   onRefreshMcpServers: () => Promise<void>;
+  initialTab?: "users" | "kbs" | "mcp" | "audit" | "feedback" | "observability" | "access" | "llm";
+  initialObservabilitySubTab?: "metrics" | "traces";
+  initialTraceId?: string | null;
 }
 
 export function AdminModal({
@@ -56,6 +59,9 @@ export function AdminModal({
   onRefreshKbs,
   mcpServers,
   onRefreshMcpServers,
+  initialTab,
+  initialObservabilitySubTab = "metrics",
+  initialTraceId = null,
 }: AdminModalProps) {
   const [tab, setTab] = useState<
     "users" | "kbs" | "mcp" | "audit" | "feedback" | "observability" | "access" | "llm"
@@ -97,6 +103,9 @@ export function AdminModal({
 
   useEffect(() => {
     if (open) {
+      if (initialTab) {
+        setTab(initialTab);
+      }
       setNotice(null);
       setError(null);
       void loadAdminData();
@@ -409,6 +418,8 @@ export function AdminModal({
             ) : tab === "observability" ? (
               <AdminObservabilityTab
                 knowledgeBases={knowledgeBases}
+                initialSubTab={initialObservabilitySubTab}
+                initialTraceId={initialTraceId}
                 onError={setError}
                 onNotice={setNotice}
               />

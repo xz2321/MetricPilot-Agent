@@ -128,6 +128,16 @@ export default function App() {
   const [cmdPaletteOpen, setCmdPaletteOpen] = useState(false);
   const [pinDraft, setPinDraft] = useState<PinCardDraft | null>(null);
   const [catalogOpen, setCatalogOpen] = useState(false);
+  const [catalogTarget, setCatalogTarget] = useState<{
+    kbId?: string;
+    tab: "metrics" | "tables";
+    tableName?: string | null;
+  }>({ tab: "metrics" });
+  const [adminTarget, setAdminTarget] = useState<{
+    tab?: "users" | "observability";
+    subTab?: "metrics" | "traces";
+    traceId?: string | null;
+  }>({});
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [alertPrefill, setAlertPrefill] = useState<MetricAlertPrefill | null>(null);
   const [unreadAlertCount, setUnreadAlertCount] = useState(0);
@@ -937,14 +947,24 @@ export default function App() {
         pendingDraftCount={pendingDraftCount}
         onOpenMcp={() => setMcpOpen(true)}
         enabledMcpCount={enabledMcpCount}
-        onOpenMetricCatalog={() => setCatalogOpen(true)}
+        onOpenMetricCatalog={() => {
+          setCatalogTarget({ kbId: selectedKbId, tab: "metrics", tableName: null });
+          setCatalogOpen(true);
+        }}
         onOpenMetricAlerts={() => {
           setAlertPrefill(null);
           setAlertsOpen(true);
         }}
         unreadAlertCount={unreadAlertCount}
         currentUser={currentUser}
-        onOpenAdmin={currentUser.role === "admin" ? () => setAdminOpen(true) : undefined}
+        onOpenAdmin={
+          currentUser.role === "admin"
+            ? () => {
+                setAdminTarget({});
+                setAdminOpen(true);
+              }
+            : undefined
+        }
         onOpenChangePassword={() => setPwdModalOpen(true)}
         onLogout={handleLogout}
         uiTheme={uiTheme}
@@ -1107,6 +1127,26 @@ export default function App() {
                       : undefined
                   }
                   onPinCard={(draft) => setPinDraft(draft)}
+                  onInspectLineageKb={(kbId) => {
+                    setCatalogTarget({ kbId, tab: "metrics", tableName: null });
+                    setCatalogOpen(true);
+                  }}
+                  onInspectLineageTable={(kbId, tableName) => {
+                    setCatalogTarget({ kbId, tab: "tables", tableName });
+                    setCatalogOpen(true);
+                  }}
+                  onInspectTrace={
+                    currentUser.role === "admin"
+                      ? (traceId) => {
+                          setAdminTarget({
+                            tab: "observability",
+                            subTab: "traces",
+                            traceId,
+                          });
+                          setAdminOpen(true);
+                        }
+                      : undefined
+                  }
                 />
                 );
               })}
@@ -1157,12 +1197,18 @@ export default function App() {
         {currentUser.role === "admin" && adminOpen && (
           <AdminModal
             open={adminOpen}
-            onClose={() => setAdminOpen(false)}
+            onClose={() => {
+              setAdminOpen(false);
+              setAdminTarget({});
+            }}
             currentUser={currentUser}
             knowledgeBases={knowledgeBases}
             onRefreshKbs={() => refreshKbs()}
             mcpServers={mcpServers}
             onRefreshMcpServers={refreshMcpServers}
+            initialTab={adminTarget.tab}
+            initialObservabilitySubTab={adminTarget.subTab}
+            initialTraceId={adminTarget.traceId}
           />
         )}
 
@@ -1194,8 +1240,13 @@ export default function App() {
           <MetricCatalogModal
             open={catalogOpen}
             knowledgeBases={knowledgeBases}
-            initialKbId={selectedKbId}
-            onClose={() => setCatalogOpen(false)}
+            initialKbId={catalogTarget.kbId || selectedKbId}
+            initialTab={catalogTarget.tab}
+            initialTableName={catalogTarget.tableName}
+            onClose={() => {
+              setCatalogOpen(false);
+              setCatalogTarget({ tab: "metrics" });
+            }}
             onAskMetric={(kbId, prompt) => {
               setSelectedKbId(kbId);
               saveSelectedKbId(kbId);

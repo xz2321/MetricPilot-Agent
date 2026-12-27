@@ -21,6 +21,8 @@ import { AdminTracesPanel } from "./AdminTracesPanel";
 
 interface AdminObservabilityTabProps {
   knowledgeBases?: KnowledgeBaseSummary[];
+  initialSubTab?: "metrics" | "traces";
+  initialTraceId?: string | null;
   onError: (msg: string | null) => void;
   onNotice: (msg: string | null) => void;
 }
@@ -35,11 +37,17 @@ function formatUptime(sec: number): string {
 
 export function AdminObservabilityTab({
   knowledgeBases = [],
+  initialSubTab = "metrics",
+  initialTraceId = null,
   onError,
   onNotice,
 }: AdminObservabilityTabProps) {
   const [days, setDays] = useState(7);
-  const [subTab, setSubTab] = useState<"metrics" | "traces">("metrics");
+  const [subTab, setSubTab] = useState<"metrics" | "traces">(initialSubTab);
+
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
   const [data, setData] = useState<ObservabilityDashboard | null>(null);
   const [loading, setLoading] = useState(false);
   const [quotaDrafts, setQuotaDrafts] = useState<Record<string, string>>({});
@@ -157,7 +165,7 @@ export function AdminObservabilityTab({
             链路追踪 (OTel)
           </button>
         </div>
-        <AdminTracesPanel />
+        <AdminTracesPanel initialTraceId={initialTraceId} />
       </div>
     );
   }

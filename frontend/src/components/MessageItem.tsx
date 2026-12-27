@@ -43,6 +43,9 @@ interface MessageItemProps {
   onReportRefreshed?: (messageId: string, detail: SavedReportDetail) => void;
   onRecoverSession?: (sessionId: string) => Promise<boolean> | void;
   onPinCard?: (draft: PinCardDraft) => void;
+  onInspectLineageKb?: (kbId: string) => void;
+  onInspectLineageTable?: (kbId: string, tableName: string) => void;
+  onInspectTrace?: (traceId: string) => void;
 }
 
 export function MessageItem({
@@ -59,11 +62,15 @@ export function MessageItem({
   onReportRefreshed,
   onRecoverSession,
   onPinCard,
+  onInspectLineageKb,
+  onInspectLineageTable,
+  onInspectTrace,
 }: MessageItemProps) {
   const [recovering, setRecovering] = useState(false);
   const [recoverHint, setRecoverHint] = useState("");
   const [copiedMd, setCopiedMd] = useState(false);
   const [copiedTrace, setCopiedTrace] = useState(false);
+  const [focusSqlSignal, setFocusSqlSignal] = useState(0);
   const [openPyIdx, setOpenPyIdx] = useState<number | null>(null);
   const [feedbackRating, setFeedbackRating] = useState<"up" | "down" | null>(
     message.feedback?.rating ?? message.feedbackRating ?? null
@@ -299,6 +306,7 @@ export function MessageItem({
             sqls={message.sqls}
             knowledgeBaseId={knowledgeBaseId}
             defaultCardTitle={userQuery || message.chart?.title}
+            focusSqlSignal={focusSqlSignal}
             onPinCard={onPinCard}
           />
         )}
@@ -431,62 +439,137 @@ export function MessageItem({
           </div>
         )}
 
-        {message.lineage && !message.streaming && !message.error && (
-          <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-200/80 bg-slate-50/80 px-2.5 py-1.5 text-[10px] text-slate-600">
-            <span className="inline-flex items-center gap-1 font-medium text-slate-500">
-              <Database className="h-3 w-3 text-indigo-500" />
-              口径来源
-            </span>
-            <span className="rounded bg-white px-1.5 py-0.5 ring-1 ring-slate-200">
-              知识库: {message.lineage.kb_name}
-            </span>
-            <span className="rounded bg-white px-1.5 py-0.5 font-mono ring-1 ring-slate-200">
-              {message.lineage.dialect}
-            </span>
-            {message.lineage.tables.length > 0 && (
+        {message.lineage && !message.streaming && !message.error && (() => {
+          const lineageKbId = message.lineage.kb_id || knowledgeBaseId || "";
+          const tid = message.lineage.trace_id || message.traceId || "";
+          return (
+            <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-200/80 bg-slate-50/80 px-2.5 py-1.5 text-[10px] text-slate-600">
+              <span className="inline-flex items-center gap-1 font-medium text-slate-500">
+                <Database className="h-3 w-3 text-indigo-500" />
+                口径来源
+              </span>
+              {lineageKbId && onInspectLineageKb ? (
+                <button
+                  type="button"
+                  onClick={() => onInspectLineageKb(lineageKbId)}
+                  className="rounded bg-white px-1.5 py-0.5 ring-1 ring-slate-200 transition hover:text-indigo-700 hover:ring-indigo-300"
+                  title="点击查看该知识库的官方指标口径目录"
+                >
+                  知识库: {message.lineage.kb_name}
+                </button>
+              ) : (
+                <span className="rounded bg-white px-1.5 py-0.5 ring-1 ring-slate-200">
+                  知识库: {message.lineage.kb_name}
+                </span>
+              )}
               <span className="rounded bg-white px-1.5 py-0.5 font-mono ring-1 ring-slate-200">
-                表: {message.lineage.tables.join(", ")}
+                {message.lineage.dialect}
               </span>
-            )}
-            <span className="rounded bg-white px-1.5 py-0.5 ring-1 ring-slate-200">
-              SQL ×{message.lineage.sql_count}
-            </span>
-            {message.lineage.rls_applied && (
-              <span className="inline-flex items-center gap-0.5 rounded bg-emerald-50 px-1.5 py-0.5 font-medium text-emerald-700 ring-1 ring-emerald-200">
-                <ShieldCheck className="h-3 w-3" />
-                RLS 行级过滤生效
-              </span>
-            )}
-            {message.lineage.masking_applied && (
-              <span className="inline-flex items-center gap-0.5 rounded bg-emerald-50 px-1.5 py-0.5 font-medium text-emerald-700 ring-1 ring-emerald-200">
-                <ShieldCheck className="h-3 w-3" />
-                敏感字段已脱敏
-              </span>
-            )}
-            {(message.lineage.trace_id || message.traceId) && (
-              <button
-                type="button"
-                onClick={() => {
-                  const tid = message.lineage?.trace_id || message.traceId || "";
-                  if (!tid) return;
-                  void navigator.clipboard.writeText(tid).then(() => {
-                    setCopiedTrace(true);
-                    window.setTimeout(() => setCopiedTrace(false), 1500);
-                  });
-                }}
-                className="inline-flex items-center gap-1 rounded bg-white px-1.5 py-0.5 font-mono text-slate-500 ring-1 ring-slate-200 hover:border-indigo-300 hover:text-indigo-700"
-                title={`点击复制完整 OpenTelemetry Trace ID：${message.lineage.trace_id || message.traceId}`}
-              >
-                {copiedTrace ? (
-                  <Check className="h-2.5 w-2.5 text-emerald-600" />
-                ) : (
-                  <Copy className="h-2.5 w-2.5" />
-                )}
-                Trace: {(message.lineage.trace_id || message.traceId || "").slice(0, 8)}
-              </button>
-            )}
-          </div>
-        )}
+              {message.lineage.tables.length > 0 && (
+                <span className="inline-flex flex-wrap items-center gap-1">
+                  <span className="text-slate-400">表:</span>
+                  {message.lineage.tables.map((tbl) =>
+                    lineageKbId && onInspectLineageTable ? (
+                      <button
+                        key={tbl}
+                        type="button"
+                        onClick={() => onInspectLineageTable(lineageKbId, tbl)}
+                        className="rounded bg-white px-1.5 py-0.5 font-mono ring-1 ring-slate-200 transition hover:text-indigo-700 hover:ring-indigo-300"
+                        title={`点击查看表「${tbl}」的字段字典`}
+                      >
+                        {tbl}
+                      </button>
+                    ) : (
+                      <span
+                        key={tbl}
+                        className="rounded bg-white px-1.5 py-0.5 font-mono ring-1 ring-slate-200"
+                      >
+                        {tbl}
+                      </span>
+                    )
+                  )}
+                </span>
+              )}
+              {message.sqls && message.sqls.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setFocusSqlSignal((n) => n + 1)}
+                  className="rounded bg-white px-1.5 py-0.5 ring-1 ring-slate-200 transition hover:text-indigo-700 hover:ring-indigo-300"
+                  title="点击切换并定位到上方 SQL 面板"
+                >
+                  SQL ×{message.lineage.sql_count}
+                </button>
+              ) : (
+                <span className="rounded bg-white px-1.5 py-0.5 ring-1 ring-slate-200">
+                  SQL ×{message.lineage.sql_count}
+                </span>
+              )}
+              {message.lineage.rls_applied && (
+                <span className="inline-flex items-center gap-0.5 rounded bg-emerald-50 px-1.5 py-0.5 font-medium text-emerald-700 ring-1 ring-emerald-200">
+                  <ShieldCheck className="h-3 w-3" />
+                  RLS 行级过滤生效
+                </span>
+              )}
+              {message.lineage.masking_applied && (
+                <span className="inline-flex items-center gap-0.5 rounded bg-emerald-50 px-1.5 py-0.5 font-medium text-emerald-700 ring-1 ring-emerald-200">
+                  <ShieldCheck className="h-3 w-3" />
+                  敏感字段已脱敏
+                </span>
+              )}
+              {tid && (
+                <span className="inline-flex items-center overflow-hidden rounded bg-white ring-1 ring-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onInspectTrace) {
+                        onInspectTrace(tid);
+                      } else {
+                        void navigator.clipboard.writeText(tid).then(() => {
+                          setCopiedTrace(true);
+                          window.setTimeout(() => setCopiedTrace(false), 1500);
+                        });
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 font-mono text-slate-500 transition hover:text-indigo-700"
+                    title={
+                      onInspectTrace
+                        ? `点击跳转至管理后台查看 Trace 瀑布图：${tid}`
+                        : `点击复制完整 OpenTelemetry Trace ID：${tid}`
+                    }
+                  >
+                    {!onInspectTrace &&
+                      (copiedTrace ? (
+                        <Check className="h-2.5 w-2.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="h-2.5 w-2.5" />
+                      ))}
+                    Trace: {tid.slice(0, 8)}
+                  </button>
+                  {onInspectTrace && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(tid).then(() => {
+                          setCopiedTrace(true);
+                          window.setTimeout(() => setCopiedTrace(false), 1500);
+                        });
+                      }}
+                      className="border-l border-slate-200 px-1 py-0.5 text-slate-400 hover:bg-slate-50 hover:text-indigo-700"
+                      title={`复制完整 Trace ID：${tid}`}
+                      aria-label="复制 Trace ID"
+                    >
+                      {copiedTrace ? (
+                        <Check className="h-2.5 w-2.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="h-2.5 w-2.5" />
+                      )}
+                    </button>
+                  )}
+                </span>
+              )}
+            </div>
+          );
+        })()}
 
         {message.notice && (
           <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 space-y-2">

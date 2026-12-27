@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownUp,
   BarChart2,
@@ -37,6 +37,7 @@ interface DataResultPanelProps {
   sqls?: SqlEntry[];
   knowledgeBaseId?: string;
   defaultCardTitle?: string;
+  focusSqlSignal?: number;
   onPinCard?: (payload: {
     knowledgeBaseId: string;
     cardTitle: string;
@@ -53,8 +54,10 @@ export function DataResultPanel({
   sqls = [],
   knowledgeBaseId,
   defaultCardTitle,
+  focusSqlSignal = 0,
   onPinCard,
 }: DataResultPanelProps) {
+  const panelRef = useRef<HTMLDivElement | null>(null);
   const [editedIdx, setEditedIdx] = useState<number | null>(null);
   const [draftSql, setDraftSql] = useState("");
   const [sqlRunning, setSqlRunning] = useState(false);
@@ -92,6 +95,13 @@ export function DataResultPanel({
       setTab("sql");
     }
   }, [hasChart, hasTable, hasSql, userSelectedTab]);
+
+  useEffect(() => {
+    if (!focusSqlSignal || focusSqlSignal <= 0 || !hasSql) return;
+    setUserSelectedTab(true);
+    setTab("sql");
+    panelRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, [focusSqlSignal, hasSql]);
   const [sortCol, setSortCol] = useState<string | null>(null);
   const [sortAsc, setSortAsc] = useState(false);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
@@ -180,7 +190,7 @@ export function DataResultPanel({
   };
 
   return (
-    <div className="rounded-xl border border-slate-200 bg-white shadow-xs">
+    <div ref={panelRef} className="rounded-xl border border-slate-200 bg-white shadow-xs">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-3 py-2">
         <div className="flex items-center gap-1">
           {hasChart && (

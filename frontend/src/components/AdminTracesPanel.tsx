@@ -38,12 +38,23 @@ function computeDepths(spans: TraceSpanItem[]): Record<string, number> {
   return memo;
 }
 
-export function AdminTracesPanel() {
+export function AdminTracesPanel({
+  initialTraceId = null,
+}: {
+  initialTraceId?: string | null;
+} = {}) {
   const [data, setData] = useState<AdminTracesResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [selectedTraceId, setSelectedTraceId] = useState<string | null>(null);
+  const [selectedTraceId, setSelectedTraceId] = useState<string | null>(initialTraceId);
   const [selectedSpan, setSelectedSpan] = useState<TraceSpanItem | null>(null);
+
+  useEffect(() => {
+    if (initialTraceId) {
+      setSelectedTraceId(initialTraceId);
+      setSelectedSpan(null);
+    }
+  }, [initialTraceId]);
 
   const load = async () => {
     setLoading(true);
@@ -51,7 +62,14 @@ export function AdminTracesPanel() {
     try {
       const res = await fetchAdminTraces(30);
       setData(res);
-      if (res.traces.length > 0 && !res.traces.some((t) => t.trace_id === selectedTraceId)) {
+      const preferred =
+        initialTraceId && res.traces.some((t) => t.trace_id === initialTraceId)
+          ? initialTraceId
+          : null;
+      if (preferred) {
+        setSelectedTraceId(preferred);
+        setSelectedSpan(null);
+      } else if (res.traces.length > 0 && !res.traces.some((t) => t.trace_id === selectedTraceId)) {
         setSelectedTraceId(res.traces[0].trace_id);
         setSelectedSpan(null);
       }
