@@ -4,13 +4,17 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import html
 import ipaddress
 import json
+import re
 import secrets
+import smtplib
 import socket
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
 from typing import Any
 from urllib.parse import parse_qsl, quote_plus, urlencode, urlparse, urlunparse
 from zoneinfo import ZoneInfo
@@ -42,6 +46,132 @@ from metric_pilot.tools.time_tools import format_current_time_context
 logger = get_logger(__name__)
 
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def validate_email_recipients(raw: str) -> str:
+    """Validate and normalize comma/semicolon-separated SMTP recipient addresses."""
+    if not raw or "\r" in raw or "\n" in raw:
+        raise ValueError("收件人邮箱格式无效（不能包含换行符）")
+    parts = [p.strip() for p in re.split(r"[,;]+", raw) if p.strip()]
+    unique: list[str] = []
+    seen: set[str] = set()
+    for addr in parts:
+        lower = addr.lower()
+        if not _EMAIL_RE.match(addr):
+            raise ValueError(f"邮箱格式不正确：{addr}")
+        if lower not in seen:
+            seen.add(lower)
+            unique.append(addr)
+    if not unique:
+        raise ValueError("请填写至少一个有效的收件人邮箱")
+    if len(unique) > 20:
+        raise ValueError("单条邮件订阅最多支持 20 个收件人")
+    return ", ".join(unique)
+
+
+def mask_email_recipients(raw: str) -> str:
+    """Mask recipient email addresses for safe UI display."""
+    parts = [p.strip() for p in re.split(r"[,;]+", raw or "") if p.strip()]
+    if not parts:
+        return "***"
+    first = parts[0]
+    if "@" in first:
+        local, domain = first.split("@", 1)
+        masked = f"{local[:1]}***@{domain}"
+    else:
+        masked = "***"
+    return f"{masked} (+{len(parts) - 1})" if len(parts) > 1 else masked
+
+
+def build_email_html(title: str, markdown_body: str, share_url: str | None = None) -> str:
+    """Render a clean HTML email digest with escaped text and optional dashboard button."""
+    safe_title = html.escape(title or "MetricPilot 报表推送")
+    lines_html: list[str] = []
+    for raw_line in (markdown_body or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            lines_html.append("<div style='height:8px'></div>")
+            continue
+        if line.startswith("[📊") and share_url and share_url in line:
+            continue
+        escaped = html.escape(line)
+        escaped = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", escaped)
+        escaped = re.sub(
+            r"`([^`]+)`",
+            r"<code style='background:#f1f5f9;padding:1px 4px;border-radius:4px;font-family:monospace'>\1</code>",
+            escaped,
+        )
+        if escaped.startswith("- "):
+            lines_html.append(f"<div style='padding-left:14px;margin:3px 0'>• {escaped[2:]}</div>")
+        else:
+            lines_html.append(f"<div style='margin:3px 0'>{escaped}</div>")
+    cta_html = ""
+    if share_url:
+        safe_url = html.escape(share_url, quote=True)
+        cta_html = (
+            "<div style='margin-top:20px'>"
+            f"<a href='{safe_url}' style='display:inline-block;background:#4f46e5;color:#ffffff;"
+            "text-decoration:none;font-weight:600;font-size:13px;padding:10px 18px;border-radius:8px'>"
+            "查看交互式完整看板（只读快照）</a></div>"
+        )
+    body_block = "\n".join(lines_html)
+    return (
+        "<!DOCTYPE html><html><body style='margin:0;padding:24px;background:#f8fafc;"
+        "font-family:-apple-system,BlinkMacSystemFont,Segoe UI,PingFang SC,sans-serif;color:#1e293b'>"
+        "<div style='max-width:640px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;"
+        "border-radius:12px;overflow:hidden'>"
+        "<div style='background:#4f46e5;color:#ffffff;padding:18px 22px'>"
+        f"<div style='font-size:18px;font-weight:700'>📊 {safe_title}</div>"
+        "<div style='font-size:12px;color:#e0e7ff;margin-top:4px'>MetricPilot · 自动定时报表推送</div>"
+        "</div>"
+        f"<div style='padding:20px 22px;font-size:13px;line-height:1.65'>{body_block}{cta_html}</div>"
+        "<div style='padding:12px 22px;background:#f8fafc;border-top:1px solid #e2e8f0;"
+        "font-size:11px;color:#94a3b8'>此邮件由 MetricPilot 定时任务自动发送，请勿直接回复。</div>"
+        "</div></body></html>"
+    )
+
+
+async def _send_smtp_email(
+    settings: Settings,
+    recipients_csv: str,
+    subject: str,
+    plain_body: str,
+    html_body: str,
+) -> None:
+    """Send a multipart plain/HTML digest email using configured SMTP settings."""
+    host = (getattr(settings, "smtp_host", "") or "").strip()
+    if not host:
+        raise RuntimeError("未配置 SMTP_HOST，请在 .env 中配置邮件服务器参数")
+    port = int(getattr(settings, "smtp_port", 465) or 465)
+    username = (getattr(settings, "smtp_username", "") or "").strip()
+    password = getattr(settings, "smtp_password", "") or ""
+    from_addr = (getattr(settings, "smtp_from_email", "") or username or "metricpilot@localhost").strip()
+    use_ssl = bool(getattr(settings, "smtp_use_ssl", True))
+    use_tls = bool(getattr(settings, "smtp_use_tls", False))
+
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = from_addr
+    msg["To"] = recipients_csv
+    msg.set_content(plain_body)
+    msg.add_alternative(html_body, subtype="html")
+
+    def _deliver() -> None:
+        if use_ssl:
+            with smtplib.SMTP_SSL(host, port, timeout=20) as client:
+                if username and password:
+                    client.login(username, password)
+                client.send_message(msg)
+        else:
+            with smtplib.SMTP(host, port, timeout=20) as client:
+                if use_tls:
+                    client.starttls()
+                if username and password:
+                    client.login(username, password)
+                client.send_message(msg)
+
+    await asyncio.to_thread(_deliver)
 _METADATA_HOSTS = frozenset({"metadata.google.internal", "metadata.internal", "metadata"})
 _ALWAYS_BLOCKED_NETS = (
     ipaddress.ip_network("169.254.0.0/16"),
@@ -617,50 +747,84 @@ async def execute_subscription_delivery(
             status = "skipped"
             summary_text = f"已完成零模型刷新（{refresh_ms / 1000:.2f}s），未检测到异动，按策略跳过推送"
         else:
-            webhook_url = secret_box.decrypt(sub_meta["webhook_url_encrypted"])
-            validate_webhook_url(webhook_url)
-            plain_secret = (
-                secret_box.decrypt(sub_meta["secret_encrypted"])
-                if sub_meta["secret_encrypted"]
-                else None
-            )
-            share_url = await _create_delivery_share_link(
-                db_manager,
-                settings,
-                saved_report_id=sub_meta["saved_report_id"],
-                owner_id=owner_id,
-                title=report_title,
-                report_snapshot=updated_report,
-                now=now,
-            )
-            markdown_body, summary_text = format_report_digest(
-                title=f"{report_title}（{sub_meta['name']}）",
-                kb_name=str(updated_report.get("kb_name") or scope.name),
-                sections=refreshed_sections,
-                anomalies=refreshed_anomalies,
-                refresh_diff=refresh_diff,
-                elapsed_ms=refresh_ms,
-                share_url=share_url,
-            )
-            target_url, payload, headers = build_webhook_request(
-                sub_meta["channel_type"],
-                webhook_url,
-                report_title,
-                markdown_body,
-                secret=plain_secret,
-                share_url=share_url,
-            )
-            attempts = await _post_webhook(
-                sub_meta["channel_type"],
-                target_url,
-                payload,
-                headers,
-                http_client=http_client,
-                max_retries=getattr(settings, "webhook_max_retries", 3),
-                retry_base_seconds=getattr(settings, "webhook_retry_base_seconds", 1.0),
-            )
-            if attempts > 1:
-                summary_text = f"{summary_text}（重试 {attempts - 1} 次后成功）"
+            target_raw = secret_box.decrypt(sub_meta["webhook_url_encrypted"])
+            if sub_meta["channel_type"] == "email":
+                recipients = validate_email_recipients(target_raw)
+                share_url = await _create_delivery_share_link(
+                    db_manager,
+                    settings,
+                    saved_report_id=sub_meta["saved_report_id"],
+                    owner_id=owner_id,
+                    title=report_title,
+                    report_snapshot=updated_report,
+                    now=now,
+                )
+                markdown_body, summary_text = format_report_digest(
+                    title=f"{report_title}（{sub_meta['name']}）",
+                    kb_name=str(updated_report.get("kb_name") or scope.name),
+                    sections=refreshed_sections,
+                    anomalies=refreshed_anomalies,
+                    refresh_diff=refresh_diff,
+                    elapsed_ms=refresh_ms,
+                    share_url=share_url,
+                )
+                html_body = build_email_html(
+                    f"{report_title}（{sub_meta['name']}）",
+                    markdown_body,
+                    share_url=share_url,
+                )
+                await _send_smtp_email(
+                    settings,
+                    recipients,
+                    f"[MetricPilot] {report_title}（{sub_meta['name']}）",
+                    markdown_body,
+                    html_body,
+                )
+            else:
+                webhook_url = target_raw
+                validate_webhook_url(webhook_url)
+                plain_secret = (
+                    secret_box.decrypt(sub_meta["secret_encrypted"])
+                    if sub_meta["secret_encrypted"]
+                    else None
+                )
+                share_url = await _create_delivery_share_link(
+                    db_manager,
+                    settings,
+                    saved_report_id=sub_meta["saved_report_id"],
+                    owner_id=owner_id,
+                    title=report_title,
+                    report_snapshot=updated_report,
+                    now=now,
+                )
+                markdown_body, summary_text = format_report_digest(
+                    title=f"{report_title}（{sub_meta['name']}）",
+                    kb_name=str(updated_report.get("kb_name") or scope.name),
+                    sections=refreshed_sections,
+                    anomalies=refreshed_anomalies,
+                    refresh_diff=refresh_diff,
+                    elapsed_ms=refresh_ms,
+                    share_url=share_url,
+                )
+                target_url, payload, headers = build_webhook_request(
+                    sub_meta["channel_type"],
+                    webhook_url,
+                    report_title,
+                    markdown_body,
+                    secret=plain_secret,
+                    share_url=share_url,
+                )
+                attempts = await _post_webhook(
+                    sub_meta["channel_type"],
+                    target_url,
+                    payload,
+                    headers,
+                    http_client=http_client,
+                    max_retries=getattr(settings, "webhook_max_retries", 3),
+                    retry_base_seconds=getattr(settings, "webhook_retry_base_seconds", 1.0),
+                )
+                if attempts > 1:
+                    summary_text = f"{summary_text}（重试 {attempts - 1} 次后成功）"
     except Exception as exc:
         status = "error"
         error_message = str(exc)[:500]

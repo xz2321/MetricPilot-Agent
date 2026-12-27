@@ -7,6 +7,7 @@ import {
   Loader2,
   LogOut,
   MessageSquarePlus,
+  Moon,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
@@ -14,9 +15,11 @@ import {
   Search,
   Shield,
   Sparkles,
+  Sun,
   Trash2,
   X,
 } from "lucide-react";
+import type { UiTheme } from "../lib/uiTheme";
 import type {
   HealthStatus,
   KnowledgeBaseSummary,
@@ -57,6 +60,9 @@ interface SidebarProps {
   onOpenAdmin?: () => void;
   onOpenChangePassword?: () => void;
   onLogout: () => void;
+  uiTheme?: UiTheme;
+  onToggleTheme?: () => void;
+  onOpenCommandPalette?: () => void;
 }
 
 export function Sidebar({
@@ -91,6 +97,9 @@ export function Sidebar({
   onOpenAdmin,
   onOpenChangePassword,
   onLogout,
+  uiTheme = "light",
+  onToggleTheme,
+  onOpenCommandPalette,
 }: SidebarProps) {
   const activeKb = knowledgeBases.find((kb) => kb.id === selectedKbId);
   const [sessionQuery, setSessionQuery] = useState("");
@@ -143,6 +152,33 @@ export function Sidebar({
           </div>
         </div>
         <div className="flex items-center gap-1">
+          {onOpenCommandPalette && (
+            <button
+              type="button"
+              onClick={onOpenCommandPalette}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-1 text-[10px] font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
+              title="全局快捷搜索 (Ctrl+K)"
+              aria-label="全局快捷搜索"
+            >
+              <Search className="h-3 w-3" />
+              <span className="font-mono">⌘K</span>
+            </button>
+          )}
+          {onToggleTheme && (
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              className="rounded-md p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+              aria-label={uiTheme === "dark" ? "切换到浅色模式" : "切换到暗色模式"}
+              title={uiTheme === "dark" ? "切换到浅色模式" : "切换到暗色模式"}
+            >
+              {uiTheme === "dark" ? (
+                <Sun className="h-4 w-4 text-amber-400" />
+              ) : (
+                <Moon className="h-4 w-4" />
+              )}
+            </button>
+          )}
           {onToggleCollapse && (
             <button
               type="button"
@@ -671,6 +707,32 @@ export function Sidebar({
       </div>
 
       <div className="flex flex-col items-center gap-2.5">
+        {onOpenCommandPalette && (
+          <button
+            type="button"
+            onClick={onOpenCommandPalette}
+            className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 transition hover:bg-slate-50 hover:text-slate-900"
+            aria-label="全局快捷搜索"
+            title="全局快捷搜索 (Ctrl+K)"
+          >
+            <Search className="h-4 w-4" />
+          </button>
+        )}
+        {onToggleTheme && (
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 transition hover:bg-slate-50 hover:text-slate-900"
+            aria-label={uiTheme === "dark" ? "切换到浅色模式" : "切换到暗色模式"}
+            title={uiTheme === "dark" ? "切换到浅色模式" : "切换到暗色模式"}
+          >
+            {uiTheme === "dark" ? (
+              <Sun className="h-4 w-4 text-amber-400" />
+            ) : (
+              <Moon className="h-4 w-4" />
+            )}
+          </button>
+        )}
         {currentUser.role === "admin" && onOpenAdmin && (
           <button
             type="button"

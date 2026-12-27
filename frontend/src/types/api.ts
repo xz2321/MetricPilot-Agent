@@ -600,7 +600,7 @@ export interface ReportSubscription {
   id: string;
   saved_report_id: string;
   name: string;
-  channel_type: "feishu" | "dingtalk" | "wecom" | "webhook";
+  channel_type: "feishu" | "dingtalk" | "wecom" | "webhook" | "email";
   webhook_preview: string;
   has_secret: boolean;
   schedule_kind: "daily" | "weekly" | "interval";

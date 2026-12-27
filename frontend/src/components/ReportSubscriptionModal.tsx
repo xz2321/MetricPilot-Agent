@@ -35,6 +35,7 @@ const CHANNEL_LABELS: Record<ReportSubscription["channel_type"], string> = {
   dingtalk: "钉钉机器人",
   wecom: "企业微信",
   webhook: "通用 Webhook",
+  email: "邮件 (SMTP)",
 };
 
 const WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
@@ -44,6 +45,7 @@ const WEBHOOK_PLACEHOLDERS: Record<ReportSubscription["channel_type"], string> =
   dingtalk: "https://oapi.dingtalk.com/robot/send?access_token=...",
   wecom: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...",
   webhook: "https://your-service.example.com/webhook/report",
+  email: "ceo@company.com, ops@company.com",
 };
 
 function formatSchedule(sub: ReportSubscription): string {
@@ -334,13 +336,16 @@ export function ReportSubscriptionModal({
                     <option value="dingtalk">钉钉群机器人（DingTalk）</option>
                     <option value="wecom">企业微信机器人（WeCom）</option>
                     <option value="webhook">通用 Webhook（HTTPS POST）</option>
+                    <option value="email">邮件推送（SMTP HTML 早报）</option>
                   </select>
                 </div>
               </div>
 
               <div>
                 <label className="mb-1 block text-[11px] font-medium text-slate-700">
-                  Webhook 地址（加密存储，仅展示脱敏前缀）
+                  {channelType === "email"
+                    ? "收件人邮箱（多个用逗号分隔，加密存储）"
+                    : "Webhook 地址（加密存储，仅展示脱敏前缀）"}
                 </label>
                 <input
                   value={webhookUrl}
@@ -348,20 +353,27 @@ export function ReportSubscriptionModal({
                   placeholder={WEBHOOK_PLACEHOLDERS[channelType]}
                   className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs outline-none focus:border-indigo-500"
                 />
+                {channelType === "email" && (
+                  <p className="mt-1 text-[10px] text-slate-500">
+                    需在后端 <code className="font-mono">.env</code> 配置 <code className="font-mono">SMTP_HOST</code> 等参数，邮件正文自动附带 HTML 摘要与只读看板按钮。
+                  </p>
+                )}
               </div>
 
-              <div>
-                <label className="mb-1 block text-[11px] font-medium text-slate-700">
-                  签名密钥 Secret（可选，飞书/钉钉加签或通用 Webhook HMAC）
-                </label>
-                <input
-                  type="password"
-                  value={secret}
-                  onChange={(e) => setSecret(e.target.value)}
-                  placeholder="留空则不加签"
-                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs outline-none focus:border-indigo-500"
-                />
-              </div>
+              {channelType !== "email" && (
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-slate-700">
+                    签名密钥 Secret（可选，飞书/钉钉加签或通用 Webhook HMAC）
+                  </label>
+                  <input
+                    type="password"
+                    value={secret}
+                    onChange={(e) => setSecret(e.target.value)}
+                    placeholder="留空则不加签"
+                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs outline-none focus:border-indigo-500"
+                  />
+                </div>
+              )}
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div>

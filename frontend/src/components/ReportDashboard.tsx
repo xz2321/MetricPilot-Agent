@@ -1,7 +1,9 @@
 import { lazy, Suspense, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowDownRight,
+  ArrowUp,
   ArrowUpRight,
   BarChart3,
   Bell,
@@ -12,30 +14,40 @@ import {
   Compass,
   Download,
   FileSpreadsheet,
+  FileText,
   Filter,
   FlaskConical,
   HelpCircle,
   Lightbulb,
+  Loader2,
   Maximize2,
   Minimize2,
+  Pencil,
+  Play,
+  Presentation,
   Printer,
   RefreshCw,
   Share2,
   ShieldCheck,
   Sparkles,
   Table2,
+  Trash2,
   TrendingUp,
   Zap,
 } from "lucide-react";
 import {
   applyReportFilters,
   createReportShare,
+  exportReportDocx,
+  exportReportPptx,
   exportReportXlsx,
   fetchReportFilterOptions,
   fetchReportShares,
   refreshSavedReport,
   revokeReportShare,
+  runCustomSql,
   saveReport,
+  updateSavedReportSections,
 } from "../lib/api";
 import {
   buildClientChartOption,
@@ -77,12 +89,28 @@ function SectionCard({
   highlighted = false,
   isBusy,
   readOnly = false,
+  canManage = false,
+  isFirst = false,
+  isLast = false,
+  knowledgeBaseId,
+  savedReportId,
+  onMove,
+  onDelete,
+  onSectionUpdated,
   onFollowUp,
 }: {
   section: ReportSection;
   highlighted?: boolean;
   isBusy: boolean;
   readOnly?: boolean;
+  canManage?: boolean;
+  isFirst?: boolean;
+  isLast?: boolean;
+  knowledgeBaseId?: string;
+  savedReportId?: string;
+  onMove?: (dir: -1 | 1) => void;
+  onDelete?: () => void;
+  onSectionUpdated?: (updated: ReportSection) => void;
   onFollowUp: (prompt: string) => void;
 }) {
   const hasChart = Boolean(section.chart && section.chart.chart_type !== "table_only");
@@ -90,6 +118,45 @@ function SectionCard({
   const [chartOverride, setChartOverride] = useState<ChartViewMode>("auto");
   const tab = selectedTab ?? (hasChart ? "chart" : "table");
   const [showKpiSql, setShowKpiSql] = useState(false);
+  const [editingSql, setEditingSql] = useState(false);
+  const [draftSql, setDraftSql] = useState(section.sql || "");
+  const [sqlBusy, setSqlBusy] = useState(false);
+  const [sqlErr, setSqlErr] = useState<string | null>(null);
+
+  const handleRunSectionSql = async () => {
+    if (!knowledgeBaseId || !draftSql.trim()) return;
+    setSqlBusy(true);
+    setSqlErr(null);
+    try {
+      const res = await runCustomSql({
+        knowledge_base_id: knowledgeBaseId,
+        sql: draftSql,
+        title: section.title,
+        kind: section.kind,
+        saved_report_id: savedReportId || null,
+        section_id: section.id,
+      });
+      const updated: ReportSection = {
+        ...section,
+        status: "done",
+        error: undefined,
+        sql: res.sql,
+        columns: res.columns,
+        rows: res.rows,
+        row_count: res.row_count,
+        truncated: res.truncated,
+        chart: res.chart ?? undefined,
+        kpis: res.kpis?.length ? (res.kpis as unknown as ReportSection["kpis"]) : section.kpis,
+      };
+      onSectionUpdated?.(updated);
+      setEditingSql(false);
+      setTab(res.chart && res.chart.chart_type !== "table_only" ? "chart" : "table");
+    } catch (err) {
+      setSqlErr(err instanceof Error ? err.message : "SQL 执行失败");
+    } finally {
+      setSqlBusy(false);
+    }
+  };
 
   const cols =
     section.columns && section.columns.length > 0
@@ -189,6 +256,7 @@ function SectionCard({
   return (
     <div
       id={`report-sec-${section.id}`}
+      data-section-id={section.id}
       className={`${colSpanClass} print-avoid-break rounded-xl border bg-white shadow-xs transition-all duration-300 ${
         highlighted
           ? "border-violet-400 ring-2 ring-violet-300/70"
@@ -274,6 +342,36 @@ function SectionCard({
               下钻
             </button>
           )}
+          {canManage && (
+            <div className="ml-1 inline-flex items-center gap-0.5 rounded-md border border-slate-200 bg-slate-50 p-0.5">
+              <button
+                type="button"
+                disabled={isFirst}
+                onClick={() => onMove?.(-1)}
+                className="rounded p-0.5 text-slate-500 hover:bg-white hover:text-slate-900 disabled:opacity-30"
+                title="上移卡片"
+              >
+                <ArrowUp className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                disabled={isLast}
+                onClick={() => onMove?.(1)}
+                className="rounded p-0.5 text-slate-500 hover:bg-white hover:text-slate-900 disabled:opacity-30"
+                title="下移卡片"
+              >
+                <ArrowDown className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onDelete?.()}
+                className="rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                title="从看板移除此卡片"
+              >
+                <Trash2 className="h-3 w-3" />
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -317,9 +415,61 @@ function SectionCard({
             />
           </div>
         ) : tab === "sql" && section.sql ? (
-          <pre className="max-h-72 overflow-auto rounded-lg bg-slate-900 p-3 font-mono text-xs leading-relaxed text-slate-100">
-            {section.sql}
-          </pre>
+          <div className="space-y-2 rounded-lg bg-slate-900 p-3">
+            {!readOnly && knowledgeBaseId && (
+              <div className="flex items-center justify-between text-[11px] text-slate-400">
+                <span>自动经 sqlglot 只读校验与 RLS/脱敏保护（0 Token）</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (editingSql) {
+                      setEditingSql(false);
+                      setSqlErr(null);
+                    } else {
+                      setDraftSql(section.sql || "");
+                      setEditingSql(true);
+                      setSqlErr(null);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded bg-indigo-600 px-2 py-0.5 text-white hover:bg-indigo-500"
+                >
+                  <Pencil className="h-3 w-3" />
+                  {editingSql ? "取消" : "微调重跑"}
+                </button>
+              </div>
+            )}
+            {editingSql ? (
+              <div className="space-y-2">
+                <textarea
+                  value={draftSql}
+                  onChange={(e) => setDraftSql(e.target.value)}
+                  rows={6}
+                  spellCheck={false}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 p-2.5 font-mono text-xs leading-relaxed text-emerald-300 outline-none focus:border-indigo-400"
+                />
+                {sqlErr && (
+                  <div className="rounded border border-rose-500/40 bg-rose-950/60 px-2.5 py-1.5 text-[11px] text-rose-300">
+                    {sqlErr}
+                  </div>
+                )}
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={sqlBusy || !draftSql.trim()}
+                    onClick={() => void handleRunSectionSql()}
+                    className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                  >
+                    {sqlBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}
+                    执行并更新卡片
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <pre className="max-h-72 overflow-auto font-mono text-xs leading-relaxed text-slate-100">
+                {section.sql}
+              </pre>
+            )}
+          </div>
         ) : !section.rows || section.rows.length === 0 ? (
           <div className="py-8 text-center text-xs text-slate-400">查询结果为空</div>
         ) : (
@@ -382,6 +532,9 @@ export function ReportDashboard({
 }: ReportDashboardProps) {
   const [fullscreen, setFullscreen] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [exportingDocx, setExportingDocx] = useState(false);
+  const [exportingPptx, setExportingPptx] = useState(false);
+  const [localSections, setLocalSections] = useState<ReportSection[] | null>(null);
   const [saving, setSaving] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [subModalOpen, setSubModalOpen] = useState(false);
@@ -407,7 +560,77 @@ export function ReportDashboard({
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
 
   const effectiveKbId = report.knowledge_base_id || knowledgeBaseId || "";
-  const displaySections = filteredSections ?? report.sections;
+  const baseSections = localSections ?? report.sections;
+  const displaySections = filteredSections ?? baseSections;
+
+  const captureChartSnapshots = (): Record<string, string> => {
+    const snapshots: Record<string, string> = {};
+    const root = dashboardRef.current;
+    if (!root) return snapshots;
+    root.querySelectorAll<HTMLElement>("[data-section-id]").forEach((cardEl) => {
+      const sid = cardEl.getAttribute("data-section-id");
+      const canvas = cardEl.querySelector("canvas");
+      if (!sid || !canvas) return;
+      try {
+        snapshots[sid] = canvas.toDataURL("image/png", 1.0);
+      } catch {
+        // ignore tainted canvas
+      }
+    });
+    return snapshots;
+  };
+
+  const persistSectionsChange = async (nextSections: ReportSection[]) => {
+    setLocalSections(nextSections);
+    if (!report.saved_report_id) return;
+    try {
+      const detail = await updateSavedReportSections(report.saved_report_id, nextSections);
+      setLocalSections(null);
+      onRefreshed?.(detail);
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "保存看板卡片调整失败");
+    }
+  };
+
+  const handleMoveSection = (idx: number, dir: -1 | 1) => {
+    const target = idx + dir;
+    if (target < 0 || target >= baseSections.length) return;
+    const copy = [...baseSections];
+    const [moved] = copy.splice(idx, 1);
+    copy.splice(target, 0, moved);
+    void persistSectionsChange(copy);
+  };
+
+  const handleDeleteSection = (idx: number) => {
+    if (baseSections.length <= 1) {
+      window.alert("看板至少需要保留一张卡片");
+      return;
+    }
+    if (!window.confirm(`确定从看板移除「${baseSections[idx].title}」吗？`)) return;
+    const copy = baseSections.filter((_, i) => i !== idx);
+    void persistSectionsChange(copy);
+  };
+
+  const handleSectionUpdated = (updated: ReportSection) => {
+    if (filteredSections) {
+      setFilteredSections(filteredSections.map((s) => (s.id === updated.id ? updated : s)));
+      return;
+    }
+    setLocalSections(baseSections.map((s) => (s.id === updated.id ? updated : s)));
+    if (report.saved_report_id) {
+      onRefreshed?.({
+        id: report.saved_report_id,
+        knowledge_base_id: effectiveKbId,
+        report: {
+          ...report,
+          sections: baseSections.map((s) => (s.id === updated.id ? updated : s)),
+        },
+        last_refreshed_at: new Date().toISOString(),
+        created_at: "",
+        updated_at: new Date().toISOString(),
+      });
+    }
+  };
 
   const handleToggleFilter = async () => {
     const nextOpen = !filterOpen;
@@ -590,7 +813,7 @@ export function ReportDashboard({
   const handleExportXlsx = async () => {
     setExporting(true);
     try {
-      const blob = await exportReportXlsx(report);
+      const blob = await exportReportXlsx({ ...report, sections: displaySections });
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
@@ -601,6 +824,48 @@ export function ReportDashboard({
       window.alert(err instanceof Error ? err.message : "导出 Excel 失败");
     } finally {
       setExporting(false);
+    }
+  };
+
+  const handleExportDocx = async () => {
+    setExportingDocx(true);
+    try {
+      const chartImages = captureChartSnapshots();
+      const blob = await exportReportDocx(
+        { ...report, sections: displaySections },
+        chartImages
+      );
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${report.title || "metricpilot-report"}.docx`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "导出 Word 失败");
+    } finally {
+      setExportingDocx(false);
+    }
+  };
+
+  const handleExportPptx = async () => {
+    setExportingPptx(true);
+    try {
+      const chartImages = captureChartSnapshots();
+      const blob = await exportReportPptx(
+        { ...report, sections: displaySections },
+        chartImages
+      );
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${report.title || "metricpilot-report"}.pptx`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "导出 PPT 失败");
+    } finally {
+      setExportingPptx(false);
     }
   };
 
@@ -723,7 +988,27 @@ export function ReportDashboard({
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:border-indigo-300 hover:text-indigo-700 disabled:opacity-50"
           >
             <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
-            {exporting ? "导出中..." : "导出 Excel"}
+            {exporting ? "导出中..." : "Excel"}
+          </button>
+          <button
+            type="button"
+            disabled={streaming || exportingDocx}
+            onClick={() => void handleExportDocx()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:border-indigo-300 hover:text-indigo-700 disabled:opacity-50"
+            title="导出含图表快照的 Word (.docx) 汇报简报"
+          >
+            <FileText className="h-3.5 w-3.5 text-sky-600" />
+            {exportingDocx ? "导出中..." : "Word"}
+          </button>
+          <button
+            type="button"
+            disabled={streaming || exportingPptx}
+            onClick={() => void handleExportPptx()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:border-indigo-300 hover:text-indigo-700 disabled:opacity-50"
+            title="导出 16:9 PowerPoint (.pptx) 汇报幻灯片"
+          >
+            <Presentation className="h-3.5 w-3.5 text-orange-600" />
+            {exportingPptx ? "导出中..." : "PPT"}
           </button>
           <button
             type="button"
@@ -835,13 +1120,21 @@ export function ReportDashboard({
       )}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        {displaySections.map((section) => (
+        {displaySections.map((section, idx) => (
           <SectionCard
             key={section.id}
             section={section}
             highlighted={highlightedSectionId === section.id}
             isBusy={isBusy}
             readOnly={readOnly}
+            canManage={!readOnly && Boolean(report.saved_report_id) && !filteredSections}
+            isFirst={idx === 0}
+            isLast={idx === displaySections.length - 1}
+            knowledgeBaseId={effectiveKbId}
+            savedReportId={report.saved_report_id}
+            onMove={(dir) => handleMoveSection(idx, dir)}
+            onDelete={() => handleDeleteSection(idx)}
+            onSectionUpdated={handleSectionUpdated}
             onFollowUp={onFollowUp}
           />
         ))}

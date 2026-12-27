@@ -1,12 +1,15 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { ArrowLeft, BookmarkCheck, Loader2, Menu } from "lucide-react";
 import { AuthScreen } from "./components/AuthScreen";
+import { CommandPaletteModal } from "./components/CommandPaletteModal";
 import { Composer } from "./components/Composer";
 import { EmptyState } from "./components/EmptyState";
 import { MessageItem } from "./components/MessageItem";
+import { PinToDashboardModal, type PinCardDraft } from "./components/PinToDashboardModal";
 import { ReportDashboard } from "./components/ReportDashboard";
 import { SharedReportView } from "./components/SharedReportView";
 import { Sidebar } from "./components/Sidebar";
+import { applyUiTheme, loadUiTheme, type UiTheme } from "./lib/uiTheme";
 import type { HubTab } from "./components/data-hub/DataHubModal";
 import { applyChatSseEvent, finalizeSteps } from "./hooks/useChatStream";
 import {
@@ -109,6 +112,28 @@ export default function App() {
   const [bypassCache, setBypassCache] = useState(false);
   const [savedReports, setSavedReports] = useState<SavedReportSummary[]>([]);
   const [activeSavedReport, setActiveSavedReport] = useState<SavedReportDetail | null>(null);
+  const [uiTheme, setUiTheme] = useState<UiTheme>(() => loadUiTheme());
+  const [cmdPaletteOpen, setCmdPaletteOpen] = useState(false);
+  const [pinDraft, setPinDraft] = useState<PinCardDraft | null>(null);
+
+  useEffect(() => {
+    applyUiTheme(uiTheme);
+  }, [uiTheme]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCmdPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const handleToggleUiTheme = () => {
+    setUiTheme((prev) => (prev === "dark" ? "light" : "dark"));
+  };
 
   const abortControllersRef = useRef<Record<string, AbortController>>({});
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -887,6 +912,9 @@ export default function App() {
         onOpenAdmin={currentUser.role === "admin" ? () => setAdminOpen(true) : undefined}
         onOpenChangePassword={() => setPwdModalOpen(true)}
         onLogout={handleLogout}
+        uiTheme={uiTheme}
+        onToggleTheme={handleToggleUiTheme}
+        onOpenCommandPalette={() => setCmdPaletteOpen(true)}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -1043,6 +1071,7 @@ export default function App() {
                           patchChatMessageReport(activeSessionId, messageId, detail)
                       : undefined
                   }
+                  onPinCard={(draft) => setPinDraft(draft)}
                 />
                 );
               })}
@@ -1126,6 +1155,46 @@ export default function App() {
           />
         )}
       </Suspense>
+
+      <PinToDashboardModal
+        open={Boolean(pinDraft)}
+        draft={pinDraft}
+        savedReports={savedReports}
+        onClose={() => setPinDraft(null)}
+        onPinned={(detail, openNow) => {
+          void refreshSavedReportsList();
+          if (openNow) {
+            setActiveSavedReport(detail);
+          }
+        }}
+      />
+
+      <CommandPaletteModal
+        open={cmdPaletteOpen}
+        onClose={() => setCmdPaletteOpen(false)}
+        sessions={sessions}
+        savedReports={savedReports}
+        knowledgeBases={knowledgeBases}
+        uiTheme={uiTheme}
+        isAdmin={currentUser.role === "admin"}
+        onNewChat={() => {
+          setActiveSavedReport(null);
+          setActiveSessionId(null);
+        }}
+        onSelectSession={(id) => void handleSelectSession(id)}
+        onSelectSavedReport={(id) => void handleSelectSavedReport(id)}
+        onSelectKb={(id) => {
+          setSelectedKbId(id);
+          saveSelectedKbId(id);
+        }}
+        onToggleReportMode={() => setReportMode((v) => !v)}
+        onOpenDataHub={() => {
+          setDataHubInitialTab("knowledge-bases");
+          setDataHubOpen(true);
+        }}
+        onToggleTheme={handleToggleUiTheme}
+        onOpenAdmin={currentUser.role === "admin" ? () => setAdminOpen(true) : undefined}
+      />
     </div>
   );
 }

@@ -6,6 +6,7 @@ import type {
   AuditLogDetail,
   AuditLogResponse,
   AuthResponse,
+  ChartPayload,
   DataSourceSummary,
   DepartmentItem,
   DraftDetail,
@@ -734,6 +735,94 @@ export async function exportReportXlsx(report: ReportPayload): Promise<Blob> {
     throw new Error(`导出报表失败 (${resp.status})`);
   }
   return await resp.blob();
+}
+
+export async function exportReportDocx(
+  report: ReportPayload,
+  chartImages: Record<string, string> = {}
+): Promise<Blob> {
+  const resp = await fetch("/api/reports/export-docx", {
+    method: "POST",
+    headers: buildHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ ...report, chart_images: chartImages }),
+  });
+  if (!resp.ok) {
+    if (resp.status === 401) notifyUnauthorized();
+    throw new Error(`导出 Word 失败 (${resp.status})`);
+  }
+  return await resp.blob();
+}
+
+export async function exportReportPptx(
+  report: ReportPayload,
+  chartImages: Record<string, string> = {}
+): Promise<Blob> {
+  const resp = await fetch("/api/reports/export-pptx", {
+    method: "POST",
+    headers: buildHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ ...report, chart_images: chartImages }),
+  });
+  if (!resp.ok) {
+    if (resp.status === 401) notifyUnauthorized();
+    throw new Error(`导出 PPT 失败 (${resp.status})`);
+  }
+  return await resp.blob();
+}
+
+export function pinCardToReport(payload: {
+  knowledge_base_id: string;
+  saved_report_id?: string | null;
+  new_report_title?: string;
+  card_title: string;
+  sql?: string;
+  sub_query?: string;
+  explanation?: string;
+  columns: string[];
+  rows: Array<Record<string, unknown>>;
+  chart?: ChartPayload | null;
+}): Promise<SavedReportDetail> {
+  return jsonRequest<SavedReportDetail>("/api/reports/pin-card", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateSavedReportSections(
+  reportId: string,
+  sections: ReportSection[],
+  title?: string
+): Promise<SavedReportDetail> {
+  return jsonRequest<SavedReportDetail>(`/api/reports/${encodeURIComponent(reportId)}/sections`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sections, title }),
+  });
+}
+
+export function runCustomSql(payload: {
+  knowledge_base_id: string;
+  sql: string;
+  title?: string;
+  kind?: string;
+  saved_report_id?: string | null;
+  section_id?: string | null;
+}): Promise<{
+  sql: string;
+  columns: string[];
+  rows: Array<Record<string, unknown>>;
+  row_count: number;
+  truncated: boolean;
+  chart?: ChartPayload | null;
+  kpis?: Array<Record<string, unknown>>;
+  elapsed_ms: number;
+  persisted: boolean;
+}> {
+  return jsonRequest("/api/reports/run-sql", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
 }
 
 export function fetchSavedReports(): Promise<SavedReportSummary[]> {

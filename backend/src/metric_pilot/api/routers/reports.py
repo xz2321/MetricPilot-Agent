@@ -40,6 +40,7 @@ from metric_pilot.db.models import (
     TableMetaModel,
 )
 from metric_pilot.db.repositories import KnowledgeBaseScope, MetadataRepository, can_access_kb
+from metric_pilot.reports.exporters import build_report_docx, build_report_pptx
 from metric_pilot.reports.filters import apply_report_filters_to_sql, get_kb_filter_options
 from metric_pilot.security.admin_audit import record_admin_audit
 from metric_pilot.security.auth import CurrentUser
@@ -83,6 +84,40 @@ class ReportExportRequest(BaseModel):
     hypotheses: list[dict[str, Any]] = Field(default_factory=list)
     action_items: list[dict[str, Any]] = Field(default_factory=list)
     sections: list[ReportExportSection] = Field(default_factory=list)
+    chart_images: dict[str, str] = Field(default_factory=dict)
+
+
+class PinCardRequest(BaseModel):
+    """Pin a single chat result/chart card into a new or existing saved dashboard."""
+
+    knowledge_base_id: str = Field(..., min_length=1, max_length=64)
+    saved_report_id: str | None = Field(default=None, max_length=64)
+    new_report_title: str = Field(default="", max_length=256)
+    card_title: str = Field(..., min_length=1, max_length=200)
+    sql: str = ""
+    sub_query: str = ""
+    explanation: str = ""
+    columns: list[str] = Field(default_factory=list)
+    rows: list[dict[str, Any]] = Field(default_factory=list)
+    chart: dict[str, Any] | None = None
+
+
+class UpdateReportSectionsRequest(BaseModel):
+    """Reorder, remove, or update cards inside a saved report dashboard."""
+
+    sections: list[dict[str, Any]] = Field(..., min_length=1)
+    title: str | None = Field(default=None, max_length=256)
+
+
+class RunCustomSqlRequest(BaseModel):
+    """Inline analyst SQL tweak request with mandatory read-only guardrails & RLS."""
+
+    knowledge_base_id: str = Field(..., min_length=1, max_length=64)
+    sql: str = Field(..., min_length=1, max_length=20000)
+    title: str = Field(default="自定义 SQL 查询", max_length=200)
+    kind: str = Field(default="chart", max_length=32)
+    saved_report_id: str | None = Field(default=None, max_length=64)
+    section_id: str | None = Field(default=None, max_length=64)
 
 
 class SaveReportRequest(BaseModel):
@@ -673,6 +708,318 @@ async def list_report_shares(
             )
         ).scalars().all()
     return [_serialize_share(r) for r in rows]
+
+
+@reports_router.post("/pin-card", response_model=SavedReportDetail, status_code=201)
+async def pin_card_to_report(
+    body: PinCardRequest,
+    db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+) -> SavedReportDetail:
+    """Pin a chat chart/table card into an existing or brand-new custom dashboard."""
+    now = datetime.now(timezone.utc)
+    card_title = body.card_title.strip() or "固定分析卡片"
+    new_section: dict[str, Any] = {
+        "id": f"pin_{uuid.uuid4().hex[:8]}",
+        "kind": "chart" if body.chart else "table",
+        "title": card_title,
+        "sub_query": (body.sub_query or card_title).strip(),
+        "explanation": body.explanation.strip(),
+        "status": "done",
+        "sql": body.sql.strip(),
+        "base_sql": body.sql.strip(),
+        "columns": list(body.columns),
+        "rows": list(body.rows[:200]),
+        "row_count": len(body.rows),
+        "truncated": len(body.rows) > 200,
+    }
+    if body.chart:
+        new_section["chart"] = dict(body.chart)
+
+    async with db_manager.session() as session:
+        async with session.begin():
+            kb = await session.get(KnowledgeBaseModel, body.knowledge_base_id)
+            if kb is None:
+                raise HTTPException(status_code=404, detail="关联的知识库不存在")
+            repo = MetadataRepository(session)
+            scope = await repo.get_knowledge_base_scope(body.knowledge_base_id)
+            if scope is not None and not can_access_kb(
+                scope,
+                current_user.id,
+                current_user.is_admin,
+                user_department_ids=current_user.department_ids,
+            ):
+                raise HTTPException(status_code=403, detail="无权访问该私有知识库")
+
+            if body.saved_report_id:
+                report_row = await session.get(SavedReportModel, body.saved_report_id)
+                if report_row is None or (
+                    report_row.owner_id not in (None, current_user.id)
+                    and not current_user.is_admin
+                ):
+                    raise HTTPException(status_code=404, detail="目标常用报表不存在")
+                if report_row.knowledge_base_id != body.knowledge_base_id:
+                    raise HTTPException(status_code=400, detail="卡片与目标看板所属知识库不一致")
+                payload = dict(report_row.report_json or {})
+                sections = list(payload.get("sections") or [])
+                sections.append(new_section)
+                payload["sections"] = _cap_section_rows(sections)
+                payload["last_refreshed_at"] = now.isoformat()
+                report_row.report_json = payload
+                report_row.last_refreshed_at = now
+                target_row = report_row
+            else:
+                report_id = uuid.uuid4().hex
+                dashboard_title = (
+                    body.new_report_title.strip() or f"{card_title[:32]} · 自定义看板"
+                )
+                payload = {
+                    "report_id": report_id,
+                    "report_kind": "custom",
+                    "saved_report_id": report_id,
+                    "knowledge_base_id": body.knowledge_base_id,
+                    "kb_name": kb.name,
+                    "title": dashboard_title,
+                    "subtitle": "由对话分析卡片固定组装，支持零模型刷新与分享推送",
+                    "scope_note": "",
+                    "generated_at": format_current_time_context(),
+                    "last_refreshed_at": now.isoformat(),
+                    "executive_summary": "",
+                    "key_findings": [],
+                    "recommendations": [],
+                    "sections": [new_section],
+                }
+                target_row = SavedReportModel(
+                    id=report_id,
+                    knowledge_base_id=body.knowledge_base_id,
+                    owner_id=current_user.id,
+                    title=dashboard_title,
+                    subtitle=payload["subtitle"],
+                    scope_note="",
+                    report_json=payload,
+                    last_refreshed_at=now,
+                )
+                session.add(target_row)
+        await session.refresh(target_row)
+        return _serialize_detail(target_row)
+
+
+@reports_router.post("/run-sql")
+async def run_custom_sql(
+    body: RunCustomSqlRequest,
+    db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
+    settings: Annotated[Settings, Depends(get_app_settings)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+) -> dict[str, Any]:
+    """Execute an analyst-tweaked read-only SQL query with AST guardrails, RLS, and masking."""
+    started = time.perf_counter()
+    async with db_manager.session() as session:
+        repo = MetadataRepository(session)
+        scope = await repo.get_knowledge_base_scope(body.knowledge_base_id)
+        if scope is None:
+            raise HTTPException(status_code=404, detail="关联的知识库不存在")
+        if not can_access_kb(
+            scope,
+            current_user.id,
+            current_user.is_admin,
+            user_department_ids=current_user.department_ids,
+        ):
+            raise HTTPException(status_code=403, detail="无权访问该私有知识库")
+        rls_rules, mask_rules = await load_user_kb_policies(
+            session,
+            body.knowledge_base_id,
+            user_id=current_user.id,
+            is_admin=current_user.is_admin,
+            user_department_ids=current_user.department_ids,
+        )
+
+    dialect: str = (
+        scope.dialect
+        if scope.dialect in {"mysql", "starrocks", "doris", "clickhouse", "mssql"}
+        else "postgres"
+    )
+    try:
+        validated = validate_and_rewrite_sql(
+            body.sql,
+            dialect=dialect,  # type: ignore[arg-type]
+            allowed_tables=set(scope.allowed_tables),
+            allowed_schema=scope.schema_name,
+            max_rows=settings.sql_max_rows,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"SQL 安全校验未通过：{exc}") from exc
+
+    try:
+        async with db_manager.session() as dw_session:
+            executor: Any = resolve_query_executor(scope, dw_session, settings)
+            if rls_rules or mask_rules:
+                executor = PolicyEnforcedQueryExecutor(
+                    executor,
+                    dialect=dialect,
+                    rls_rules=rls_rules,
+                    mask_rules=mask_rules,
+                )
+            exec_res = await executor.execute(
+                validated.sql,
+                effective_limit=validated.effective_limit,
+                check_truncation=validated.check_truncation,
+            )
+    except ExternalDbFriendlyError as exc:
+        raise HTTPException(status_code=400, detail=exc.user_message) from exc
+    except Exception as exc:
+        if is_external_db_connection_error(exc):
+            raise HTTPException(
+                status_code=400,
+                detail=format_external_db_error(exc, dialect=dialect, operation="执行自定义 SQL"),
+            ) from exc
+        raise HTTPException(status_code=400, detail=f"SQL 执行失败：{exc}") from exc
+
+    cols = list(exec_res.get("columns") or [])
+    rows = list(exec_res.get("rows") or [])
+    row_count = int(exec_res.get("row_count", len(rows)))
+    truncated = bool(exec_res.get("truncated", False))
+    kpis: list[dict[str, Any]] = []
+    chart_payload: dict[str, Any] | None = None
+    card_title = body.title.strip() or "自定义 SQL 查询"
+
+    if body.kind == "kpi":
+        kpis = _extract_kpi_items(cols, rows)
+    elif rows:
+        viz = run_analysis_and_viz(
+            card_title,
+            [{**exec_res, "sub_query": card_title}],
+            stream_writer=None,
+        )
+        chart_spec = viz.get("chart_spec") or {}
+        if chart_spec.get("chart_type") and chart_spec.get("chart_type") != "table_only":
+            chart_payload = {
+                "chart_type": chart_spec["chart_type"],
+                "title": card_title,
+                "option": chart_spec.get("echarts_option") or {},
+            }
+
+    persisted = False
+    if body.saved_report_id and body.section_id:
+        async with db_manager.session() as session:
+            async with session.begin():
+                report_row = await session.get(SavedReportModel, body.saved_report_id)
+                if report_row is not None and (
+                    report_row.owner_id in (None, current_user.id) or current_user.is_admin
+                ):
+                    payload = dict(report_row.report_json or {})
+                    new_secs: list[dict[str, Any]] = []
+                    updated_flag = False
+                    for sec in payload.get("sections") or []:
+                        s_copy = dict(sec)
+                        if s_copy.get("id") == body.section_id:
+                            s_copy["status"] = "done"
+                            s_copy.pop("error", None)
+                            s_copy["sql"] = validated.sql
+                            s_copy["base_sql"] = validated.sql
+                            s_copy["columns"] = cols
+                            s_copy["rows"] = rows[:200]
+                            s_copy["row_count"] = row_count
+                            s_copy["truncated"] = truncated
+                            if kpis:
+                                s_copy["kpis"] = kpis
+                            if chart_payload:
+                                s_copy["chart"] = chart_payload
+                            else:
+                                s_copy.pop("chart", None)
+                            updated_flag = True
+                        new_secs.append(s_copy)
+                    if updated_flag:
+                        payload["sections"] = new_secs
+                        now = datetime.now(timezone.utc)
+                        payload["last_refreshed_at"] = now.isoformat()
+                        report_row.report_json = payload
+                        report_row.last_refreshed_at = now
+                        persisted = True
+
+    elapsed_ms = max(1, int((time.perf_counter() - started) * 1000))
+    return {
+        "sql": validated.sql,
+        "columns": cols,
+        "rows": rows[:200],
+        "row_count": row_count,
+        "truncated": truncated,
+        "chart": chart_payload,
+        "kpis": kpis,
+        "elapsed_ms": elapsed_ms,
+        "persisted": persisted,
+    }
+
+
+@reports_router.post("/export-docx")
+async def export_report_docx(
+    body: ReportExportRequest,
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+) -> Response:
+    """Export a report with embedded chart PNG snapshots into a Word (.docx) briefing."""
+    del current_user
+    content = build_report_docx(body)
+    safe_name = re.sub(r"[^\w\-\u4e00-\u9fff]+", "_", body.title).strip("_") or "metricpilot-report"
+    encoded_name = quote(f"{safe_name}.docx")
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="metricpilot-report.docx"; filename*=UTF-8\'\'{encoded_name}'
+            )
+        },
+    )
+
+
+@reports_router.post("/export-pptx")
+async def export_report_pptx(
+    body: ReportExportRequest,
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+) -> Response:
+    """Export a report with embedded chart PNG snapshots into a 16:9 PowerPoint (.pptx) deck."""
+    del current_user
+    content = build_report_pptx(body)
+    safe_name = re.sub(r"[^\w\-\u4e00-\u9fff]+", "_", body.title).strip("_") or "metricpilot-report"
+    encoded_name = quote(f"{safe_name}.pptx")
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="metricpilot-report.pptx"; filename*=UTF-8\'\'{encoded_name}'
+            )
+        },
+    )
+
+
+@reports_router.patch("/{report_id}/sections", response_model=SavedReportDetail)
+async def update_report_sections(
+    report_id: str,
+    body: UpdateReportSectionsRequest,
+    db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+) -> SavedReportDetail:
+    """Persist reordered, removed, or renamed cards inside a saved report dashboard."""
+    if not body.sections:
+        raise HTTPException(status_code=400, detail="看板至少需要保留一张卡片")
+    now = datetime.now(timezone.utc)
+    async with db_manager.session() as session:
+        async with session.begin():
+            row = await session.get(SavedReportModel, report_id)
+            if row is None or (
+                row.owner_id not in (None, current_user.id) and not current_user.is_admin
+            ):
+                raise HTTPException(status_code=404, detail="常用报表不存在")
+            payload = dict(row.report_json or {})
+            payload["sections"] = _cap_section_rows(body.sections)
+            if body.title is not None and body.title.strip():
+                clean_title = body.title.strip()
+                row.title = clean_title
+                payload["title"] = clean_title
+            row.report_json = payload
+            row.updated_at = now
+        await session.refresh(row)
+        return _serialize_detail(row)
 
 
 @reports_router.get("/{report_id}", response_model=SavedReportDetail)

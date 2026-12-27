@@ -37,6 +37,13 @@ class Settings(BaseSettings):
     subscription_attach_share_link: bool = True
     subscription_share_expire_days: int = 7
     subscription_share_hide_sql: bool = True
+    smtp_host: str = ""
+    smtp_port: int = 465
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from_email: str = ""
+    smtp_use_ssl: bool = True
+    smtp_use_tls: bool = False
     database_url: str = (
         "postgresql+asyncpg://metricpilot:metricpilot123@localhost:5433/metricpilot"
     )

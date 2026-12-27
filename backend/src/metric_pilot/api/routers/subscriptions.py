@@ -18,7 +18,9 @@ from metric_pilot.db.models import (
 from metric_pilot.reports.scheduler import (
     compute_next_run_at,
     execute_subscription_delivery,
+    mask_email_recipients,
     mask_webhook_url,
+    validate_email_recipients,
     validate_webhook_url,
 )
 from metric_pilot.security.auth import CurrentUser
@@ -26,7 +28,7 @@ from metric_pilot.security.crypto import build_secret_box
 
 subscriptions_router = APIRouter(tags=["report-subscriptions"])
 
-ChannelType = Literal["feishu", "dingtalk", "wecom", "webhook"]
+ChannelType = Literal["feishu", "dingtalk", "wecom", "webhook", "email"]
 ScheduleKind = Literal["daily", "weekly", "interval"]
 
 
@@ -123,7 +125,12 @@ async def create_report_subscription(
 ) -> dict[str, Any]:
     """Create a scheduled webhook subscription for a saved report with encrypted credentials."""
     try:
-        safe_url = validate_webhook_url(body.webhook_url)
+        if body.channel_type == "email":
+            safe_url = validate_email_recipients(body.webhook_url)
+            preview = mask_email_recipients(safe_url)
+        else:
+            safe_url = validate_webhook_url(body.webhook_url)
+            preview = mask_webhook_url(safe_url)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -152,7 +159,7 @@ async def create_report_subscription(
                 name=body.name.strip(),
                 channel_type=body.channel_type,
                 webhook_url_encrypted=enc_url,
-                webhook_preview=mask_webhook_url(safe_url),
+                webhook_preview=preview,
                 secret_encrypted=enc_secret,
                 schedule_kind=body.schedule_kind,
                 schedule_time=body.schedule_time.strip() or "09:00",
@@ -177,25 +184,28 @@ async def update_report_subscription(
 ) -> dict[str, Any]:
     """Update a report subscription schedule, webhook target, or active status."""
     secret_box = build_secret_box(settings.app_secret_key or settings.jwt_secret_key)
-    safe_url: str | None = None
-    if body.webhook_url is not None:
-        try:
-            safe_url = validate_webhook_url(body.webhook_url)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     async with db_manager.session() as session:
         async with session.begin():
             row = _check_sub_owner(
                 await session.get(ReportSubscriptionModel, sub_id), current_user
             )
+            effective_channel = body.channel_type or row.channel_type
+            if body.webhook_url is not None:
+                try:
+                    if effective_channel == "email":
+                        safe_target = validate_email_recipients(body.webhook_url)
+                        row.webhook_preview = mask_email_recipients(safe_target)
+                    else:
+                        safe_target = validate_webhook_url(body.webhook_url)
+                        row.webhook_preview = mask_webhook_url(safe_target)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+                row.webhook_url_encrypted = secret_box.encrypt(safe_target)
             if body.name is not None:
                 row.name = body.name.strip()
             if body.channel_type is not None:
                 row.channel_type = body.channel_type
-            if safe_url is not None:
-                row.webhook_url_encrypted = secret_box.encrypt(safe_url)
-                row.webhook_preview = mask_webhook_url(safe_url)
             if body.clear_secret:
                 row.secret_encrypted = None
             elif body.secret is not None and body.secret.strip():

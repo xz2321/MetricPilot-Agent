@@ -26,6 +26,7 @@ import { AgentStepRail } from "./AgentStepRail";
 import { ClarificationCard } from "./ClarificationCard";
 import { DataResultPanel } from "./DataResultPanel";
 import { MarkdownView } from "./MarkdownView";
+import type { PinCardDraft } from "./PinToDashboardModal";
 import { ReportDashboard } from "./ReportDashboard";
 
 interface MessageItemProps {
@@ -41,6 +42,7 @@ interface MessageItemProps {
   onReportSaved?: (messageId: string, detail: SavedReportDetail) => void;
   onReportRefreshed?: (messageId: string, detail: SavedReportDetail) => void;
   onRecoverSession?: (sessionId: string) => Promise<boolean> | void;
+  onPinCard?: (draft: PinCardDraft) => void;
 }
 
 export function MessageItem({
@@ -56,6 +58,7 @@ export function MessageItem({
   onReportSaved,
   onReportRefreshed,
   onRecoverSession,
+  onPinCard,
 }: MessageItemProps) {
   const [recovering, setRecovering] = useState(false);
   const [recoverHint, setRecoverHint] = useState("");
@@ -294,6 +297,9 @@ export function MessageItem({
             chart={message.chart}
             results={message.results}
             sqls={message.sqls}
+            knowledgeBaseId={knowledgeBaseId}
+            defaultCardTitle={userQuery || message.chart?.title}
+            onPinCard={onPinCard}
           />
         )}
 

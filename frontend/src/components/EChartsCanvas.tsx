@@ -14,6 +14,7 @@ import {
   type ChartThemePref,
 } from "../lib/chartThemes";
 import { formatBilingualLabel } from "../lib/labels";
+import { UI_THEME_CHANGE_EVENT, type UiTheme } from "../lib/uiTheme";
 
 interface EChartsCanvasProps {
   option: Record<string, unknown>;
@@ -56,6 +57,7 @@ function buildRenderOption(
     exportTitle?: string;
     exportSubtext?: string;
     themePref?: ChartThemePref;
+    darkMode?: boolean;
   }
 ): {
   renderOption: Record<string, unknown>;
@@ -307,9 +309,67 @@ function buildRenderOption(
     };
   }
 
-  const finalOption = opts?.themePref
+  const paletteApplied = opts?.themePref
     ? applyChartPalette(renderOption, opts.themePref)
     : renderOption;
+
+  const finalOption: Record<string, unknown> =
+    opts?.darkMode && !forExport
+      ? (() => {
+          const patchAxis = (axis: unknown): unknown => {
+            if (Array.isArray(axis)) return axis.map(patchAxis);
+            if (!isRecord(axis)) return axis;
+            const prevLabel = isRecord(axis.axisLabel) ? axis.axisLabel : {};
+            const prevName = isRecord(axis.nameTextStyle) ? axis.nameTextStyle : {};
+            const prevSplit = isRecord(axis.splitLine) ? axis.splitLine : {};
+            const prevSplitStyle = isRecord(prevSplit.lineStyle) ? prevSplit.lineStyle : {};
+            const prevLine = isRecord(axis.axisLine) ? axis.axisLine : {};
+            const prevLineStyle = isRecord(prevLine.lineStyle) ? prevLine.lineStyle : {};
+            return {
+              ...axis,
+              axisLabel: { ...prevLabel, color: "#cbd5e1" },
+              nameTextStyle: { ...prevName, color: "#94a3b8" },
+              axisLine: { ...prevLine, lineStyle: { ...prevLineStyle, color: "#334155" } },
+              splitLine: { ...prevSplit, lineStyle: { ...prevSplitStyle, color: "#1e293b" } },
+            };
+          };
+          const prevLegend = isRecord(paletteApplied.legend) ? paletteApplied.legend : undefined;
+          const prevTooltip = isRecord(paletteApplied.tooltip) ? paletteApplied.tooltip : undefined;
+          return {
+            ...paletteApplied,
+            textStyle: {
+              ...(isRecord(paletteApplied.textStyle) ? paletteApplied.textStyle : {}),
+              color: "#cbd5e1",
+            },
+            ...(paletteApplied.xAxis ? { xAxis: patchAxis(paletteApplied.xAxis) } : {}),
+            ...(paletteApplied.yAxis ? { yAxis: patchAxis(paletteApplied.yAxis) } : {}),
+            ...(prevLegend
+              ? {
+                  legend: {
+                    ...prevLegend,
+                    textStyle: {
+                      ...(isRecord(prevLegend.textStyle) ? prevLegend.textStyle : {}),
+                      color: "#cbd5e1",
+                    },
+                  },
+                }
+              : {}),
+            ...(prevTooltip
+              ? {
+                  tooltip: {
+                    ...prevTooltip,
+                    backgroundColor: "#0f172a",
+                    borderColor: "#334155",
+                    textStyle: {
+                      ...(isRecord(prevTooltip.textStyle) ? prevTooltip.textStyle : {}),
+                      color: "#e2e8f0",
+                    },
+                  },
+                }
+              : {}),
+          };
+        })()
+      : paletteApplied;
 
   return { renderOption: finalOption, headerTitle, headerSubtext, extraHeightMode };
 }
@@ -326,6 +386,18 @@ export function EChartsCanvas({ option, title, note, isDynamic }: EChartsCanvasP
   const [localOverride, setLocalOverride] = useState<ChartThemePref | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [modalPaletteOpen, setModalPaletteOpen] = useState(false);
+  const [darkMode, setDarkMode] = useState<boolean>(
+    () => typeof document !== "undefined" && document.documentElement.classList.contains("dark")
+  );
+
+  useEffect(() => {
+    const onUiTheme = (e: Event) => {
+      const detail = (e as CustomEvent<UiTheme>).detail;
+      setDarkMode(detail === "dark");
+    };
+    window.addEventListener(UI_THEME_CHANGE_EVENT, onUiTheme);
+    return () => window.removeEventListener(UI_THEME_CHANGE_EVENT, onUiTheme);
+  }, []);
 
   const activeTheme = localOverride ?? globalTheme;
   const activePalette = useMemo(() => resolveChartPalette(activeTheme), [activeTheme]);
@@ -385,12 +457,13 @@ export function EChartsCanvas({ option, title, note, isDynamic }: EChartsCanvasP
   }, [paletteOpen, modalPaletteOpen]);
 
   const { renderOption, headerTitle, headerSubtext, extraHeightMode } = useMemo(
-    () => buildRenderOption(option, containerWidth, { themePref: activeTheme }),
-    [option, containerWidth, activeTheme]
+    () => buildRenderOption(option, containerWidth, { themePref: activeTheme, darkMode }),
+    [option, containerWidth, activeTheme, darkMode]
   );
   const modalRenderOption = useMemo(
-    () => buildRenderOption(option, modalWidth, { themePref: activeTheme }).renderOption,
-    [option, modalWidth, activeTheme]
+    () =>
+      buildRenderOption(option, modalWidth, { themePref: activeTheme, darkMode }).renderOption,
+    [option, modalWidth, activeTheme, darkMode]
   );
   const displayTitle = headerTitle || title;
 
