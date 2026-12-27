@@ -438,13 +438,16 @@ export default function App() {
     knowledgeBaseId?: string;
     resumeInput?: string | null;
     mode?: "auto" | "report" | "autonomous";
+    forceNewSession?: boolean;
   }) => {
-    const targetSessionId = params.sessionId ?? activeSessionId ?? makeSessionId();
+    const targetSessionId = params.forceNewSession
+      ? makeSessionId()
+      : (params.sessionId ?? activeSessionId ?? makeSessionId());
     const targetKbId = params.knowledgeBaseId ?? selectedKbId;
     if (streamingSessions[targetSessionId] || !targetKbId) return;
     setActiveSavedReport(null);
 
-    if (!params.sessionId && !activeSessionId) {
+    if (params.forceNewSession || (!params.sessionId && !activeSessionId)) {
       const now = new Date().toISOString();
       setActiveSessionId(targetSessionId);
       setSessions((prev) => {
@@ -1248,11 +1251,17 @@ export default function App() {
               setCatalogTarget({ tab: "metrics" });
             }}
             onAskMetric={(kbId, prompt) => {
+              const shouldStartNew =
+                Boolean(activeSavedReport) || (Boolean(activeSessionId) && kbId !== selectedKbId);
               setSelectedKbId(kbId);
               saveSelectedKbId(kbId);
               setActiveSavedReport(null);
-              setActiveSessionId(null);
-              void runTurn({ displayUserText: prompt, query: prompt, knowledgeBaseId: kbId });
+              void runTurn({
+                displayUserText: prompt,
+                query: prompt,
+                knowledgeBaseId: kbId,
+                forceNewSession: shouldStartNew,
+              });
             }}
             onCreateAlert={(prefill) => {
               setCatalogOpen(false);
