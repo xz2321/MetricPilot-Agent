@@ -10,7 +10,14 @@ from fastapi import HTTPException
 
 from metric_pilot.api.routers.alerts import CreateMetricAlertRequest, create_metric_alert
 from metric_pilot.config.settings import Settings
-from metric_pilot.db.models import MetricAlertEventModel, MetricAlertRuleModel
+from metric_pilot.db.models import (
+    ColumnMetaModel,
+    MetricAlertEventModel,
+    MetricAlertRuleModel,
+    MetricMetaModel,
+    TableMetaModel,
+)
+from metric_pilot.db.repositories import MetadataRepository
 from metric_pilot.reports.alerts import (
     evaluate_threshold,
     execute_metric_alert_check,
@@ -219,3 +226,61 @@ async def test_create_metric_alert_blocks_ddl_sql() -> None:
             )
         assert exc.value.status_code == 400
         assert "SQL 安全校验未通过" in str(exc.value.detail)
+
+
+@pytest.mark.asyncio
+async def test_catalog_uses_column_sample_values_without_attribute_error() -> None:
+    tbl = TableMetaModel(
+        id="tbl_1",
+        knowledge_base_id="kb_1",
+        name="fact_orders",
+        role="fact",
+        description="订单表",
+        row_count=100,
+    )
+    col = ColumnMetaModel(
+        id="col_1",
+        knowledge_base_id="kb_1",
+        table_id="tbl_1",
+        name="channel",
+        data_type="text",
+        role="dimension",
+        description="销售渠道",
+        aliases=["渠道"],
+        sample_values=["天猫", "抖音", 123],
+    )
+    metric = MetricMetaModel(
+        id="met_1",
+        knowledge_base_id="kb_1",
+        name="GMV",
+        aliases=["成交总额"],
+        description="总成交金额",
+        formula_sql="SUM(gmv)",
+        dependent_columns=["fact_orders.gmv"],
+        is_default=True,
+    )
+    scope = SimpleNamespace(
+        id="kb_1",
+        name="零售库",
+        description="",
+        dialect="postgres",
+    )
+
+    execute_results = iter(
+        [
+            SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [tbl])),
+            SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [metric])),
+            SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [col])),
+        ]
+    )
+
+    class FakeSession:
+        async def execute(self, _stmt: object):
+            return next(execute_results)
+
+    repo = MetadataRepository(FakeSession())  # type: ignore[arg-type]
+    repo.get_knowledge_base_scope = AsyncMock(return_value=scope)  # type: ignore[method-assign]
+    catalog = await repo.get_knowledge_base_catalog("kb_1")
+    assert catalog is not None
+    assert catalog["tables"][0]["columns"][0]["enum_values"] == ["天猫", "抖音", "123"]
+    assert catalog["metrics"][0]["dependent_columns"] == ["fact_orders.gmv"]

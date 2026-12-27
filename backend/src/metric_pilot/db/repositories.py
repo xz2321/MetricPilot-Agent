@@ -293,7 +293,9 @@ class MetadataRepository:
                     "role": col.role,
                     "description": col.description,
                     "aliases": list(col.aliases or []),
-                    "enum_values": list(col.enum_values or [])[:12],
+                    "enum_values": [
+                        str(v) for v in (getattr(col, "sample_values", None) or [])[:12]
+                    ],
                 }
             )
 
