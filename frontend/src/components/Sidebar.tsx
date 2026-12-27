@@ -156,12 +156,11 @@ export function Sidebar({
             <button
               type="button"
               onClick={onOpenCommandPalette}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-1 text-[10px] font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
+              className="rounded-md p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
               title="全局快捷搜索 (Ctrl+K)"
               aria-label="全局快捷搜索"
             >
-              <Search className="h-3 w-3" />
-              <span className="font-mono">⌘K</span>
+              <Search className="h-4 w-4" />
             </button>
           )}
           {onToggleTheme && (

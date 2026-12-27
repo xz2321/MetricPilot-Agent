@@ -10,6 +10,7 @@ import {
   Shield,
   Sparkles,
   Sun,
+  X,
 } from "lucide-react";
 import type { KnowledgeBaseSummary, SavedReportSummary, SessionSummary } from "../types/api";
 import type { UiTheme } from "../lib/uiTheme";
@@ -244,9 +245,23 @@ export function CommandPaletteModal({
             placeholder="搜索历史会话、常用报表、知识库或快捷操作..."
             className="w-full bg-transparent text-sm text-slate-900 outline-none placeholder:text-slate-400"
           />
-          <kbd className="shrink-0 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] text-slate-500">
+          <button
+            type="button"
+            onClick={onClose}
+            className="shrink-0 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] text-slate-500 transition hover:bg-slate-100 hover:text-slate-700"
+            title="按 ESC 或点击关闭"
+          >
             ESC
-          </kbd>
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="shrink-0 rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+            aria-label="关闭搜索面板"
+            title="关闭"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
 
         <div className="max-h-96 overflow-y-auto p-2">
