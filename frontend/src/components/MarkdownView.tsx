@@ -11,7 +11,7 @@ export function MarkdownView({ content }: MarkdownViewProps) {
   return (
     <div className="prose prose-sm prose-slate max-w-none text-sm leading-relaxed text-slate-800">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
         components={{
           h2: ({ children }) => (
             <h2 className="mb-2 mt-3 text-base font-semibold text-slate-900">
