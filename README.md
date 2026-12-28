@@ -193,7 +193,7 @@ metric-pilot/
 │   │   ├── observability/   # LLM Token 计费回调、每日配额追踪与线程安全 Prometheus 指标注册表
 │   │   ├── reports/         # 全局筛选 AST 引擎、SKIP LOCKED 定时推送与重试引擎
 │   │   └── scripts/         # seed_demo、evaluate、eval_autonomous、eval_charts 与独立高可用 worker
-│   └── tests/               # 单元测试、流式/在线模型/ClickHouse/MSSQL/Python沙箱/OTel/阈值告警/无感续期/推送分享/安全闭环/RBAC/RLS/SSO/MCP/HA 测试 (224 cases)
+│   └── tests/               # 单元测试、流式/在线模型/ClickHouse/MSSQL/Python沙箱/OTel/阈值告警/多行业演示库/无感续期/推送分享/安全闭环/RBAC/RLS/SSO/MCP/HA 测试 (226 cases)
 ├── frontend/                # React 19 + TypeScript + Vite + Tailwind + ECharts (echarts/core) + Vitest (22 tests) + Playwright E2E (3 specs)
 ├── docs/screenshots/        # README 系统效果展示截图
 ├── docker/                  # 单容器 pgvector/pg16 Compose 与扩展初始化 SQL
@@ -246,7 +246,17 @@ uv run python -m metric_pilot.scripts.seed_demo
 uv run python -m metric_pilot.scripts.seed_demo --embedding-provider deterministic
 ```
 
-演示库包含 5 张关联表（`fact_orders`、`dim_channels`、`dim_products`、`dim_customers`、`dim_campaigns`，覆盖 2025 全年 2,460 笔订单及 3 月异动归因埋点）和 7 个标准业务指标。
+演示库默认包含 **3 套独立行业公共知识库**，开箱即可切换演示：
+- **全渠道零售经营数据**（`dw` / `retail_demo`）：5 张关联表（`fact_orders`、`dim_channels`、`dim_products`、`dim_customers`、`dim_campaigns`，覆盖 2025 全年 2,460 笔订单及 3 月异动归因埋点）和 7 个标准业务指标。
+- **供应链与 ERP 运营数据**（`dw_erp` / `supply_chain_erp`）：5 张关联表（`fact_purchase_orders` 1,800 单、`fact_inventory_snapshots` 1,440 行、`dim_suppliers`、`dim_warehouses`、`dim_materials`，内置 Q3 华南核心芯片延期与不良率飙升埋点）和 6 个标准指标。
+- **B2B SaaS 订阅与留存数据**（`dw_saas` / `saas_metrics_demo`）：5 张关联表（`fact_subscriptions`、`fact_product_usage`、`fact_support_tickets`、`dim_accounts`、`dim_plans`，内置 Q3 先进制造客户同步异常引发健康分下滑与流失 MRR 飙升埋点）和 6 个标准指标。
+
+```bash
+# 一键灌入供应链 ERP 与 B2B SaaS 两套多行业演示库：
+uv run python -m metric_pilot.scripts.seed_industry_demos
+# 仅灌入单套或使用确定性本地向量：
+uv run python -m metric_pilot.scripts.seed_industry_demos --dataset erp --embedding-provider deterministic
+```
 
 ### 5. 启动后端与前端
 
