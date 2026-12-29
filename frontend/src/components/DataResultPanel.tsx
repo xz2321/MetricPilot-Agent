@@ -12,7 +12,9 @@ import {
   Pin,
   Play,
   RotateCcw,
+  Search,
   Table as TableIcon,
+  X,
 } from "lucide-react";
 import { runCustomSql } from "../lib/api";
 import {
@@ -28,6 +30,7 @@ import {
   isNumericValue,
 } from "../lib/format";
 import { formatBilingualLabel, splitBilingualLabel } from "../lib/labels";
+import { computeTableSummary, filterTableRows } from "../lib/tableStats";
 import type { ChartPayload, ResultPayload, SqlEntry } from "../types/api";
 import { EChartsCanvas } from "./EChartsCanvas";
 
@@ -38,6 +41,8 @@ interface DataResultPanelProps {
   knowledgeBaseId?: string;
   defaultCardTitle?: string;
   focusSqlSignal?: number;
+  isBusy?: boolean;
+  onDrilldown?: (prompt: string) => void;
   onPinCard?: (payload: {
     knowledgeBaseId: string;
     cardTitle: string;
@@ -55,6 +60,8 @@ export function DataResultPanel({
   knowledgeBaseId,
   defaultCardTitle,
   focusSqlSignal = 0,
+  isBusy = false,
+  onDrilldown,
   onPinCard,
 }: DataResultPanelProps) {
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -104,6 +111,7 @@ export function DataResultPanel({
   }, [focusSqlSignal, hasSql]);
   const [sortCol, setSortCol] = useState<string | null>(null);
   const [sortAsc, setSortAsc] = useState(false);
+  const [tableSearch, setTableSearch] = useState("");
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [chartOverride, setChartOverride] = useState<ChartViewMode>("auto");
 
@@ -117,10 +125,14 @@ export function DataResultPanel({
     return getAvailableChartModes(currentResult.rows, cols);
   }, [currentResult]);
 
-  const sortedRows = useMemo(() => {
+  const filteredRows = useMemo(() => {
     if (!currentResult) return [];
-    if (!sortCol) return currentResult.rows;
-    return [...currentResult.rows].sort((a, b) => {
+    return filterTableRows(currentResult.rows, currentResult.columns, tableSearch);
+  }, [currentResult, tableSearch]);
+
+  const sortedRows = useMemo(() => {
+    if (!sortCol) return filteredRows;
+    return [...filteredRows].sort((a, b) => {
       const av = a[sortCol];
       const bv = b[sortCol];
       if (av === bv) return 0;
@@ -133,7 +145,14 @@ export function DataResultPanel({
         ? String(av).localeCompare(String(bv), "zh-CN")
         : String(bv).localeCompare(String(av), "zh-CN");
     });
-  }, [currentResult, sortCol, sortAsc]);
+  }, [filteredRows, sortCol, sortAsc]);
+
+  const tableSummary = useMemo(() => {
+    if (!currentResult) return null;
+    const summary = computeTableSummary(sortedRows, currentResult.columns);
+    const hasAgg = currentResult.columns.some((col) => summary[col]?.mode !== "none");
+    return hasAgg ? summary : null;
+  }, [currentResult, sortedRows]);
 
   if (!hasChart && !hasTable && !hasSql) return null;
 
@@ -289,6 +308,7 @@ export function DataResultPanel({
                 onChange={(e) => {
                   setActiveResultIdx(Number(e.target.value));
                   setSortCol(null);
+                  setTableSearch("");
                 }}
                 className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] text-slate-700"
               >
@@ -302,7 +322,7 @@ export function DataResultPanel({
             <button
               type="button"
               onClick={() =>
-                exportRowsToCsv(currentResult.columns, currentResult.rows)
+                exportRowsToCsv(currentResult.columns, sortedRows)
               }
               className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
             >
@@ -318,7 +338,7 @@ export function DataResultPanel({
                 }
                 exportRowsToExcel(
                   currentResult.columns,
-                  currentResult.rows,
+                  sortedRows,
                   "metricpilot-export.xls",
                   labels
                 );
@@ -373,6 +393,8 @@ export function DataResultPanel({
               title={effectiveChart.title}
               note={chartOverride === "auto" ? effectiveChart.note : undefined}
               isDynamic={chartOverride === "auto" ? effectiveChart.is_dynamic : false}
+              onDrilldown={onDrilldown}
+              drilldownDisabled={isBusy}
             />
           </div>
         )}
@@ -385,9 +407,40 @@ export function DataResultPanel({
                 {currentResult.row_count} 行。
               </div>
             )}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="relative flex-1 min-w-[180px] max-w-xs">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={tableSearch}
+                  onChange={(e) => setTableSearch(e.target.value)}
+                  placeholder="表内筛选关键词..."
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1 pl-8 pr-7 text-[11px] text-slate-700 outline-none focus:border-indigo-400 focus:bg-white"
+                />
+                {tableSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setTableSearch("")}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                    aria-label="清空筛选"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+              {tableSearch.trim() ? (
+                <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-medium text-indigo-700">
+                  命中 {sortedRows.length} / {currentResult.rows.length} 行
+                </span>
+              ) : (
+                <span className="text-[10px] text-slate-400">
+                  共 {currentResult.rows.length} 行 · 点击表头排序
+                </span>
+              )}
+            </div>
             <div className="max-h-80 overflow-auto rounded-lg border border-slate-200">
               <table className="min-w-full divide-y divide-slate-200 text-xs">
-                <thead className="sticky top-0 bg-slate-50">
+                <thead className="sticky top-0 z-10 bg-slate-50">
                   <tr>
                     {currentResult.columns.map((col) => {
                       const numericCol =
@@ -420,25 +473,88 @@ export function DataResultPanel({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 bg-white">
-                  {sortedRows.map((row, rIdx) => (
-                    <tr key={rIdx} className="hover:bg-slate-50/70">
-                      {currentResult.columns.map((col) => {
-                        const raw = row[col];
-                        const numeric = isNumericValue(raw);
+                  {sortedRows.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={Math.max(1, currentResult.columns.length)}
+                        className="px-3 py-6 text-center text-xs text-slate-400"
+                      >
+                        未找到匹配「{tableSearch}」的数据行
+                      </td>
+                    </tr>
+                  ) : (
+                    sortedRows.map((row, rIdx) => (
+                      <tr key={rIdx} className="hover:bg-slate-50/70">
+                        {currentResult.columns.map((col) => {
+                          const raw = row[col];
+                          const numeric = isNumericValue(raw);
+                          return (
+                            <td
+                              key={col}
+                              className={`whitespace-nowrap px-3 py-1.5 text-slate-700 ${
+                                numeric ? "text-right tabular-nums font-mono" : "text-left"
+                              }`}
+                            >
+                              {formatCellValue(raw)}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+                {tableSummary && sortedRows.length >= 2 && (
+                  <tfoot className="sticky bottom-0 z-10 border-t border-slate-200 bg-slate-50/95 font-semibold text-slate-800 backdrop-blur-[1px]">
+                    <tr>
+                      {currentResult.columns.map((col, cIdx) => {
+                        const stat = tableSummary[col];
+                        const isLabelCol =
+                          cIdx === 0 && (!stat || stat.mode === "none");
+                        if (isLabelCol) {
+                          return (
+                            <td
+                              key={col}
+                              className="whitespace-nowrap px-3 py-1.5 text-left text-[11px] font-semibold text-slate-700"
+                            >
+                              合计 / 均值
+                              <span className="ml-1 font-normal text-slate-400">
+                                ({sortedRows.length} 行)
+                              </span>
+                            </td>
+                          );
+                        }
+                        if (!stat || stat.mode === "none" || stat.value === null) {
+                          return (
+                            <td
+                              key={col}
+                              className="whitespace-nowrap px-3 py-1.5 text-right text-[11px] text-slate-400"
+                            >
+                              —
+                            </td>
+                          );
+                        }
                         return (
                           <td
                             key={col}
-                            className={`whitespace-nowrap px-3 py-1.5 text-slate-700 ${
-                              numeric ? "text-right tabular-nums font-mono" : "text-left"
-                            }`}
+                            className="whitespace-nowrap px-3 py-1.5 text-right font-mono tabular-nums text-[11px] text-slate-900"
+                            title={
+                              stat.mode === "avg"
+                                ? `按 ${stat.count} 行计算平均值`
+                                : `按 ${stat.count} 行求和`
+                            }
                           >
-                            {formatCellValue(raw)}
+                            {stat.mode === "avg" && (
+                              <span className="mr-1 font-sans text-[10px] font-normal text-slate-400">
+                                均值
+                              </span>
+                            )}
+                            {formatCellValue(stat.value)}
                           </td>
                         );
                       })}
                     </tr>
-                  ))}
-                </tbody>
+                  </tfoot>
+                )}
               </table>
             </div>
           </div>

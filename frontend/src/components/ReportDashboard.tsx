@@ -412,6 +412,8 @@ function SectionCard({
               title={section.title}
               note={chartOverride === "auto" ? section.chart.note : undefined}
               isDynamic={chartOverride === "auto" ? section.chart.is_dynamic : false}
+              onDrilldown={!readOnly ? onFollowUp : undefined}
+              drilldownDisabled={isBusy}
             />
           </div>
         ) : tab === "sql" && section.sql ? (

@@ -420,7 +420,7 @@ test.describe("MetricPilot E2E smoke tests", () => {
     await page.getByPlaceholder("至少 6 位字符").fill("admin123456");
     await page.getByRole("button", { name: "立即登录" }).click();
 
-    await expect(page.getByText("全渠道零售经营数据", { exact: true })).toBeVisible();
+    await expect(page.getByText("全渠道零售经营数据", { exact: true }).last()).toBeVisible();
 
     const input = page.locator("textarea").first();
     await input.fill("各渠道 GMV 对比");

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { ArrowLeft, BookmarkCheck, Loader2, Menu } from "lucide-react";
+import { ArrowLeft, BellRing, BookmarkCheck, Loader2, Menu, Moon, Search, Sun } from "lucide-react";
 import { AuthScreen } from "./components/AuthScreen";
 import { CommandPaletteModal } from "./components/CommandPaletteModal";
 import { Composer } from "./components/Composer";
@@ -77,6 +77,7 @@ import {
 import type {
   ChatMessage,
   HealthStatus,
+  KnowledgeBaseCatalog,
   KnowledgeBaseSummary,
   McpServerSummary,
   SavedReportDetail,
@@ -105,10 +106,17 @@ export default function App() {
   const [adminOpen, setAdminOpen] = useState(false);
   const [pwdModalOpen, setPwdModalOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      window.innerWidth >= 1024 &&
+      window.innerWidth < 1280
+  );
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [knowledgeBases, setKnowledgeBases] = useState<KnowledgeBaseSummary[]>([]);
   const [selectedKbId, setSelectedKbId] = useState<string>(loadSelectedKbId);
+  const [activeKbCatalog, setActiveKbCatalog] = useState<KnowledgeBaseCatalog | null>(null);
+  const [composerDraft, setComposerDraft] = useState<{ text: string; seq: number } | null>(null);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null);
@@ -237,6 +245,8 @@ export default function App() {
     setAdminOpen(false);
     setPwdModalOpen(false);
     setMcpOpen(false);
+    setActiveKbCatalog(null);
+    setComposerDraft(null);
     setDynamicColumnLabels({});
   };
 
@@ -408,6 +418,7 @@ export default function App() {
   useEffect(() => {
     if (!currentUser || !selectedKbId) {
       setDynamicColumnLabels({});
+      setActiveKbCatalog(null);
       return;
     }
     let alive = true;
@@ -415,10 +426,14 @@ export default function App() {
       .then((catalog) => {
         if (alive) {
           setDynamicColumnLabels(catalog.column_labels || {});
+          setActiveKbCatalog(catalog);
         }
       })
       .catch(() => {
-        if (alive) setDynamicColumnLabels({});
+        if (alive) {
+          setDynamicColumnLabels({});
+          setActiveKbCatalog(null);
+        }
       });
     return () => {
       alive = false;
@@ -439,6 +454,7 @@ export default function App() {
     resumeInput?: string | null;
     mode?: "auto" | "report" | "autonomous";
     forceNewSession?: boolean;
+    bypassCacheOverride?: boolean;
   }) => {
     const targetSessionId = params.forceNewSession
       ? makeSessionId()
@@ -525,7 +541,7 @@ export default function App() {
           session_id: targetSessionId,
           resume_input: params.resumeInput ?? null,
           mode: params.mode ?? (reportMode ? "report" : "auto"),
-          bypass_cache: bypassCache,
+          bypass_cache: params.bypassCacheOverride ?? bypassCache,
           mcp_server_ids: activeMcpIds,
           mcp_tool_overrides: activeToolOverrides,
         },
@@ -976,38 +992,87 @@ export default function App() {
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-2.5 lg:hidden">
-          <button
-            type="button"
-            onClick={() => setSidebarOpen(true)}
-            className="relative rounded-lg p-1.5 text-slate-600 hover:bg-slate-100"
-            aria-label="打开侧边栏"
-          >
-            <Menu className="h-5 w-5" />
+        <header className="flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2 lg:hidden">
+          <div className="flex min-w-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(true)}
+              className="relative shrink-0 rounded-lg p-1.5 text-slate-600 hover:bg-slate-100"
+              aria-label="打开侧边栏"
+            >
+              <Menu className="h-5 w-5" />
+              {pendingDraftCount + unreadAlertCount > 0 && (
+                <span className="absolute -right-0.5 -top-0.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold leading-none text-white ring-2 ring-white">
+                  {pendingDraftCount + unreadAlertCount}
+                </span>
+              )}
+            </button>
+            <div className="min-w-0">
+              <div className="text-sm font-semibold leading-tight text-slate-900">
+                MetricPilot
+              </div>
+              {activeKb?.name && (
+                <div className="max-w-[140px] truncate text-[10px] text-slate-500">
+                  {activeKb.name}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
             {pendingDraftCount > 0 && (
-              <span className="absolute -top-0.5 -right-0.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold leading-none text-white ring-2 ring-white">
-                {pendingDraftCount}
-              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setDataHubInitialTab("drafts");
+                  setDataHubOpen(true);
+                }}
+                className="rounded-full bg-rose-500 px-2 py-0.5 text-[10px] font-bold text-white transition hover:bg-rose-600"
+              >
+                待审 {pendingDraftCount}
+              </button>
             )}
-          </button>
-          <span className="text-sm font-semibold text-slate-900">MetricPilot</span>
-          {pendingDraftCount > 0 ? (
+            <button
+              type="button"
+              onClick={() => setCmdPaletteOpen(true)}
+              className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+              aria-label="搜索命令面板"
+              title="搜索 (Ctrl+K)"
+            >
+              <Search className="h-4 w-4" />
+            </button>
             <button
               type="button"
               onClick={() => {
-                setDataHubInitialTab("drafts");
-                setDataHubOpen(true);
+                setAlertPrefill(null);
+                setAlertsOpen(true);
               }}
-              className="rounded-full bg-rose-500 px-2 py-0.5 text-[10px] font-bold text-white transition hover:bg-rose-600"
+              className="relative rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+              aria-label="阈值告警"
+              title="指标阈值告警"
             >
-              待审核 {pendingDraftCount}
+              <BellRing className="h-4 w-4" />
+              {unreadAlertCount > 0 && (
+                <span className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-rose-500 ring-1 ring-white" />
+              )}
             </button>
-          ) : (
-            <div className="w-8" />
-          )}
+            <button
+              type="button"
+              onClick={handleToggleUiTheme}
+              className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+              aria-label={uiTheme === "dark" ? "切换浅色模式" : "切换暗色模式"}
+              title={uiTheme === "dark" ? "切换浅色模式" : "切换暗色模式"}
+            >
+              {uiTheme === "dark" ? (
+                <Sun className="h-4 w-4" />
+              ) : (
+                <Moon className="h-4 w-4" />
+              )}
+            </button>
+          </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto px-4 py-6">
+        <main className="flex-1 overflow-y-auto px-3 py-4 sm:px-4 sm:py-6">
           {activeSavedReport ? (
             <div className="mx-auto max-w-6xl space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200/80 bg-indigo-50/70 px-4 py-2.5">
@@ -1103,6 +1168,16 @@ export default function App() {
                   onFollowUp={(prompt) =>
                     void runTurn({ displayUserText: prompt, query: prompt })
                   }
+                  onEditUserQuery={(q) =>
+                    setComposerDraft({ text: q, seq: Date.now() })
+                  }
+                  onRegenerate={(q) =>
+                    void runTurn({
+                      displayUserText: q,
+                      query: q,
+                      bypassCacheOverride: true,
+                    })
+                  }
                   onRecoverSession={(sid) => reloadSessionFromServer(sid, true)}
                   onSwitchKbAndRetry={(kbId, prompt) => {
                     setSelectedKbId(kbId);
@@ -1159,7 +1234,11 @@ export default function App() {
         </main>
 
         <Composer
+          kbId={selectedKbId}
           kbName={activeKb?.name || selectedKbId}
+          userId={currentUser.id}
+          catalog={activeKbCatalog}
+          draftPrompt={composerDraft}
           enabledMcpCount={enabledMcpCount}
           streaming={streaming}
           reportMode={reportMode}

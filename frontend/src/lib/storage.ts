@@ -93,3 +93,46 @@ export function saveSelectedMcpTools(
     // ignore storage quota errors
   }
 }
+
+export interface SavedPromptTemplate {
+  id: string;
+  kbId: string;
+  title: string;
+  prompt: string;
+  createdAt: string;
+}
+
+function promptTemplatesKey(userId: string): string {
+  return `metricpilot.prompt_templates.v1.${userId || "anon"}`;
+}
+
+export function loadPromptTemplates(userId: string): SavedPromptTemplate[] {
+  try {
+    const raw = localStorage.getItem(promptTemplatesKey(userId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is SavedPromptTemplate =>
+        Boolean(item) &&
+        typeof item === "object" &&
+        typeof (item as SavedPromptTemplate).id === "string" &&
+        typeof (item as SavedPromptTemplate).kbId === "string" &&
+        typeof (item as SavedPromptTemplate).title === "string" &&
+        typeof (item as SavedPromptTemplate).prompt === "string"
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function savePromptTemplates(
+  userId: string,
+  templates: SavedPromptTemplate[]
+): void {
+  try {
+    localStorage.setItem(promptTemplatesKey(userId), JSON.stringify(templates));
+  } catch {
+    // ignore storage quota errors
+  }
+}

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   BellRing,
   Bookmark,
@@ -116,6 +116,15 @@ export function Sidebar({
   const [managingSessions, setManagingSessions] = useState(false);
   const [selectedSessIds, setSelectedSessIds] = useState<string[]>([]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
   const filteredSessions = sessionQuery.trim()
     ? sessions.filter((s) =>
         s.title.toLowerCase().includes(sessionQuery.trim().toLowerCase())
@@ -163,7 +172,10 @@ export function Sidebar({
           {onOpenCommandPalette && (
             <button
               type="button"
-              onClick={onOpenCommandPalette}
+              onClick={() => {
+                onOpenCommandPalette();
+                onClose();
+              }}
               className="rounded-md p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
               title="全局快捷搜索 (Ctrl+K)"
               aria-label="全局快捷搜索"
@@ -247,7 +259,10 @@ export function Sidebar({
         <div className="grid grid-cols-2 gap-2 pt-0.5">
           <button
             type="button"
-            onClick={onOpenDataHub}
+            onClick={() => {
+              onOpenDataHub();
+              onClose();
+            }}
             className="relative flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50"
           >
             <Database className="h-3.5 w-3.5 text-indigo-600" />
@@ -263,7 +278,10 @@ export function Sidebar({
           </button>
           <button
             type="button"
-            onClick={onOpenMcp}
+            onClick={() => {
+              onOpenMcp();
+              onClose();
+            }}
             className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50"
           >
             <Plug className="h-3.5 w-3.5 text-emerald-600" />
@@ -272,7 +290,10 @@ export function Sidebar({
           {onOpenMetricCatalog && (
             <button
               type="button"
-              onClick={onOpenMetricCatalog}
+              onClick={() => {
+                onOpenMetricCatalog();
+                onClose();
+              }}
               className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50"
               title="查看官方指标口径与表字段字典"
             >
@@ -283,7 +304,10 @@ export function Sidebar({
           {onOpenMetricAlerts && (
             <button
               type="button"
-              onClick={onOpenMetricAlerts}
+              onClick={() => {
+                onOpenMetricAlerts();
+                onClose();
+              }}
               className="relative flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50"
               title="配置自定义指标阈值告警（主动盯盘）"
             >

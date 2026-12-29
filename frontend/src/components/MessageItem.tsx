@@ -37,6 +37,8 @@ interface MessageItemProps {
   userQuery?: string;
   onConfirmClarification: (messageId: string, sessionId: string, value: string) => void;
   onFollowUp: (prompt: string) => void;
+  onEditUserQuery?: (query: string) => void;
+  onRegenerate?: (query: string) => void;
   onSwitchKbAndRetry?: (kbId: string, query: string) => void;
   onOpenDataHub?: (tab?: "upload" | "external-db") => void;
   onReportSaved?: (messageId: string, detail: SavedReportDetail) => void;
@@ -56,6 +58,8 @@ export function MessageItem({
   userQuery,
   onConfirmClarification,
   onFollowUp,
+  onEditUserQuery,
+  onRegenerate,
   onSwitchKbAndRetry,
   onOpenDataHub,
   onReportSaved,
@@ -69,6 +73,7 @@ export function MessageItem({
   const [recovering, setRecovering] = useState(false);
   const [recoverHint, setRecoverHint] = useState("");
   const [copiedMd, setCopiedMd] = useState(false);
+  const [copiedUser, setCopiedUser] = useState(false);
   const [copiedTrace, setCopiedTrace] = useState(false);
   const [focusSqlSignal, setFocusSqlSignal] = useState(0);
   const [openPyIdx, setOpenPyIdx] = useState<number | null>(null);
@@ -245,14 +250,54 @@ export function MessageItem({
   };
   if (message.role === "user") {
     return (
-      <div className="flex justify-end">
-        <div className="flex max-w-[85%] items-start gap-2.5 sm:max-w-2xl">
-          <div className="rounded-2xl rounded-tr-sm bg-slate-900 px-4 py-2.5 text-sm leading-relaxed text-white shadow-xs">
-            {message.content}
+      <div className="group flex justify-end">
+        <div className="flex max-w-[90%] flex-col items-end gap-1 sm:max-w-2xl">
+          <div className="flex items-start gap-2.5">
+            <div className="rounded-2xl rounded-tr-sm bg-slate-900 px-4 py-2.5 text-sm leading-relaxed text-white shadow-xs">
+              {message.content}
+            </div>
+            <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-slate-200 text-slate-700">
+              <User className="h-4 w-4" />
+            </div>
           </div>
-          <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-slate-200 text-slate-700">
-            <User className="h-4 w-4" />
-          </div>
+          {message.content && (
+            <div className="mr-9 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+              {onEditUserQuery && (
+                <button
+                  type="button"
+                  onClick={() => onEditUserQuery(message.content)}
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-slate-400 transition hover:bg-slate-100 hover:text-indigo-700"
+                  title="填入输入框编辑重问"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>编辑重问</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard.writeText(message.content).then(() => {
+                    setCopiedUser(true);
+                    window.setTimeout(() => setCopiedUser(false), 1500);
+                  });
+                }}
+                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+                title="复制提问内容"
+              >
+                {copiedUser ? (
+                  <>
+                    <Check className="h-3 w-3 text-emerald-600" />
+                    <span className="text-emerald-700">已复制</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" />
+                    <span>复制</span>
+                  </>
+                )}
+              </button>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -307,6 +352,8 @@ export function MessageItem({
             knowledgeBaseId={knowledgeBaseId}
             defaultCardTitle={userQuery || message.chart?.title}
             focusSqlSignal={focusSqlSignal}
+            isBusy={isBusy}
+            onDrilldown={onFollowUp}
             onPinCard={onPinCard}
           />
         )}
@@ -705,7 +752,8 @@ export function MessageItem({
         {(message.elapsedMs !== undefined ||
           message.cacheHit ||
           (message.usage && message.usage.total_tokens > 0) ||
-          canGiveFeedback) && (
+          canGiveFeedback ||
+          (!message.streaming && !message.clarification && Boolean(userQuery && onRegenerate))) && (
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
               {(message.elapsedMs !== undefined ||
@@ -784,6 +832,18 @@ export function MessageItem({
                     </span>
                   )}
                 </div>
+              )}
+              {!message.streaming && !message.clarification && userQuery && onRegenerate && (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => onRegenerate(userQuery)}
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-slate-400 transition hover:bg-slate-100 hover:text-indigo-700 disabled:opacity-40"
+                  title="跳过缓存并重新生成此问题的分析结果"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  <span>重新生成</span>
+                </button>
               )}
               {feedbackHint && (
                 <span className="inline-flex items-center gap-1 text-[11px] text-emerald-600">

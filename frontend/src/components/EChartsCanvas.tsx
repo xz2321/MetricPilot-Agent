@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ECharts } from "echarts/core";
 import echarts from "../lib/echarts";
-import { Check, Download, Info, Maximize2, Palette, Sparkles, X } from "lucide-react";
+import { Check, Compass, Download, Info, Maximize2, MousePointerClick, Palette, Sparkles, X } from "lucide-react";
 import {
   CHART_PALETTES,
   CHART_THEME_CHANGE_EVENT,
@@ -13,6 +13,11 @@ import {
   saveDefaultChartTheme,
   type ChartThemePref,
 } from "../lib/chartThemes";
+import {
+  buildDrilldownActions,
+  extractChartClickDatum,
+  type ChartClickDatum,
+} from "../lib/drilldown";
 import { formatBilingualLabel } from "../lib/labels";
 import { UI_THEME_CHANGE_EVENT, type UiTheme } from "../lib/uiTheme";
 
@@ -21,6 +26,8 @@ interface EChartsCanvasProps {
   title: string;
   note?: string;
   isDynamic?: boolean;
+  onDrilldown?: (prompt: string) => void;
+  drilldownDisabled?: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -374,14 +381,24 @@ function buildRenderOption(
   return { renderOption: finalOption, headerTitle, headerSubtext, extraHeightMode };
 }
 
-export function EChartsCanvas({ option, title, note, isDynamic }: EChartsCanvasProps) {
+export function EChartsCanvas({
+  option,
+  title,
+  note,
+  isDynamic,
+  onDrilldown,
+  drilldownDisabled = false,
+}: EChartsCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const modalContainerRef = useRef<HTMLDivElement | null>(null);
   const paletteRef = useRef<HTMLDivElement | null>(null);
   const modalPaletteRef = useRef<HTMLDivElement | null>(null);
+  const onDrilldownRef = useRef(onDrilldown);
+  const displayTitleRef = useRef(title);
   const [containerWidth, setContainerWidth] = useState(640);
   const [modalWidth, setModalWidth] = useState(960);
   const [enlarged, setEnlarged] = useState(false);
+  const [clickedDatum, setClickedDatum] = useState<ChartClickDatum | null>(null);
   const [globalTheme, setGlobalTheme] = useState<ChartThemePref>(() => loadDefaultChartTheme());
   const [localOverride, setLocalOverride] = useState<ChartThemePref | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -466,6 +483,73 @@ export function EChartsCanvas({ option, title, note, isDynamic }: EChartsCanvasP
     [option, modalWidth, activeTheme, darkMode]
   );
   const displayTitle = headerTitle || title;
+
+  useEffect(() => {
+    onDrilldownRef.current = onDrilldown;
+  }, [onDrilldown]);
+
+  useEffect(() => {
+    displayTitleRef.current = displayTitle;
+  }, [displayTitle]);
+
+  useEffect(() => {
+    setClickedDatum(null);
+  }, [option]);
+
+  const handleDrilldownAction = (prompt: string) => {
+    if (!onDrilldown || drilldownDisabled) return;
+    setClickedDatum(null);
+    setEnlarged(false);
+    onDrilldown(prompt);
+  };
+
+  const renderDrilldownBar = () => {
+    if (!onDrilldown || !clickedDatum) return null;
+    const actions = buildDrilldownActions(clickedDatum);
+    return (
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-indigo-900">
+          <Compass className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+          <span className="font-medium">已选中：</span>
+          <span className="max-w-[200px] truncate rounded bg-white px-1.5 py-0.5 font-semibold text-indigo-700 ring-1 ring-indigo-200">
+            {clickedDatum.name}
+          </span>
+          {clickedDatum.seriesName && (
+            <span className="text-[11px] text-indigo-700/80">
+              · {clickedDatum.seriesName}
+            </span>
+          )}
+          {clickedDatum.value && (
+            <span className="font-mono text-[11px] text-indigo-700">
+              ({clickedDatum.value})
+            </span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {actions.map((act) => (
+            <button
+              key={act.key}
+              type="button"
+              disabled={drilldownDisabled}
+              onClick={() => handleDrilldownAction(act.prompt)}
+              className="rounded-md border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-medium text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
+            >
+              {act.label}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => setClickedDatum(null)}
+            className="rounded-md p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+            aria-label="关闭下钻菜单"
+            title="关闭"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+    );
+  };
 
   const renderPalettePopover = (onClose: () => void) => (
     <div
@@ -574,6 +658,12 @@ export function EChartsCanvas({ option, title, note, isDynamic }: EChartsCanvasP
       console.warn("ECharts render fallback:", err);
     }
 
+    chart.on("click", (params: unknown) => {
+      if (!onDrilldownRef.current) return;
+      const datum = extractChartClickDatum(params, displayTitleRef.current);
+      if (datum) setClickedDatum(datum);
+    });
+
     const observer = new ResizeObserver((entries) => {
       const width = entries[0]?.contentRect?.width ?? el.clientWidth;
       updateWidth(width);
@@ -605,6 +695,12 @@ export function EChartsCanvas({ option, title, note, isDynamic }: EChartsCanvasP
     } catch (err) {
       console.warn("ECharts modal render fallback:", err);
     }
+
+    chart.on("click", (params: unknown) => {
+      if (!onDrilldownRef.current) return;
+      const datum = extractChartClickDatum(params, displayTitleRef.current);
+      if (datum) setClickedDatum(datum);
+    });
 
     const observer = new ResizeObserver((entries) => {
       const width = entries[0]?.contentRect?.width ?? el.clientWidth;
@@ -691,6 +787,15 @@ export function EChartsCanvas({ option, title, note, isDynamic }: EChartsCanvasP
                   AI 动态绘图
                 </span>
               )}
+              {onDrilldown && (
+                <span
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-indigo-50/70 px-2 py-0.5 text-[10px] font-medium text-indigo-700 ring-1 ring-indigo-200/70"
+                  title="点击柱体、折线点或扇区即可快捷发起下钻追问"
+                >
+                  <MousePointerClick className="h-2.5 w-2.5" />
+                  点击图表可下钻
+                </span>
+              )}
             </div>
             {headerSubtext && (
               <div className="mt-0.5 text-[11px] text-slate-500">{headerSubtext}</div>
@@ -742,7 +847,7 @@ export function EChartsCanvas({ option, title, note, isDynamic }: EChartsCanvasP
         </div>
         <div
           ref={containerRef}
-          className={`w-full ${
+          className={`w-full ${onDrilldown ? "cursor-pointer" : ""} ${
             extraHeightMode === "xtall"
               ? "h-[430px]"
               : extraHeightMode === "tall"
@@ -750,6 +855,7 @@ export function EChartsCanvas({ option, title, note, isDynamic }: EChartsCanvasP
                 : "h-80"
           }`}
         />
+        {renderDrilldownBar()}
       </div>
 
       {enlarged && (
@@ -805,7 +911,11 @@ export function EChartsCanvas({ option, title, note, isDynamic }: EChartsCanvasP
                 </button>
               </div>
             </div>
-            <div ref={modalContainerRef} className="h-[520px] w-full" />
+            <div
+              ref={modalContainerRef}
+              className={`h-[520px] w-full ${onDrilldown ? "cursor-pointer" : ""}`}
+            />
+            {renderDrilldownBar()}
           </div>
         </div>
       )}
