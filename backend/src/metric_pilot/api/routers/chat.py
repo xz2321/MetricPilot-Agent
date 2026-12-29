@@ -1,13 +1,16 @@
 """SSE streaming Multi-Agent chat endpoint with HITL clarification resume and session history."""
 
+import hashlib
 import json
+import secrets
 import time
 import uuid
 from contextlib import ExitStack
-from datetime import datetime, timezone
-from typing import Annotated, Any
+from datetime import datetime, timedelta, timezone
+from typing import Annotated, Any, Literal
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
 from langchain_core.language_models.chat_models import BaseChatModel
 from langgraph.types import Command
@@ -19,6 +22,7 @@ from metric_pilot.agents.orchestrator import (
     OrchestratorState,
     SqlRunnerFn,
 )
+from metric_pilot.agents.orchestrator_prompts import format_user_preferences_prompt
 from metric_pilot.api.dependencies import (
     get_app_settings,
     get_current_user,
@@ -43,7 +47,7 @@ from metric_pilot.config.errors import (
 from metric_pilot.config.logging import get_logger
 from metric_pilot.config.settings import Settings
 from metric_pilot.db.engine import DatabaseManager
-from metric_pilot.db.models import QueryAuditLogModel, UserModel
+from metric_pilot.db.models import QueryAuditLogModel, SessionShareModel, UserModel
 from metric_pilot.db.repositories import MetadataRepository, can_access_kb
 from metric_pilot.mcp.client import McpClientManager
 from metric_pilot.observability.metrics import (
@@ -52,6 +56,7 @@ from metric_pilot.observability.metrics import (
     metrics_registry,
 )
 from metric_pilot.observability.tracing import current_trace_id, traced_span
+from metric_pilot.reports.exporters import build_session_docx, build_session_markdown
 from metric_pilot.security.auth import CurrentUser
 from metric_pilot.security.data_policy import load_user_kb_policies
 
@@ -145,10 +150,15 @@ async def chat_stream(
             assistant_payload["trace_id"] = active_trace_id
 
         try:
-            # Daily token quota check (gracefully skipped on minimal test DB mocks)
+            # Daily token quota check & user analysis preferences (gracefully skipped on minimal test DB mocks)
+            user_preferences_text = ""
             try:
                 async with db_manager.session() as quota_session:
                     user_row = await quota_session.get(UserModel, current_user.id)
+                    if user_row is not None:
+                        user_preferences_text = format_user_preferences_prompt(
+                            getattr(user_row, "preferences_json", None)
+                        )
                     user_quota = (
                         getattr(user_row, "daily_token_quota", None) if user_row is not None else None
                     )
@@ -290,6 +300,9 @@ async def chat_stream(
             )
             if cache_eligible:
                 policy_fp = compute_policy_fingerprint(rls_rules, mask_rules)
+                if user_preferences_text:
+                    pref_hash = hashlib.sha256(user_preferences_text.encode("utf-8")).hexdigest()[:12]
+                    policy_fp = f"{policy_fp}:pref_{pref_hash}"
 
                 cached = query_cache.get(cache_kb_id, body.mode, body.query, policy_fp)
                 if cached is not None:
@@ -368,6 +381,7 @@ async def chat_stream(
                         user_id=current_user.id,
                         is_admin=current_user.is_admin,
                         user_department_ids=list(current_user.department_ids),
+                        user_preferences=user_preferences_text,
                         mcp_config=None,
                         enabled_mcp_tools=enabled_tools,
                         allow_clarification=True,
@@ -761,6 +775,182 @@ async def list_sessions(
     """List persisted conversation sessions owned by the current user."""
     rows = await repo.list_sessions(owner_id=current_user.id)
     return [SessionSummary(**row) for row in rows]
+
+
+@chat_router.get("/sessions/shared/{token}")
+async def get_shared_session_public(
+    token: str,
+    db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
+    repo: Annotated[MetadataRepository, Depends(get_metadata_repository)],
+) -> dict[str, Any]:
+    """Public read-only view for a shared multi-turn conversation session."""
+    async with db_manager.session() as session:
+        async with session.begin():
+            share = (
+                await session.execute(
+                    select(SessionShareModel).where(SessionShareModel.token == token.strip())
+                )
+            ).scalar_one_or_none()
+            if share is None or share.is_revoked:
+                raise HTTPException(status_code=404, detail="分享链接不存在或已被撤销")
+            if share.expires_at is not None and share.expires_at < datetime.now(timezone.utc):
+                raise HTTPException(status_code=410, detail="分享链接已过期")
+            detail = await repo.get_session_messages(share.session_id, owner_id=share.owner_id)
+            if detail is None:
+                raise HTTPException(status_code=404, detail="原会话已不存在")
+            share.view_count = int(share.view_count or 0) + 1
+            messages = list(detail.get("messages") or [])
+            if share.hide_sql:
+                sanitized_msgs = []
+                for m in messages:
+                    payload = dict(m.get("payload") or {})
+                    payload.pop("sqls", None)
+                    sanitized_msgs.append({**m, "payload": payload})
+                messages = sanitized_msgs
+            return {
+                "title": share.title or detail.get("title") or "分享的分析对话",
+                "knowledge_base_id": detail.get("knowledge_base_id"),
+                "hide_sql": bool(share.hide_sql),
+                "view_count": share.view_count,
+                "expires_at": share.expires_at.isoformat() if share.expires_at else None,
+                "created_at": share.created_at.isoformat() if share.created_at else "",
+                "messages": messages,
+            }
+
+
+@chat_router.get("/sessions/{session_id}/export")
+async def export_session_endpoint(
+    session_id: str,
+    repo: Annotated[MetadataRepository, Depends(get_metadata_repository)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+    format: Literal["markdown", "docx"] = Query(default="markdown"),
+    include_sql: bool = Query(default=True),
+) -> Response:
+    """Export a conversation session review as Markdown (.md) or Word (.docx)."""
+    detail = await repo.get_session_messages(session_id, owner_id=current_user.id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    safe_title = str(detail.get("title") or "analysis-review").strip()[:60]
+    if format == "docx":
+        docx_bytes = build_session_docx(detail, include_sql=include_sql)
+        filename = quote(f"{safe_title}.docx")
+        return Response(
+            content=docx_bytes,
+            media_type=(
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            ),
+            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"},
+        )
+    md_text = build_session_markdown(detail, include_sql=include_sql)
+    filename = quote(f"{safe_title}.md")
+    return Response(
+        content=md_text.encode("utf-8"),
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"},
+    )
+
+
+class SessionShareCreateRequest(BaseModel):
+    """Create a read-only share link for a multi-turn conversation session."""
+
+    expires_days: int | None = Field(default=7, ge=1, le=365)
+    hide_sql: bool = False
+    title: str = Field(default="", max_length=200)
+
+
+def _serialize_session_share(row: SessionShareModel) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "session_id": row.session_id,
+        "token": row.token,
+        "title": row.title or "",
+        "hide_sql": bool(row.hide_sql),
+        "view_count": int(row.view_count or 0),
+        "is_revoked": bool(row.is_revoked),
+        "expires_at": row.expires_at.isoformat() if row.expires_at else None,
+        "created_at": row.created_at.isoformat() if row.created_at else "",
+    }
+
+
+@chat_router.get("/sessions/{session_id}/shares")
+async def list_session_shares_endpoint(
+    session_id: str,
+    repo: Annotated[MetadataRepository, Depends(get_metadata_repository)],
+    db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+) -> list[dict[str, Any]]:
+    """List share links created for a conversation session owned by the current user."""
+    detail = await repo.get_session_messages(session_id, owner_id=current_user.id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    async with db_manager.session() as session:
+        rows = (
+            (
+                await session.execute(
+                    select(SessionShareModel)
+                    .where(
+                        SessionShareModel.session_id == session_id,
+                        SessionShareModel.owner_id == current_user.id,
+                        SessionShareModel.is_revoked.is_(False),
+                    )
+                    .order_by(SessionShareModel.created_at.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+    return [_serialize_session_share(r) for r in rows]
+
+
+@chat_router.post("/sessions/{session_id}/shares", status_code=201)
+async def create_session_share_endpoint(
+    session_id: str,
+    body: SessionShareCreateRequest,
+    repo: Annotated[MetadataRepository, Depends(get_metadata_repository)],
+    db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+) -> dict[str, Any]:
+    """Generate a revocable read-only share link for a conversation session."""
+    detail = await repo.get_session_messages(session_id, owner_id=current_user.id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    expires_at = (
+        datetime.now(timezone.utc) + timedelta(days=body.expires_days)
+        if body.expires_days is not None
+        else None
+    )
+    share = SessionShareModel(
+        id=f"ss_{uuid.uuid4().hex[:12]}",
+        session_id=session_id,
+        token=secrets.token_urlsafe(24),
+        owner_id=current_user.id,
+        title=(body.title or str(detail.get("title") or "")).strip()[:256],
+        hide_sql=bool(body.hide_sql),
+        expires_at=expires_at,
+    )
+    async with db_manager.session() as session:
+        async with session.begin():
+            session.add(share)
+            await session.flush()
+            result = _serialize_session_share(share)
+    return result
+
+
+@chat_router.delete("/sessions/{session_id}/shares/{share_id}")
+async def revoke_session_share_endpoint(
+    session_id: str,
+    share_id: str,
+    db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+) -> dict[str, str]:
+    """Revoke a previously generated conversation session share link."""
+    async with db_manager.session() as session:
+        async with session.begin():
+            row = await session.get(SessionShareModel, share_id)
+            if row is None or row.session_id != session_id or row.owner_id != current_user.id:
+                raise HTTPException(status_code=404, detail="分享链接不存在")
+            row.is_revoked = True
+    return {"status": "revoked"}
 
 
 @chat_router.get("/sessions/{session_id}", response_model=SessionSummary)

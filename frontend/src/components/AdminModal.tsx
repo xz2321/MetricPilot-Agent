@@ -5,6 +5,7 @@ import {
   Building2,
   Cpu,
   Database,
+  FlaskConical,
   Gauge,
   Globe,
   Loader2,
@@ -25,6 +26,7 @@ import {
 } from "../lib/api";
 import { AdminAccessTab } from "./AdminAccessTab";
 import { AdminAuditTab } from "./AdminAuditTab";
+import { AdminEvalTab } from "./AdminEvalTab";
 import { AdminFeedbackTab } from "./AdminFeedbackTab";
 import { AdminLlmTab } from "./AdminLlmTab";
 import { AdminMcpTab } from "./AdminMcpTab";
@@ -46,7 +48,7 @@ interface AdminModalProps {
   onRefreshKbs: () => Promise<void>;
   mcpServers: McpServerSummary[];
   onRefreshMcpServers: () => Promise<void>;
-  initialTab?: "users" | "kbs" | "mcp" | "audit" | "feedback" | "observability" | "access" | "llm";
+  initialTab?: "users" | "kbs" | "mcp" | "audit" | "feedback" | "observability" | "access" | "llm" | "evals";
   initialObservabilitySubTab?: "metrics" | "traces";
   initialTraceId?: string | null;
 }
@@ -64,7 +66,7 @@ export function AdminModal({
   initialTraceId = null,
 }: AdminModalProps) {
   const [tab, setTab] = useState<
-    "users" | "kbs" | "mcp" | "audit" | "feedback" | "observability" | "access" | "llm"
+    "users" | "kbs" | "mcp" | "audit" | "feedback" | "observability" | "access" | "llm" | "evals"
   >("users");
   const [pendingFeedbackCount, setPendingFeedbackCount] = useState(0);
   const [overview, setOverview] = useState<AdminOverview | null>(null);
@@ -208,6 +210,10 @@ export function AdminModal({
               <button type="button" onClick={() => setTab("llm")} className={tabClass(tab === "llm")}>
                 <Cpu className="h-3.5 w-3.5" />
                 模型配置
+              </button>
+              <button type="button" onClick={() => setTab("evals")} className={tabClass(tab === "evals")}>
+                <FlaskConical className="h-3.5 w-3.5" />
+                质量评测
               </button>
             </div>
             {tab === "users" && (
@@ -434,6 +440,8 @@ export function AdminModal({
               />
             ) : tab === "llm" ? (
               <AdminLlmTab onError={setError} onNotice={setNotice} />
+            ) : tab === "evals" ? (
+              <AdminEvalTab knowledgeBases={knowledgeBases} />
             ) : null}
           </div>
         </div>

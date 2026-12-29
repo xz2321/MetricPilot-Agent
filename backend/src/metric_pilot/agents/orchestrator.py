@@ -76,6 +76,7 @@ class OrchestratorState(TypedDict, total=False):
     user_id: NotRequired[str]
     is_admin: NotRequired[bool]
     user_department_ids: NotRequired[list[str]]
+    user_preferences: NotRequired[str]
 
     mcp_config: dict[str, Any] | None
     enabled_mcp_tools: list[str]
@@ -328,6 +329,7 @@ async def supervisor_route(
                             allow_clarification=allow_clarification,
                             clarification_round=clarification_round,
                             report_mode=report_mode,
+                            user_preferences=state.get("user_preferences", ""),
                         )
                     ),
                 ]
@@ -731,6 +733,7 @@ async def fast_sql_node(
                                 sql_results=results,
                                 analytics_summary={},
                                 mcp_result=mcp_result,
+                                user_preferences=state.get("user_preferences", ""),
                             )
                         ),
                     ]
@@ -963,6 +966,7 @@ async def synthesize_node(
         sql_results=sql_results,
         analytics_summary=analytics_summary,
         mcp_result=mcp_result,
+        user_preferences=state.get("user_preferences", ""),
     )
     try:
         parsed_result: SynthesizerOutput | None = None

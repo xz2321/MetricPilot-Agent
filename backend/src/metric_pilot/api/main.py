@@ -16,11 +16,13 @@ from metric_pilot.api.routers.admin import admin_router
 from metric_pilot.api.routers.alerts import alerts_router
 from metric_pilot.api.routers.auth import auth_router
 from metric_pilot.api.routers.chat import chat_router
+from metric_pilot.api.routers.evals import evals_router
 from metric_pilot.api.routers.feedback import feedback_router
 from metric_pilot.api.routers.health import health_router
 from metric_pilot.api.routers.ingestion import datasource_router, ingestion_router
 from metric_pilot.api.routers.knowledge_bases import kb_router
 from metric_pilot.api.routers.mcp import mcp_router
+from metric_pilot.api.routers.open_api import open_api_router
 from metric_pilot.api.routers.reports import reports_router
 from metric_pilot.api.routers.sso import sso_router
 from metric_pilot.api.routers.subscriptions import subscriptions_router
@@ -164,7 +166,7 @@ def create_app() -> FastAPI:
         allow_origins=cors_origins,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "X-Request-ID", "Accept"],
+        allow_headers=["Authorization", "Content-Type", "X-Request-ID", "X-API-Key", "Accept"],
     )
 
     @application.middleware("http")
@@ -238,6 +240,8 @@ def create_app() -> FastAPI:
     application.include_router(alerts_router)
     application.include_router(feedback_router)
     application.include_router(reports_router)
+    application.include_router(evals_router)
+    application.include_router(open_api_router)
     application.mount("/", local_mcp_app)
     return application
 

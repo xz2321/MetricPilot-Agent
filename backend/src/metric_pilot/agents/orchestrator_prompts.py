@@ -135,6 +135,33 @@ SUPERVISOR_SYSTEM = """你是 MetricPilot 的总控规划智能体（Supervisor�
 }}"""
 
 
+def format_user_preferences_prompt(prefs: dict[str, Any] | None) -> str:
+    """Format persisted per-user analysis preferences into a concise prompt snippet."""
+    if not isinstance(prefs, dict) or not prefs:
+        return ""
+    lines: list[str] = []
+    time_range = str(prefs.get("default_time_range") or "").strip()
+    if time_range:
+        lines.append(f"- 默认时间范围偏好：{time_range}")
+    unit = str(prefs.get("default_unit") or "").strip()
+    if unit:
+        lines.append(f"- 数值展示单位偏好：{unit}")
+    if bool(prefs.get("concise_mode")):
+        lines.append("- 输出风格：简洁干练，优先给核心结论与关键数字")
+    max_bullets = prefs.get("max_bullets")
+    if isinstance(max_bullets, int) and max_bullets > 0:
+        lines.append(f"- 要点数量：核心结论要点尽量不超过 {max_bullets} 条")
+    dims = prefs.get("preferred_dimensions")
+    if isinstance(dims, list):
+        clean_dims = [str(d).strip() for d in dims if str(d).strip()]
+        if clean_dims:
+            lines.append(f"- 默认下钻维度偏好：{'、'.join(clean_dims)}")
+    custom = str(prefs.get("custom_instructions") or "").strip()
+    if custom:
+        lines.append(f"- 其他个人要求：{custom}")
+    return "\n".join(lines)
+
+
 def build_supervisor_human(
     *,
     query: str,
@@ -146,6 +173,7 @@ def build_supervisor_human(
     clarification_round: int,
     report_mode: bool = False,
     current_time: str = "",
+    user_preferences: str = "",
 ) -> str:
     now_text = current_time or format_current_time_context()
     history_text = (
@@ -154,6 +182,7 @@ def build_supervisor_human(
         else "（无历史对话）"
     )
     tools_text = ", ".join(enabled_mcp_tools) if enabled_mcp_tools else "（未启用外部 MCP 工具）"
+    pref_block = f"\n\n用户个人分析偏好：\n{user_preferences}" if user_preferences else ""
     return (
         f"当前系统时间：{now_text}\n"
         f"当前知识库：{kb_name}\n"
@@ -161,7 +190,7 @@ def build_supervisor_human(
         f"允许追问：{allow_clarification}（当前已追问轮数：{clarification_round}）\n"
         f"已启用外部 MCP 工具：{tools_text}\n\n"
         f"知识库目录摘要：\n{catalog_summary}\n\n"
-        f"近期对话历史：\n{history_text}\n\n"
+        f"近期对话历史：\n{history_text}{pref_block}\n\n"
         f"当前用户输入：{query}"
     )
 
@@ -191,6 +220,7 @@ def build_synthesizer_human(
     analytics_summary: dict[str, Any],
     mcp_result: dict[str, Any],
     current_time: str = "",
+    user_preferences: str = "",
 ) -> str:
     import json
 
@@ -206,10 +236,15 @@ def build_synthesizer_human(
         }
         for item in sql_results
     ]
+    pref_block = (
+        f"\n\n用户个人分析偏好（请在不违背数字忠实的前提下遵循）：\n{user_preferences}"
+        if user_preferences
+        else ""
+    )
     return (
         f"当前系统时间：{now_text}\n"
         f"用户问题：{query}\n"
-        f"默认口径说明：{assumption_note or '无'}\n\n"
+        f"默认口径说明：{assumption_note or '无'}{pref_block}\n\n"
         f"SQL 查询结果：\n{json.dumps(compact_sql, ensure_ascii=False, default=str)}\n\n"
         f"确定性统计分析结果：\n{json.dumps(analytics_summary, ensure_ascii=False, default=str)}\n\n"
         f"外部 MCP 工具补充结果：\n{json.dumps(mcp_result, ensure_ascii=False, default=str)}"

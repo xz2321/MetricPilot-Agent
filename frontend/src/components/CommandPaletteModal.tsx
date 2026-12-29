@@ -3,13 +3,16 @@ import {
   BellRing,
   Bookmark,
   BookOpen,
+  Code2,
   CornerDownLeft,
   Database,
+  KeyRound,
   MessageSquare,
   MessageSquarePlus,
   Moon,
   Search,
   Shield,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   X,
@@ -42,6 +45,9 @@ interface CommandPaletteModalProps {
   onOpenDataHub: () => void;
   onOpenMetricCatalog?: () => void;
   onOpenMetricAlerts?: () => void;
+  onOpenSqlWorkbench?: () => void;
+  onOpenPreferences?: () => void;
+  onOpenApiKeys?: () => void;
   onToggleTheme: () => void;
   onOpenAdmin?: () => void;
 }
@@ -62,6 +68,9 @@ export function CommandPaletteModal({
   onOpenDataHub,
   onOpenMetricCatalog,
   onOpenMetricAlerts,
+  onOpenSqlWorkbench,
+  onOpenPreferences,
+  onOpenApiKeys,
   onToggleTheme,
   onOpenAdmin,
 }: CommandPaletteModalProps) {
@@ -133,6 +142,48 @@ export function CommandPaletteModal({
               icon: <BellRing className="h-3.5 w-3.5 text-amber-600" />,
               onSelect: () => {
                 onOpenMetricAlerts();
+                onClose();
+              },
+            },
+          ]
+        : []),
+      ...(onOpenSqlWorkbench
+        ? [
+            {
+              id: "act-sql-wb",
+              group: "快捷操作",
+              label: "打开轻量 SQL 工作台",
+              icon: <Code2 className="h-3.5 w-3.5 text-violet-600" />,
+              onSelect: () => {
+                onOpenSqlWorkbench();
+                onClose();
+              },
+            },
+          ]
+        : []),
+      ...(onOpenPreferences
+        ? [
+            {
+              id: "act-prefs",
+              group: "快捷操作",
+              label: "个人分析偏好记忆设置",
+              icon: <SlidersHorizontal className="h-3.5 w-3.5 text-indigo-600" />,
+              onSelect: () => {
+                onOpenPreferences();
+                onClose();
+              },
+            },
+          ]
+        : []),
+      ...(onOpenApiKeys
+        ? [
+            {
+              id: "act-apikeys",
+              group: "快捷操作",
+              label: "开放 API Key 与群机器人双向问数",
+              icon: <KeyRound className="h-3.5 w-3.5 text-orange-600" />,
+              onSelect: () => {
+                onOpenApiKeys();
                 onClose();
               },
             },

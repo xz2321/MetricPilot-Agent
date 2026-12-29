@@ -400,3 +400,186 @@ def build_report_pptx(body: Any) -> bytes:
     buf = io.BytesIO()
     prs.save(buf)
     return buf.getvalue()
+
+
+def _format_markdown_table(columns: list[str], rows: list[dict[str, Any]], max_rows: int = 25) -> str:
+    if not columns or not rows:
+        return ""
+    safe_cols = [str(c) for c in columns[:10]]
+    header = "| " + " | ".join(safe_cols) + " |"
+    sep = "| " + " | ".join("---" for _ in safe_cols) + " |"
+    lines = [header, sep]
+    for row in rows[:max_rows]:
+        cells = []
+        for col in safe_cols:
+            raw = row.get(col)
+            txt = "" if raw is None else str(raw).replace("|", "\\|").replace("\n", " ")
+            cells.append(txt[:80])
+        lines.append("| " + " | ".join(cells) + " |")
+    if len(rows) > max_rows:
+        lines.append(f"\n*（共 {len(rows)} 行，仅预览前 {max_rows} 行）*")
+    return "\n".join(lines)
+
+
+def build_session_markdown(
+    session_detail: dict[str, Any],
+    *,
+    include_sql: bool = True,
+) -> str:
+    """Export a multi-turn conversation session into a structured Markdown review doc."""
+    title = str(session_detail.get("title") or "分析复盘记录").strip()
+    kb_id = str(session_detail.get("knowledge_base_id") or "")
+    updated_at = str(session_detail.get("updated_at") or session_detail.get("created_at") or "")
+    messages = list(session_detail.get("messages") or [])
+
+    lines = [f"# {title}", ""]
+    meta_parts: list[str] = []
+    if kb_id:
+        meta_parts.append(f"知识库：`{kb_id}`")
+    if updated_at:
+        meta_parts.append(f"最后更新：{updated_at}")
+    if meta_parts:
+        lines.append(" | ".join(meta_parts))
+        lines.append("")
+    lines.append("---")
+    lines.append("")
+
+    turn_idx = 0
+    for msg in messages:
+        role = str(msg.get("role") or "")
+        content = str(msg.get("content") or "").strip()
+        payload = msg.get("payload") or {}
+        if role == "user":
+            turn_idx += 1
+            lines.append(f"## Q{turn_idx}. {content or '（追问确认）'}")
+            lines.append("")
+            continue
+        if role != "assistant":
+            continue
+        if content:
+            lines.append(content)
+            lines.append("")
+        results = payload.get("results") or []
+        for idx, res in enumerate(results):
+            if not isinstance(res, dict):
+                continue
+            cols = list(res.get("columns") or [])
+            rows = list(res.get("rows") or [])
+            if cols and rows:
+                lines.append(f"### 数据明细 #{idx + 1}（{len(rows)} 行）")
+                lines.append("")
+                lines.append(_format_markdown_table(cols, rows))
+                lines.append("")
+        if include_sql:
+            sqls = payload.get("sqls") or []
+            for idx, sql_item in enumerate(sqls):
+                sql_text = (
+                    str(sql_item.get("sql") if isinstance(sql_item, dict) else sql_item or "").strip()
+                )
+                if sql_text:
+                    lines.append(f"<details><summary>SQL #{idx + 1}</summary>")
+                    lines.append("")
+                    lines.append("```sql")
+                    lines.append(sql_text)
+                    lines.append("```")
+                    lines.append("</details>")
+                    lines.append("")
+        lines.append("---")
+        lines.append("")
+
+    return "\n".join(lines).strip() + "\n"
+
+
+def build_session_docx(
+    session_detail: dict[str, Any],
+    *,
+    include_sql: bool = True,
+) -> bytes:
+    """Export a multi-turn conversation session into a clean Word (.docx) review document."""
+    doc = Document()
+    title = str(session_detail.get("title") or "分析复盘记录").strip()
+    kb_id = str(session_detail.get("knowledge_base_id") or "")
+    updated_at = str(session_detail.get("updated_at") or session_detail.get("created_at") or "")
+    messages = list(session_detail.get("messages") or [])
+
+    title_p = doc.add_heading(title, level=0)
+    for run in title_p.runs:
+        run.font.color.rgb = RGBColor(0x0F, 0x17, 0x2A)
+
+    meta_parts: list[str] = []
+    if kb_id:
+        meta_parts.append(f"知识库：{kb_id}")
+    if updated_at:
+        meta_parts.append(f"更新时间：{updated_at}")
+    if meta_parts:
+        mp = doc.add_paragraph(" | ".join(meta_parts))
+        for run in mp.runs:
+            run.font.size = Pt(9.5)
+            run.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
+
+    turn_idx = 0
+    for msg in messages:
+        role = str(msg.get("role") or "")
+        content = str(msg.get("content") or "").strip()
+        payload = msg.get("payload") or {}
+        if role == "user":
+            turn_idx += 1
+            doc.add_heading(f"Q{turn_idx}. {content or '（追问确认）'}", level=1)
+            continue
+        if role != "assistant":
+            continue
+        if content:
+            for block in content.split("\n"):
+                stripped = block.strip()
+                if not stripped:
+                    continue
+                if stripped.startswith("## "):
+                    doc.add_heading(stripped[3:].strip(), level=2)
+                elif stripped.startswith("### "):
+                    doc.add_heading(stripped[4:].strip(), level=3)
+                elif stripped.startswith(("- ", "* ")):
+                    doc.add_paragraph(stripped[2:].strip(), style="List Bullet")
+                else:
+                    p = doc.add_paragraph(stripped)
+                    for run in p.runs:
+                        run.font.size = Pt(10.5)
+        results = payload.get("results") or []
+        for idx, res in enumerate(results):
+            if not isinstance(res, dict):
+                continue
+            cols = [str(c) for c in (res.get("columns") or [])][:8]
+            rows = list(res.get("rows") or [])[:25]
+            if not cols or not rows:
+                continue
+            cap = doc.add_paragraph(f"数据明细 #{idx + 1}（展示 {len(rows)} 行）")
+            for run in cap.runs:
+                run.bold = True
+                run.font.size = Pt(9.5)
+            tbl = doc.add_table(rows=len(rows) + 1, cols=len(cols))
+            tbl.style = "Light Grid Accent 1"
+            for c_idx, col_name in enumerate(cols):
+                tbl.cell(0, c_idx).text = col_name
+            for r_idx, row in enumerate(rows, start=1):
+                for c_idx, col_name in enumerate(cols):
+                    val = row.get(col_name)
+                    tbl.cell(r_idx, c_idx).text = "" if val is None else str(val)[:60]
+        if include_sql:
+            sqls = payload.get("sqls") or []
+            for idx, sql_item in enumerate(sqls):
+                sql_text = (
+                    str(sql_item.get("sql") if isinstance(sql_item, dict) else sql_item or "").strip()
+                )
+                if not sql_text:
+                    continue
+                sp = doc.add_paragraph()
+                label_r = sp.add_run(f"SQL #{idx + 1}:\n")
+                label_r.bold = True
+                label_r.font.size = Pt(9)
+                sql_r = sp.add_run(sql_text)
+                sql_r.font.name = "Consolas"
+                sql_r.font.size = Pt(8.5)
+                sql_r.font.color.rgb = RGBColor(0x33, 0x41, 0x55)
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()

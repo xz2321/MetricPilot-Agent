@@ -40,6 +40,7 @@ class UserModel(Base):
     daily_token_quota: Mapped[int | None] = mapped_column(Integer, nullable=True)
     sso_provider: Mapped[str | None] = mapped_column(String(32), nullable=True)
     sso_subject: Mapped[str | None] = mapped_column(String(256), nullable=True, index=True)
+    preferences_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -821,3 +822,111 @@ class MetricAlertEventModel(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
     )
+
+
+class SessionShareModel(Base):
+    """Read-only public share link for a multi-turn chat conversation session."""
+
+    __tablename__ = "session_shares"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    session_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("app.sessions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    token: Mapped[str] = mapped_column(String(128), nullable=False, unique=True, index=True)
+    owner_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(256), nullable=False, default="")
+    hide_sql: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    view_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    is_revoked: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class MetricVersionModel(Base):
+    """Immutable snapshot of official metrics for version history and 1-click rollback."""
+
+    __tablename__ = "metric_versions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    knowledge_base_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("app.knowledge_bases.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    version_no: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    actor_username: Mapped[str] = mapped_column(String(64), nullable=False, default="system")
+    change_note: Mapped[str] = mapped_column(String(512), nullable=False, default="")
+    metrics_snapshot_json: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, default=list
+    )
+    diff_summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+    )
+
+
+class ApiKeyModel(Base):
+    """Scoped open API key (mp_sk_...) hashed with SHA-256 inheriting owner RBAC/RLS."""
+
+    __tablename__ = "api_keys"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("app.users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    key_prefix: Mapped[str] = mapped_column(String(24), nullable=False, default="")
+    key_hash: Mapped[str] = mapped_column(String(128), nullable=False, unique=True, index=True)
+    scopes: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    request_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class EvalRunModel(Base):
+    """Online evaluation workbench run record for benchmark tracking and model comparison."""
+
+    __tablename__ = "eval_runs"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    dataset_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    knowledge_base_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    model_label: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    mode: Mapped[str] = mapped_column(String(32), nullable=False, default="sql_ground_truth")
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="running", index=True)
+    total_cases: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    passed_cases: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    pass_rate: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    avg_faithfulness: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    avg_latency_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    total_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    estimated_cost_cny: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    details_json: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)
+    created_by: Mapped[str] = mapped_column(String(64), nullable=False, default="admin")
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

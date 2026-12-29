@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { ArrowLeft, BellRing, BookmarkCheck, Loader2, Menu, Moon, Search, Sun } from "lucide-react";
+import { ArrowLeft, BellRing, BookmarkCheck, Download, FileText, Loader2, Menu, Moon, Search, Share2, Sun } from "lucide-react";
 import { AuthScreen } from "./components/AuthScreen";
 import { CommandPaletteModal } from "./components/CommandPaletteModal";
 import { Composer } from "./components/Composer";
@@ -8,6 +8,7 @@ import { MessageItem } from "./components/MessageItem";
 import { PinToDashboardModal, type PinCardDraft } from "./components/PinToDashboardModal";
 import { ReportDashboard } from "./components/ReportDashboard";
 import { SharedReportView } from "./components/SharedReportView";
+import { SharedSessionView } from "./components/SharedSessionView";
 import { Sidebar } from "./components/Sidebar";
 import { applyUiTheme, loadUiTheme, type UiTheme } from "./lib/uiTheme";
 import type { HubTab } from "./components/data-hub/DataHubModal";
@@ -17,6 +18,7 @@ import {
   clearAllSessions,
   deleteSavedReport,
   deleteSession,
+  exportSessionFile,
   fetchCurrentUser,
   fetchDrafts,
   fetchHealth,
@@ -57,6 +59,26 @@ const MetricCatalogModal = lazy(() =>
 const MetricAlertsModal = lazy(() =>
   import("./components/MetricAlertsModal").then((m) => ({
     default: m.MetricAlertsModal,
+  }))
+);
+const SqlWorkbenchModal = lazy(() =>
+  import("./components/SqlWorkbenchModal").then((m) => ({
+    default: m.SqlWorkbenchModal,
+  }))
+);
+const UserPreferencesModal = lazy(() =>
+  import("./components/UserPreferencesModal").then((m) => ({
+    default: m.UserPreferencesModal,
+  }))
+);
+const ApiKeysAndChatOpsModal = lazy(() =>
+  import("./components/ApiKeysAndChatOpsModal").then((m) => ({
+    default: m.ApiKeysAndChatOpsModal,
+  }))
+);
+const SessionShareModal = lazy(() =>
+  import("./components/SessionShareModal").then((m) => ({
+    default: m.SessionShareModal,
   }))
 );
 import type { MetricAlertPrefill } from "./components/MetricCatalogModal";
@@ -149,6 +171,11 @@ export default function App() {
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [alertPrefill, setAlertPrefill] = useState<MetricAlertPrefill | null>(null);
   const [unreadAlertCount, setUnreadAlertCount] = useState(0);
+  const [sqlWorkbenchOpen, setSqlWorkbenchOpen] = useState(false);
+  const [prefsOpen, setPrefsOpen] = useState(false);
+  const [apiKeysOpen, setApiKeysOpen] = useState(false);
+  const [sessionShareOpen, setSessionShareOpen] = useState(false);
+  const [exportingSession, setExportingSession] = useState(false);
 
   const refreshAlertSummary = async () => {
     const res = await fetchMetricAlertsSummary();
@@ -901,6 +928,13 @@ export default function App() {
   if (shareToken && shareToken.trim()) {
     return <SharedReportView token={shareToken.trim()} />;
   }
+  const sessionShareToken =
+    typeof window !== "undefined"
+      ? new URLSearchParams(window.location.search).get("session_share")
+      : null;
+  if (sessionShareToken && sessionShareToken.trim()) {
+    return <SharedSessionView token={sessionShareToken.trim()} />;
+  }
 
   if (authChecking) {
     return (
@@ -974,6 +1008,9 @@ export default function App() {
           setAlertPrefill(null);
           setAlertsOpen(true);
         }}
+        onOpenSqlWorkbench={() => setSqlWorkbenchOpen(true)}
+        onOpenPreferences={() => setPrefsOpen(true)}
+        onOpenApiKeys={() => setApiKeysOpen(true)}
         unreadAlertCount={unreadAlertCount}
         currentUser={currentUser}
         onOpenAdmin={
@@ -1148,6 +1185,58 @@ export default function App() {
                 messages.some((m) => m.report) ? "max-w-6xl" : "max-w-4xl"
               }`}
             >
+              {activeSessionId && !streaming && (
+                <div className="print:hidden flex flex-wrap items-center justify-end gap-1.5">
+                  <button
+                    type="button"
+                    disabled={exportingSession}
+                    onClick={async () => {
+                      const title =
+                        sessions.find((s) => s.id === activeSessionId)?.title || "analysis-review";
+                      setExportingSession(true);
+                      try {
+                        await exportSessionFile(activeSessionId, "markdown", title, true);
+                      } catch (err) {
+                        window.alert(err instanceof Error ? err.message : "导出失败");
+                      } finally {
+                        setExportingSession(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:border-indigo-300 hover:text-indigo-700 disabled:opacity-50"
+                  >
+                    <FileText className="h-3 w-3" />
+                    导出 Markdown
+                  </button>
+                  <button
+                    type="button"
+                    disabled={exportingSession}
+                    onClick={async () => {
+                      const title =
+                        sessions.find((s) => s.id === activeSessionId)?.title || "analysis-review";
+                      setExportingSession(true);
+                      try {
+                        await exportSessionFile(activeSessionId, "docx", title, true);
+                      } catch (err) {
+                        window.alert(err instanceof Error ? err.message : "导出失败");
+                      } finally {
+                        setExportingSession(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:border-indigo-300 hover:text-indigo-700 disabled:opacity-50"
+                  >
+                    <Download className="h-3 w-3" />
+                    导出 Word
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSessionShareOpen(true)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50/70 px-2.5 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100"
+                  >
+                    <Share2 className="h-3 w-3" />
+                    分享对话
+                  </button>
+                </div>
+              )}
               {messages.map((msg, idx) => {
                 let prevUserQuery = "";
                 for (let j = idx - 1; j >= 0; j -= 1) {
@@ -1364,6 +1453,42 @@ export default function App() {
             onChanged={() => void refreshAlertSummary()}
           />
         )}
+
+        {sqlWorkbenchOpen && (
+          <SqlWorkbenchModal
+            open={sqlWorkbenchOpen}
+            userId={currentUser.id}
+            knowledgeBases={knowledgeBases}
+            initialKbId={selectedKbId}
+            onClose={() => setSqlWorkbenchOpen(false)}
+            onPinCard={(draft) => setPinDraft(draft)}
+          />
+        )}
+
+        {prefsOpen && (
+          <UserPreferencesModal
+            open={prefsOpen}
+            onClose={() => setPrefsOpen(false)}
+          />
+        )}
+
+        {apiKeysOpen && (
+          <ApiKeysAndChatOpsModal
+            open={apiKeysOpen}
+            knowledgeBases={knowledgeBases}
+            initialKbId={selectedKbId}
+            onClose={() => setApiKeysOpen(false)}
+          />
+        )}
+
+        {sessionShareOpen && activeSessionId && (
+          <SessionShareModal
+            open={sessionShareOpen}
+            sessionId={activeSessionId}
+            sessionTitle={sessions.find((s) => s.id === activeSessionId)?.title || "分析复盘对话"}
+            onClose={() => setSessionShareOpen(false)}
+          />
+        )}
       </Suspense>
 
       <PinToDashboardModal
@@ -1407,6 +1532,9 @@ export default function App() {
           setAlertPrefill(null);
           setAlertsOpen(true);
         }}
+        onOpenSqlWorkbench={() => setSqlWorkbenchOpen(true)}
+        onOpenPreferences={() => setPrefsOpen(true)}
+        onOpenApiKeys={() => setApiKeysOpen(true)}
         onToggleTheme={handleToggleUiTheme}
         onOpenAdmin={currentUser.role === "admin" ? () => setAdminOpen(true) : undefined}
       />

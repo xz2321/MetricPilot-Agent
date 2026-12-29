@@ -136,3 +136,35 @@ export function savePromptTemplates(
     // ignore storage quota errors
   }
 }
+
+export interface SqlHistoryItem {
+  id: string;
+  kbId: string;
+  sql: string;
+  rowCount: number;
+  elapsedMs: number;
+  executedAt: string;
+}
+
+function sqlHistoryKey(userId: string): string {
+  return `metricpilot.sql_history.v1.${userId || "anon"}`;
+}
+
+export function loadSqlHistory(userId: string): SqlHistoryItem[] {
+  try {
+    const raw = localStorage.getItem(sqlHistoryKey(userId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as SqlHistoryItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveSqlHistory(userId: string, items: SqlHistoryItem[]): void {
+  try {
+    localStorage.setItem(sqlHistoryKey(userId), JSON.stringify(items.slice(0, 30)));
+  } catch {
+    // ignore storage quota errors
+  }
+}

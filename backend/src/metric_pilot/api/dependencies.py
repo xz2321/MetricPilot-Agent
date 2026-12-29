@@ -1,6 +1,8 @@
 """FastAPI dependency providers for database sessions, retrieval, execution, and agents."""
 
+import hashlib
 from collections.abc import AsyncIterator
+from datetime import datetime, timezone
 from typing import Annotated, Any
 
 from fastapi import Depends, HTTPException, Request
@@ -12,7 +14,7 @@ from metric_pilot.agents.orchestrator import SqlRunnerFn
 from metric_pilot.config.settings import Settings, get_settings
 from metric_pilot.datasources.external_db import ExternalDbConnector
 from metric_pilot.db.engine import DatabaseManager
-from metric_pilot.db.models import UserDepartmentModel, UserModel
+from metric_pilot.db.models import ApiKeyModel, UserDepartmentModel, UserModel
 from metric_pilot.db.repositories import MetadataRepository, QueryExecutor
 from metric_pilot.ingestion.job_runner import IngestionJobRunner
 from metric_pilot.mcp.client import McpClientManager
@@ -106,11 +108,67 @@ async def get_current_user(
     db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
     settings: Annotated[Settings, Depends(get_app_settings)],
 ) -> CurrentUser:
-    """Validate Bearer JWT token and resolve active user from PostgreSQL."""
+    """Validate Bearer JWT or mp_sk_... API key and resolve active user from PostgreSQL."""
+    api_key_header = (request.headers.get("X-API-Key") or "").strip()
     auth_header = (request.headers.get("Authorization") or "").strip()
+    bearer_token = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+    raw_api_key = (
+        api_key_header
+        if api_key_header.startswith("mp_sk_")
+        else (bearer_token if bearer_token.startswith("mp_sk_") else "")
+    )
+
+    if raw_api_key:
+        key_hash = hashlib.sha256(raw_api_key.encode("utf-8")).hexdigest()
+        async with db_manager.session() as session:
+            async with session.begin():
+                ak = (
+                    await session.execute(
+                        select(ApiKeyModel).where(
+                            ApiKeyModel.key_hash == key_hash,
+                            ApiKeyModel.is_active.is_(True),
+                        )
+                    )
+                ).scalar_one_or_none()
+                if ak is None:
+                    raise HTTPException(status_code=401, detail="API Key 无效或已吊销")
+                if ak.expires_at is not None and ak.expires_at < datetime.now(timezone.utc):
+                    raise HTTPException(status_code=401, detail="API Key 已过期")
+                user = await session.get(UserModel, ak.user_id)
+                if user is None:
+                    raise HTTPException(status_code=401, detail="API Key 关联账号不存在")
+                if not user.is_active:
+                    raise HTTPException(status_code=403, detail="该账号已被管理员禁用")
+                ak.last_used_at = datetime.now(timezone.utc)
+                ak.request_count = int(ak.request_count or 0) + 1
+                role_val = "admin" if user.role == "admin" else "user"
+                dept_ids: list[str] = []
+                try:
+                    dept_ids = list(
+                        (
+                            await session.execute(
+                                select(UserDepartmentModel.department_id).where(
+                                    UserDepartmentModel.user_id == user.id
+                                )
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                except Exception:
+                    dept_ids = []
+                return CurrentUser(
+                    id=user.id,
+                    username=user.username,
+                    display_name=user.display_name or user.username,
+                    role=role_val,  # type: ignore[arg-type]
+                    is_active=bool(user.is_active),
+                    department_ids=dept_ids,
+                )
+
     if not auth_header.lower().startswith("bearer "):
         raise HTTPException(status_code=401, detail="未登录或登录已过期，请重新登录")
-    token = auth_header[7:].strip()
+    token = bearer_token
     if not token:
         raise HTTPException(status_code=401, detail="未登录或登录已过期，请重新登录")
 

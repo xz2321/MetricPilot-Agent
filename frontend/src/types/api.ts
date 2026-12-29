@@ -1025,3 +1025,119 @@ export interface MetricAlertSummary {
   unread_triggered: number;
   active_rules: number;
 }
+
+// Session Shares (Feature 1)
+export interface SessionShareItem {
+  id: string;
+  session_id: string;
+  token: string;
+  title: string;
+  hide_sql: boolean;
+  view_count: number;
+  is_revoked: boolean;
+  expires_at?: string | null;
+  created_at: string;
+}
+
+export interface SharedSessionPayload {
+  title: string;
+  knowledge_base_id?: string | null;
+  hide_sql: boolean;
+  view_count: number;
+  expires_at?: string | null;
+  created_at: string;
+  messages: Array<{
+    id: string;
+    role: "user" | "assistant";
+    content: string;
+    payload?: Record<string, unknown>;
+    created_at?: string;
+  }>;
+}
+
+// Official Metric Versioning (Feature 4B)
+export interface MetricVersionItem {
+  id: string;
+  knowledge_base_id: string;
+  version_no: number;
+  actor_username: string;
+  change_note: string;
+  diff_summary: string;
+  metric_count: number;
+  metrics: Array<{
+    id?: string;
+    name: string;
+    aliases?: string[];
+    description?: string;
+    formula_sql?: string;
+    is_default?: boolean;
+  }>;
+  created_at: string;
+}
+
+// User Analysis Preferences (Feature 4A)
+export interface UserPreferences {
+  default_time_range: string;
+  default_unit: string;
+  concise_mode: boolean;
+  max_bullets: number | null;
+  preferred_dimensions: string[];
+  custom_instructions: string;
+}
+
+// Online Eval Workbench (Feature 3)
+export interface EvalDatasetSummary {
+  name: string;
+  label: string;
+  version: string;
+  knowledge_base_id: string;
+  total_cases: number;
+  gold_sql_cases: number;
+}
+
+export interface EvalCaseDetail {
+  id: string;
+  category: string;
+  query: string;
+  passed: boolean;
+  faithfulness: number;
+  latency_ms: number;
+  row_count: number;
+  sql: string;
+  error?: string | null;
+}
+
+export interface EvalRunSummary {
+  id: string;
+  dataset_name: string;
+  knowledge_base_id: string;
+  model_label: string;
+  mode: "sql_ground_truth" | "live_agent";
+  status: "running" | "completed" | "failed";
+  total_cases: number;
+  passed_cases: number;
+  pass_rate: number;
+  avg_faithfulness: number;
+  avg_latency_ms: number;
+  total_tokens: number;
+  estimated_cost_cny: number;
+  created_by: string;
+  error_message?: string | null;
+  created_at: string;
+  completed_at?: string | null;
+  details?: EvalCaseDetail[];
+}
+
+// Open API Keys (Feature 5)
+export interface ApiKeyItem {
+  id: string;
+  name: string;
+  key_prefix: string;
+  scopes: string[];
+  is_active: boolean;
+  expires_at?: string | null;
+  last_used_at?: string | null;
+  request_count: number;
+  created_at: string;
+  api_key?: string;
+}

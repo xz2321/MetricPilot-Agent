@@ -3,6 +3,7 @@ import type {
   AdminOverview,
   AdminTracesResponse,
   AdminUserSummary,
+  ApiKeyItem,
   AuditLogDetail,
   AuditLogResponse,
   AuthResponse,
@@ -11,6 +12,8 @@ import type {
   DepartmentItem,
   DraftDetail,
   DraftSummary,
+  EvalDatasetSummary,
+  EvalRunSummary,
   ExternalDbForm,
   ExtractedMetricCandidate,
   GoldenSqlExample,
@@ -29,6 +32,7 @@ import type {
   MetricAlertEvent,
   MetricAlertRule,
   MetricAlertSummary,
+  MetricVersionItem,
   ObservabilityDashboard,
   PolicyPreviewResponse,
   QueryCacheStats,
@@ -46,10 +50,13 @@ import type {
   SchemaDriftAlert,
   SchemaDriftReport,
   SessionDetail,
+  SessionShareItem,
   SessionSummary,
   SharedReportPayload,
+  SharedSessionPayload,
   SseEvent,
   SsoProviderItem,
+  UserPreferences,
   UserProfile,
 } from "../types/api";
 import { getAuthToken, notifyUnauthorized, setAuthToken } from "./auth";
@@ -1390,4 +1397,193 @@ export function ackMetricAlertEvent(eventId: string): Promise<{ status: string }
   return jsonRequest(`/api/alerts/events/${encodeURIComponent(eventId)}/ack`, {
     method: "POST",
   });
+}
+
+// Session Export & Read-Only Sharing (Feature 1)
+export async function exportSessionFile(
+  sessionId: string,
+  format: "markdown" | "docx",
+  title = "analysis-review",
+  includeSql = true
+): Promise<void> {
+  const resp = await fetch(
+    `/api/sessions/${encodeURIComponent(sessionId)}/export?format=${format}&include_sql=${includeSql ? "true" : "false"}`,
+    { headers: buildHeaders() }
+  );
+  if (!resp.ok) {
+    throw new Error(`导出失败 (${resp.status})`);
+  }
+  const blob = await resp.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `${title.slice(0, 50) || "analysis-review"}.${format === "docx" ? "docx" : "md"}`;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+export function listSessionShares(sessionId: string): Promise<SessionShareItem[]> {
+  return jsonRequest<SessionShareItem[]>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/shares`
+  );
+}
+
+export function createSessionShare(
+  sessionId: string,
+  payload: { expires_days?: number; hide_sql?: boolean; title?: string }
+): Promise<SessionShareItem> {
+  return jsonRequest<SessionShareItem>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/shares`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function revokeSessionShare(
+  sessionId: string,
+  shareId: string
+): Promise<{ status: string }> {
+  return jsonRequest(
+    `/api/sessions/${encodeURIComponent(sessionId)}/shares/${encodeURIComponent(shareId)}`,
+    { method: "DELETE" }
+  );
+}
+
+export async function fetchSharedSession(token: string): Promise<SharedSessionPayload> {
+  const resp = await fetch(`/api/sessions/shared/${encodeURIComponent(token)}`);
+  if (!resp.ok) {
+    let msg = `加载分享对话失败 (${resp.status})`;
+    try {
+      const data = (await resp.json()) as { detail?: string };
+      if (data?.detail) msg = data.detail;
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+  return resp.json() as Promise<SharedSessionPayload>;
+}
+
+// Single Metric Upsert & Versioning (Features 2 & 4B)
+export function createKbMetric(
+  kbId: string,
+  payload: {
+    name: string;
+    description: string;
+    formula_sql: string;
+    aliases?: string[];
+    change_note?: string;
+  }
+): Promise<{ id: string; name: string; action: string; version_no: number }> {
+  return jsonRequest(`/api/knowledge-bases/${encodeURIComponent(kbId)}/metrics`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchMetricVersions(kbId: string): Promise<MetricVersionItem[]> {
+  return jsonRequest<MetricVersionItem[]>(
+    `/api/knowledge-bases/${encodeURIComponent(kbId)}/metric-versions`
+  );
+}
+
+export function rollbackMetricVersion(
+  kbId: string,
+  versionId: string
+): Promise<{ status: string; target_version_no: number; new_version_no: number; restored_count: number }> {
+  return jsonRequest(
+    `/api/knowledge-bases/${encodeURIComponent(kbId)}/metric-versions/${encodeURIComponent(versionId)}/rollback`,
+    { method: "POST" }
+  );
+}
+
+// User Analysis Preferences (Feature 4A)
+export function fetchUserPreferences(): Promise<UserPreferences> {
+  return jsonRequest<UserPreferences>("/api/auth/preferences");
+}
+
+export function saveUserPreferences(prefs: UserPreferences): Promise<UserPreferences> {
+  return jsonRequest<UserPreferences>("/api/auth/preferences", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(prefs),
+  });
+}
+
+// Online Eval Workbench (Feature 3)
+export function fetchEvalDatasets(): Promise<EvalDatasetSummary[]> {
+  return jsonRequest<EvalDatasetSummary[]>("/api/admin/evals/datasets");
+}
+
+export function fetchEvalRuns(): Promise<EvalRunSummary[]> {
+  return jsonRequest<EvalRunSummary[]>("/api/admin/evals/runs");
+}
+
+export function fetchEvalRunDetail(runId: string): Promise<EvalRunSummary> {
+  return jsonRequest<EvalRunSummary>(`/api/admin/evals/runs/${encodeURIComponent(runId)}`);
+}
+
+export function startEvalRun(payload: {
+  dataset_name: string;
+  knowledge_base_id: string;
+  mode: "sql_ground_truth" | "live_agent";
+  limit: number;
+}): Promise<EvalRunSummary> {
+  return jsonRequest<EvalRunSummary>("/api/admin/evals/runs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteEvalRun(runId: string): Promise<{ status: string }> {
+  return jsonRequest(`/api/admin/evals/runs/${encodeURIComponent(runId)}`, {
+    method: "DELETE",
+  });
+}
+
+// Open API Keys & ChatOps (Feature 5)
+export function fetchApiKeys(): Promise<ApiKeyItem[]> {
+  return jsonRequest<ApiKeyItem[]>("/api/api-keys");
+}
+
+export function createApiKey(payload: {
+  name: string;
+  expires_days?: number;
+  scopes?: string[];
+}): Promise<ApiKeyItem> {
+  return jsonRequest<ApiKeyItem>("/api/api-keys", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function revokeApiKey(keyId: string): Promise<{ status: string }> {
+  return jsonRequest(`/api/api-keys/${encodeURIComponent(keyId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function testChatOpsWebhook(
+  platform: "feishu" | "dingtalk" | "wecom",
+  query: string,
+  knowledgeBaseId: string
+): Promise<Record<string, unknown>> {
+  const body =
+    platform === "feishu"
+      ? { event: { message: { content: JSON.stringify({ text: `@机器人 ${query}` }) } } }
+      : { text: { content: `@机器人 ${query}` } };
+  return jsonRequest(
+    `/api/open/v1/chatops/${platform}?knowledge_base_id=${encodeURIComponent(knowledgeBaseId)}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }
+  );
 }

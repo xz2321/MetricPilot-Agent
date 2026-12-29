@@ -23,6 +23,7 @@ from metric_pilot.db.models import (
     TableMetaModel,
 )
 from metric_pilot.ingestion.enricher import DraftReviewPayload, MetricDraft
+from metric_pilot.ingestion.metric_versions import record_metric_version
 from metric_pilot.ingestion.profiler import ColumnProfile, TableProfile
 from metric_pilot.retrieval.embeddings import EmbeddingProvider
 from metric_pilot.security.sql_guard import validate_identifier
@@ -769,6 +770,9 @@ async def update_knowledge_base_atomically(
     embedding_provider: EmbeddingProvider,
     kb_id: str,
     review: DraftReviewPayload,
+    *,
+    actor_username: str = "system",
+    change_note: str = "编辑知识库口径",
 ) -> dict[str, Any]:
     """Update a published KB's metadata, metrics, managed column types, vectors, and enums."""
     kb_name = review.knowledge_base_name.strip()
@@ -1014,6 +1018,13 @@ async def update_knowledge_base_atomically(
                         metadata_json={},
                     )
                 )
+
+            await record_metric_version(
+                session,
+                kb_id,
+                actor_username=actor_username,
+                change_note=change_note,
+            )
 
     if removed_managed_tables:
         async with db_manager.engine.begin() as conn:

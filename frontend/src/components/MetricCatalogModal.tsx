@@ -5,14 +5,16 @@ import {
   ChevronDown,
   ChevronUp,
   Database,
+  History,
   Loader2,
+  RotateCcw,
   Search,
   Sparkles,
   Table2,
   X,
 } from "lucide-react";
-import { fetchKbCatalog } from "../lib/api";
-import type { KnowledgeBaseCatalog, KnowledgeBaseSummary } from "../types/api";
+import { fetchKbCatalog, fetchMetricVersions, rollbackMetricVersion } from "../lib/api";
+import type { KnowledgeBaseCatalog, KnowledgeBaseSummary, MetricVersionItem } from "../types/api";
 
 export interface MetricAlertPrefill {
   kbId: string;
@@ -51,12 +53,30 @@ export function MetricCatalogModal({
   onCreateAlert,
 }: MetricCatalogModalProps) {
   const [kbId, setKbId] = useState(initialKbId);
-  const [tab, setTab] = useState<"metrics" | "tables">(initialTab);
+  const [tab, setTab] = useState<"metrics" | "tables" | "versions">(initialTab);
   const [query, setQuery] = useState("");
   const [catalog, setCatalog] = useState<KnowledgeBaseCatalog | null>(null);
+  const [versions, setVersions] = useState<MetricVersionItem[]>([]);
+  const [rollingBackId, setRollingBackId] = useState<string | null>(null);
+  const [versionNotice, setVersionNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expandedTableId, setExpandedTableId] = useState<string | null>(null);
+  const activeKbSummary = knowledgeBases.find((k) => k.id === kbId);
+
+  const loadVersions = async (targetKb: string) => {
+    try {
+      setVersions(await fetchMetricVersions(targetKb));
+    } catch {
+      setVersions([]);
+    }
+  };
+
+  useEffect(() => {
+    if (open && kbId && tab === "versions") {
+      void loadVersions(kbId);
+    }
+  }, [open, kbId, tab]);
 
   useEffect(() => {
     if (open) {
@@ -214,6 +234,18 @@ export function MetricCatalogModal({
               <Table2 className="h-3.5 w-3.5" />
               数据表与字段 ({catalog?.tables.length ?? 0})
             </button>
+            <button
+              type="button"
+              onClick={() => setTab("versions")}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition ${
+                tab === "versions"
+                  ? "bg-white text-indigo-700 shadow-2xs"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <History className="h-3.5 w-3.5" />
+              口径版本 ({versions.length})
+            </button>
           </div>
 
           <div className="relative w-full sm:w-72">
@@ -237,6 +269,84 @@ export function MetricCatalogModal({
           ) : error ? (
             <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700">
               {error}
+            </div>
+          ) : tab === "versions" ? (
+            <div className="space-y-3">
+              {versionNotice && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-700">
+                  {versionNotice}
+                </div>
+              )}
+              {versions.length === 0 ? (
+                <div className="py-16 text-center text-xs text-slate-400">
+                  暂无口径变更历史版本；每次编辑指标、导入知识包或 SQL 工作台沉淀指标时会自动生成快照。
+                </div>
+              ) : (
+                versions.map((ver) => (
+                  <div
+                    key={ver.id}
+                    className="rounded-xl border border-slate-200 bg-white p-4 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 font-mono font-semibold text-indigo-700">
+                          v{ver.version_no}
+                        </span>
+                        <span className="font-semibold text-slate-800">
+                          {ver.change_note || "口径快照"}
+                        </span>
+                        <span className="text-[11px] text-slate-500">
+                          @{ver.actor_username} ·{" "}
+                          {ver.created_at ? new Date(ver.created_at).toLocaleString() : ""}
+                        </span>
+                      </div>
+                      {activeKbSummary?.can_edit && (
+                        <button
+                          type="button"
+                          disabled={rollingBackId === ver.id}
+                          onClick={async () => {
+                            if (!window.confirm(`确认将官方指标口径回滚至 v${ver.version_no}？`)) return;
+                            setRollingBackId(ver.id);
+                            setVersionNotice(null);
+                            try {
+                              const res = await rollbackMetricVersion(kbId, ver.id);
+                              setVersionNotice(
+                                `已回滚至 v${res.target_version_no}（生成新快照 v${res.new_version_no}，恢复 ${res.restored_count} 项指标）`
+                              );
+                              await Promise.all([loadVersions(kbId), fetchKbCatalog(kbId).then(setCatalog)]);
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : "回滚失败");
+                            } finally {
+                              setRollingBackId(null);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          回滚到此版本
+                        </button>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-600">{ver.diff_summary}</div>
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {ver.metrics.slice(0, 12).map((m, idx) => (
+                        <span
+                          key={`${ver.id}-${idx}`}
+                          className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[10px] text-slate-600"
+                          title={m.formula_sql || m.description}
+                        >
+                          {m.name}
+                        </span>
+                      ))}
+                      {ver.metrics.length > 12 && (
+                        <span className="text-[10px] text-slate-400">
+                          +{ver.metrics.length - 12} 项
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
           ) : tab === "metrics" ? (
             filteredMetrics.length === 0 ? (

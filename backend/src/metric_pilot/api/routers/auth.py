@@ -190,6 +190,49 @@ async def get_me(
     return current_user.model_dump()
 
 
+class UserPreferencesPayload(BaseModel):
+    """Per-user analysis preferences automatically injected into prompts."""
+
+    default_time_range: str = Field(default="", max_length=64)
+    default_unit: str = Field(default="", max_length=32)
+    concise_mode: bool = False
+    max_bullets: int | None = Field(default=None, ge=1, le=20)
+    preferred_dimensions: list[str] = Field(default_factory=list, max_length=12)
+    custom_instructions: str = Field(default="", max_length=800)
+
+
+@auth_router.get("/preferences")
+async def get_user_preferences(
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+    db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
+) -> dict[str, Any]:
+    """Fetch the authenticated user's persisted analysis preferences."""
+    async with db_manager.session() as session:
+        user = await session.get(UserModel, current_user.id)
+        raw = dict(getattr(user, "preferences_json", None) or {}) if user is not None else {}
+    return UserPreferencesPayload(**raw).model_dump()
+
+
+@auth_router.put("/preferences")
+async def update_user_preferences(
+    body: UserPreferencesPayload,
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+    db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
+) -> dict[str, Any]:
+    """Save the authenticated user's analysis preferences."""
+    cleaned = body.model_dump()
+    cleaned["preferred_dimensions"] = [
+        str(d).strip() for d in cleaned.get("preferred_dimensions", []) if str(d).strip()
+    ][:12]
+    async with db_manager.session() as session:
+        async with session.begin():
+            user = await session.get(UserModel, current_user.id)
+            if user is None:
+                raise HTTPException(status_code=404, detail="账号不存在")
+            user.preferences_json = cleaned
+    return cleaned
+
+
 @auth_router.put("/password")
 async def change_password(
     body: ChangePasswordRequest,

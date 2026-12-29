@@ -4,6 +4,7 @@ import {
   Bookmark,
   BookOpen,
   Check,
+  Code2,
   Database,
   KeyRound,
   Loader2,
@@ -16,6 +17,7 @@ import {
   Plug,
   Search,
   Shield,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   Trash2,
@@ -60,6 +62,9 @@ interface SidebarProps {
   enabledMcpCount: number;
   onOpenMetricCatalog?: () => void;
   onOpenMetricAlerts?: () => void;
+  onOpenSqlWorkbench?: () => void;
+  onOpenPreferences?: () => void;
+  onOpenApiKeys?: () => void;
   unreadAlertCount?: number;
   currentUser: UserProfile;
   onOpenAdmin?: () => void;
@@ -100,6 +105,9 @@ export function Sidebar({
   enabledMcpCount,
   onOpenMetricCatalog,
   onOpenMetricAlerts,
+  onOpenSqlWorkbench,
+  onOpenPreferences,
+  onOpenApiKeys,
   unreadAlertCount = 0,
   currentUser,
   onOpenAdmin,
@@ -318,6 +326,34 @@ export function Sidebar({
                   {unreadAlertCount}
                 </span>
               )}
+            </button>
+          )}
+          {onOpenSqlWorkbench && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenSqlWorkbench();
+                onClose();
+              }}
+              className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50"
+              title="轻量 SQL 工作台（只读校验 + 图表预览 + 沉淀官方指标）"
+            >
+              <Code2 className="h-3.5 w-3.5 text-violet-600" />
+              SQL 工作台
+            </button>
+          )}
+          {onOpenApiKeys && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenApiKeys();
+                onClose();
+              }}
+              className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50"
+              title="开放 API Key 与飞书/钉钉/企微群机器人双向问数"
+            >
+              <KeyRound className="h-3.5 w-3.5 text-orange-600" />
+              API / 机器人
             </button>
           )}
         </div>
@@ -672,6 +708,20 @@ export function Sidebar({
             >
               <Shield className="h-3.5 w-3.5" />
               后台
+            </button>
+          )}
+          {onOpenPreferences && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenPreferences();
+                onClose();
+              }}
+              className="flex items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
+              title="个人分析偏好记忆"
+              aria-label="分析偏好"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
             </button>
           )}
           {onOpenChangePassword && (
