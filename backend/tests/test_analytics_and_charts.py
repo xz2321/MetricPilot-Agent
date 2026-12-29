@@ -12,6 +12,7 @@ from metric_pilot.analytics.time_series import (
     analyze_time_series,
     detect_time_column,
     fill_missing_periods,
+    period_sort_key,
 )
 from metric_pilot.scripts.seed_demo import generate_retail_demo_data
 
@@ -418,3 +419,77 @@ def test_analyst_chart_funnel_pareto_horizontal_stacked_waterfall():
     assert wf.echarts_option["xAxis"]["data"][0] == "基期"
     assert wf.echarts_option["xAxis"]["data"][-1] == "当期"
     assert wf.echarts_option["series"][0]["stack"] == "waterfall"
+
+
+def test_detect_time_column_excludes_duration_days_and_sorts_numeric_periods():
+    cols = ["material_id", "material_name", "category", "unit_cost", "safety_stock", "lead_time_days"]
+    rows = [
+        {"material_id": "MAT001", "material_name": "螺丝", "category": "紧固件", "unit_cost": 1.5, "safety_stock": 500, "lead_time_days": 10},
+        {"material_id": "MAT002", "material_name": "电池", "category": "电池模组", "unit_cost": 42.0, "safety_stock": 200, "lead_time_days": 14},
+        {"material_id": "MAT003", "material_name": "外壳", "category": "结构件", "unit_cost": 18.0, "safety_stock": 300, "lead_time_days": 3},
+        {"material_id": "MAT004", "material_name": "主板", "category": "电子件", "unit_cost": 95.0, "safety_stock": 100, "lead_time_days": 9},
+    ]
+    assert detect_time_column(cols, rows) is None
+
+    spec = build_chart_spec(rows, cols, title="物料主数据")
+    assert spec.chart_type == "grouped_bar"
+    assert spec.echarts_option["xAxis"]["name"] == "material_id · material_name · category"
+
+    raw_nums = ["10", "11", "12", "14", "3", "4", "9"]
+    assert sorted(raw_nums, key=period_sort_key) == ["3", "4", "9", "10", "11", "12", "14"]
+
+    filled, _ = fill_missing_periods(
+        [{"month": m, "val": float(m)} for m in ["10", "3", "12", "4"]],
+        "month",
+        ["val"],
+    )
+    assert [r["month"] for r in filled] == ["3", "4", "10", "12"]
+
+    assert detect_time_column(["month", "gmv"], [{"month": 1, "gmv": 10}, {"month": 12, "gmv": 20}]) == "month"
+    assert detect_time_column(["year", "gmv"], [{"year": 2024, "gmv": 10}, {"year": 2025, "gmv": 20}]) == "year"
+    assert detect_time_column(["day", "gmv"], [{"day": 10, "gmv": 10}, {"day": 45, "gmv": 20}]) is None
+
+    ts_line = build_chart_spec(
+        [{"month": "2025-01", "gmv": 100}, {"month": "2025-02", "gmv": 120}],
+        ["month", "gmv"],
+        title="月度趋势",
+    )
+    assert ts_line.echarts_option["xAxis"]["name"] == "month"
+
+    ts_dual = build_chart_spec(
+        [
+            {"month": "2025-01", "gmv": 100, "orders": 10},
+            {"month": "2025-02", "gmv": 120, "orders": 12},
+        ],
+        ["month", "gmv", "orders"],
+        title="双轴趋势",
+    )
+    assert ts_dual.echarts_option["xAxis"]["name"] == "month"
+
+    pivot_spec = build_chart_spec(
+        [
+            {"channel": "天猫", "month": "10", "gmv": 100},
+            {"channel": "抖音", "month": "10", "gmv": 80},
+            {"channel": "天猫", "month": "3", "gmv": 90},
+            {"channel": "抖音", "month": "3", "gmv": 70},
+        ],
+        ["channel", "month", "gmv"],
+        title="渠道月度对比",
+    )
+    assert pivot_spec.echarts_option["xAxis"]["name"] == "month"
+    assert pivot_spec.echarts_option["xAxis"]["data"] == ["3", "10"]
+
+    bar = build_chart_spec(
+        [{"region": "华东", "gmv": 60}, {"region": "华北", "gmv": 90}],
+        ["region", "gmv"],
+        title="大区排名",
+    )
+    assert bar.echarts_option["xAxis"]["name"] == "region"
+
+    pareto = build_chart_spec(
+        [{"category": "音频设备", "refund_amount": 4800.0}, {"category": "智能穿戴", "refund_amount": 2200.0}],
+        ["category", "refund_amount"],
+        title="品类退款帕累托图",
+        query_hint="画帕累托图",
+    )
+    assert pareto.echarts_option["xAxis"]["name"] == "category"

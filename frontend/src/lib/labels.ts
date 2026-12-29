@@ -100,6 +100,17 @@ const EXACT_LABELS: Record<string, string> = {
   week: "周",
   day: "天",
   period: "周期",
+  material_id: "物料编号",
+  material_name: "物料名称",
+  lead_time_days: "采购提前期(天)",
+  safety_stock: "安全库存",
+  unit_cost: "单位成本",
+  supplier_id: "供应商编号",
+  supplier_name: "供应商名称",
+  warehouse_id: "仓库编号",
+  warehouse_name: "仓库名称",
+  defect_rate: "不良率(%)",
+  on_time_delivery_rate: "准时交付率(%)",
 
   // System / statuses / intents
   file_upload: "文件导入",
@@ -292,6 +303,22 @@ export function splitBilingualLabel(raw: string): { zh: string | null; raw: stri
 }
 
 export function formatBilingualLabel(raw: string): string {
-  const { zh, raw: cleaned } = splitBilingualLabel(raw);
-  return zh ? `${zh} (${cleaned})` : cleaned;
+  const cleaned = String(raw ?? "").trim();
+  if (!cleaned) return "";
+  if (cleaned.includes(" · ")) {
+    const parts = cleaned
+      .split(/\s*·\s*/)
+      .map((part) => part.trim())
+      .filter(Boolean);
+    if (parts.length > 1) {
+      return parts
+        .map((part) => {
+          const { zh, raw: partRaw } = splitBilingualLabel(part);
+          return zh ? `${zh} (${partRaw})` : partRaw;
+        })
+        .join(" · ");
+    }
+  }
+  const { zh, raw: singleRaw } = splitBilingualLabel(cleaned);
+  return zh ? `${zh} (${singleRaw})` : singleRaw;
 }

@@ -46,6 +46,7 @@ describe("chartBuilder", () => {
   it("builds bar, horizontal_bar, line, and pie options", () => {
     const bar = buildClientChartOption(SAMPLE_FUNNEL, ["stage", "users"], "转化柱图", "bar");
     expect((bar?.series as Array<{ type: string }>)[0].type).toBe("bar");
+    expect((bar?.xAxis as { name?: string }).name).toBe("stage");
 
     const hbar = buildClientChartOption(
       SAMPLE_FUNNEL,
@@ -54,10 +55,12 @@ describe("chartBuilder", () => {
       "horizontal_bar"
     );
     expect((hbar?.series as Array<{ type: string }>)[0].type).toBe("bar");
-    expect((hbar?.yAxis as { type: string }).type).toBe("category");
+    expect((hbar?.yAxis as { type: string; name?: string }).type).toBe("category");
+    expect((hbar?.yAxis as { name?: string }).name).toBe("stage");
 
     const line = buildClientChartOption(SAMPLE_FUNNEL, ["stage", "users"], "折线", "line");
     expect((line?.series as Array<{ type: string }>)[0].type).toBe("line");
+    expect((line?.xAxis as { name?: string }).name).toBe("stage");
 
     const pie = buildClientChartOption(SAMPLE_FUNNEL, ["stage", "users"], "占比", "pie");
     expect((pie?.series as Array<{ type: string }>)[0].type).toBe("pie");
@@ -71,6 +74,7 @@ describe("chartBuilder", () => {
     const pSeries = pareto?.series as Array<{ type: string }>;
     expect(pSeries.some((s) => s.type === "bar")).toBe(true);
     expect(pSeries.some((s) => s.type === "line")).toBe(true);
+    expect((pareto?.xAxis as { name?: string }).name).toBe("stage");
 
     const stacked = buildClientChartOption(
       SAMPLE_MULTI,
@@ -80,6 +84,21 @@ describe("chartBuilder", () => {
     );
     expect(stacked).not.toBeNull();
     expect((stacked?.series as Array<{ stack?: string }>).every((s) => Boolean(s.stack))).toBe(true);
+    expect((stacked?.xAxis as { name?: string }).name).toBe("channel");
+
+    const stackedSorted = buildClientChartOption(
+      [
+        { month: "2025-10", channel: "天猫", gmv: 100 },
+        { month: "2025-10", channel: "抖音", gmv: 80 },
+        { month: "2025-03", channel: "天猫", gmv: 90 },
+        { month: "2025-03", channel: "抖音", gmv: 70 },
+      ],
+      ["month", "channel", "gmv"],
+      "时间排序",
+      "stacked_bar"
+    );
+    expect((stackedSorted?.xAxis as { name?: string }).name).toBe("month");
+    expect((stackedSorted?.xAxis as { data?: string[] }).data).toEqual(["2025-03", "2025-10"]);
 
     const heatmap = buildClientChartOption(
       SAMPLE_MULTI,

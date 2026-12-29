@@ -7,8 +7,13 @@ from typing import Any
 _MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 _DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _QUARTER_RE = re.compile(r"^\d{4}-Q[1-4]$", re.IGNORECASE)
+_WEEK_RE = re.compile(r"^(?:(\d{4})-)?W(\d{1,2})$", re.IGNORECASE)
 _TIME_NAME_RE = re.compile(
     r"(date|month|quarter|week|day|period|year|日期|月份|季度|时间|周期)", re.IGNORECASE
+)
+_DURATION_NAME_RE = re.compile(
+    r"(days|hours|minutes|seconds|duration|lead_time|delay|turnover|stockout|payment_terms|tenure|age|cycle_time|elapsed|ttl|天数|时长|账期|提前期|耗时)",
+    re.IGNORECASE,
 )
 
 
@@ -34,6 +39,24 @@ def _normalize_period_str(value: Any) -> str:
     return text
 
 
+def period_sort_key(value: Any) -> tuple[int, float, str]:
+    """Return a sort key that orders numeric, quarter, week, and ISO date labels naturally."""
+    text = str(value).strip()
+    num = _to_number(text)
+    if num is not None:
+        return (0, float(num), text)
+    if _QUARTER_RE.match(text):
+        year = int(text[:4])
+        quarter = int(text[-1])
+        return (1, float(year * 10 + quarter), text)
+    week_match = _WEEK_RE.match(text)
+    if week_match:
+        year = int(week_match.group(1) or 0)
+        week = int(week_match.group(2))
+        return (1, float(year * 100 + week), text)
+    return (2, 0.0, text)
+
+
 def detect_time_column(columns: list[str], rows: list[dict[str, Any]]) -> str | None:
     """Detect a time-axis column by value format (YYYY-MM / YYYY-MM-DD) or column name."""
     if not columns or not rows:
@@ -51,8 +74,37 @@ def detect_time_column(columns: list[str], rows: list[dict[str, Any]]) -> str | 
             return col
 
     for col in columns:
-        if _TIME_NAME_RE.search(col):
-            return col
+        if not _TIME_NAME_RE.search(col) or _DURATION_NAME_RE.search(col):
+            continue
+        samples = [row.get(col) for row in rows[:20] if row.get(col) is not None]
+        if samples:
+            parsed_nums = [_to_number(v) for v in samples]
+            if all(n is not None for n in parsed_nums):
+                nums = [float(n) for n in parsed_nums if n is not None]
+                if not all(n.is_integer() for n in nums):
+                    continue
+                if re.search(r"(year|年)", col, re.IGNORECASE) and all(
+                    1900 <= n <= 2100 for n in nums
+                ):
+                    return col
+                if re.search(r"(month|月)", col, re.IGNORECASE) and all(
+                    1 <= n <= 12 for n in nums
+                ):
+                    return col
+                if re.search(r"(quarter|季)", col, re.IGNORECASE) and all(
+                    1 <= n <= 4 for n in nums
+                ):
+                    return col
+                if re.search(r"(week|周)", col, re.IGNORECASE) and all(
+                    1 <= n <= 53 for n in nums
+                ):
+                    return col
+                if re.search(r"((?:^|_)(?:day|dt)$|日期)", col, re.IGNORECASE) and all(
+                    1 <= n <= 31 for n in nums
+                ):
+                    return col
+                continue
+        return col
     return None
 
 
@@ -112,7 +164,7 @@ def fill_missing_periods(
     if not by_period:
         return [], []
 
-    sorted_keys = sorted(by_period.keys())
+    sorted_keys = sorted(by_period.keys(), key=period_sort_key)
     filled_keys: list[str] = []
 
     if all(_MONTH_RE.match(k) for k in sorted_keys):

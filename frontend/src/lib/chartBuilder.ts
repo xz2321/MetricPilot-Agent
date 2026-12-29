@@ -67,6 +67,18 @@ function splitColumns(
   return { xCols, numCols: metricCols };
 }
 
+const ISO_PERIOD_RE = /^\d{4}-\d{2}(?:-\d{2})?$/;
+
+function sortPeriodsNaturally(values: string[]): string[] {
+  if (values.every((v) => isNumericCell(v))) {
+    return [...values].sort((a, b) => Number(a) - Number(b));
+  }
+  if (values.every((v) => ISO_PERIOD_RE.test(v))) {
+    return [...values].sort();
+  }
+  return values;
+}
+
 function formatX(row: Record<string, unknown>, xCols: string[]): string {
   return (
     xCols
@@ -210,6 +222,8 @@ export function buildClientChartOption(
       xAxis: { type: "value", name: primary },
       yAxis: {
         type: "category",
+        name: xCols.join(" · "),
+        nameTextStyle: { align: "left" },
         data: sorted.map((r) => formatX(r, xCols)),
         inverse: true,
       },
@@ -248,6 +262,7 @@ export function buildClientChartOption(
       grid: { left: "4%", right: "5%", top: 66, bottom: 52, containLabel: true },
       xAxis: {
         type: "category",
+        name: xCols.join(" · "),
         data: topRows.map((r) => formatX(r, xCols)),
         axisLabel: { interval: 0, rotate: topRows.length >= 6 ? 22 : 0 },
       },
@@ -397,6 +412,7 @@ export function buildClientChartOption(
       grid: { left: "4%", right: "4%", top: 48, bottom: 62, containLabel: true },
       xAxis: {
         type: "category",
+        name: xKey,
         data: xVals,
         splitArea: { show: true },
         axisLabel: { interval: 0, rotate: xVals.length >= 6 ? 22 : 0 },
@@ -430,7 +446,9 @@ export function buildClientChartOption(
     if (xCols.length >= 2) {
       const xKey = xCols[0];
       const sKey = xCols[1];
-      const periods = [...new Set(rows.map((r) => String(r[xKey] ?? "").trim()).filter(Boolean))].slice(0, 14);
+      const periods = sortPeriodsNaturally([
+        ...new Set(rows.map((r) => String(r[xKey] ?? "").trim()).filter(Boolean)),
+      ]).slice(0, 14);
       const seriesTotals = new Map<string, number>();
       const pivot = new Map<string, Map<string, number>>();
       for (const r of rows) {
@@ -453,7 +471,7 @@ export function buildClientChartOption(
           tooltip: { trigger: "axis" },
           legend: { type: "scroll", data: topSeries, top: "bottom" },
           grid: { left: "4%", right: "4%", top: 66, bottom: 52, containLabel: true },
-          xAxis: { type: "category", data: periods },
+          xAxis: { type: "category", name: xKey, data: periods },
           yAxis: { type: "value", name: primary, nameTextStyle: { align: "left" } },
           series: topSeries.map((sName) => ({
             name: sName,
@@ -475,6 +493,7 @@ export function buildClientChartOption(
       grid: { left: "4%", right: "4%", top: 66, bottom: 52, containLabel: true },
       xAxis: {
         type: "category",
+        name: xCols.join(" · "),
         data: plotRows.map((r) => formatX(r, xCols)),
         axisLabel: { interval: 0, rotate: plotRows.length >= 6 ? 22 : 0 },
       },
@@ -571,6 +590,7 @@ export function buildClientChartOption(
       grid: { left: "4%", right: "4%", top: 66, bottom: 52, containLabel: true },
       xAxis: {
         type: "category",
+        name: xCols.join(" · "),
         data: labels,
         axisLabel: { interval: 0, rotate: labels.length >= 6 ? 22 : 0 },
       },
@@ -600,6 +620,7 @@ export function buildClientChartOption(
     },
     xAxis: {
       type: "category",
+      name: xCols.join(" · "),
       data: xLabels,
       boundaryGap: mode !== "line",
       axisLabel: { interval: 0, rotate: plotRows.length >= 6 ? 22 : 0 },

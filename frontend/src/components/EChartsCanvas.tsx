@@ -143,6 +143,7 @@ function buildRenderOption(
 
   if (!isNoGrid && option.xAxis) {
     let isRotated = false;
+    let hasXAxisName = false;
     let computedGridLeft: number | string = "3%";
 
     if (isScatter && isRecord(renderOption.tooltip) && !renderOption.tooltip.formatter) {
@@ -163,8 +164,10 @@ function buildRenderOption(
 
     if (isRecord(option.xAxis)) {
       const xAxis = { ...option.xAxis };
+      let maxVerticalDrop = 0;
       if (typeof xAxis.name === "string" && xAxis.name.trim()) {
         xAxis.name = formatBilingualLabel(xAxis.name);
+        hasXAxisName = true;
       }
       const labels = Array.isArray(xAxis.data) ? xAxis.data.map((d) => String(d ?? "")) : [];
       const hasComposite = labels.some((lbl) => lbl.includes(" · "));
@@ -284,12 +287,42 @@ function buildRenderOption(
           const maxAllowedLeft = Math.round(containerWidth * (forExport ? 0.3 : 0.28));
           computedGridLeft = Math.max(forExport ? 36 : 16, Math.min(maxAllowedLeft, computedLeft));
 
-          const maxVerticalDrop = Math.ceil(singleLineUnits * charPx * Math.sin(rad));
+          maxVerticalDrop = Math.ceil(singleLineUnits * charPx * Math.sin(rad));
           if (maxVerticalDrop >= 115) {
             extraHeightMode = "xtall";
           } else if (singleLineUnits >= 8) {
             extraHeightMode = "tall";
           }
+        }
+      }
+      if (hasXAxisName) {
+        const axisNameColor = opts?.darkMode && !forExport ? "#94a3b8" : "#64748b";
+        const prevNameStyle = isRecord(xAxis.nameTextStyle) ? xAxis.nameTextStyle : {};
+        if (xAxis.type === "category") {
+          const nameGap = isRotated
+            ? Math.min(115, Math.max(40, maxVerticalDrop + 20))
+            : hasComposite
+              ? forExport
+                ? 48
+                : 44
+              : forExport
+                ? 32
+                : 28;
+          xAxis.nameLocation = xAxis.nameLocation ?? "middle";
+          xAxis.nameGap = nameGap;
+          xAxis.nameTextStyle = {
+            ...prevNameStyle,
+            fontSize: forExport ? 12 : 11,
+            color: axisNameColor,
+          };
+        } else if (xAxis.type === "value" && xAxis.nameLocation === undefined) {
+          xAxis.nameLocation = "middle";
+          xAxis.nameGap = 26;
+          xAxis.nameTextStyle = {
+            ...prevNameStyle,
+            fontSize: forExport ? 12 : 11,
+            color: axisNameColor,
+          };
         }
       }
       renderOption.xAxis = xAxis;
@@ -305,7 +338,25 @@ function buildRenderOption(
       : isHeatmap
         ? 18
         : 40;
-    const bottomPad = legendAtBottom ? (isRotated ? 54 : 44) : isRotated ? 24 : 18;
+    let bottomPad = legendAtBottom ? (isRotated ? 54 : 44) : isRotated ? 24 : 18;
+    if (isHeatmap) {
+      bottomPad = Math.max(bottomPad, hasXAxisName ? 74 : 62);
+    } else if (hasXAxisName) {
+      bottomPad += 24;
+      if (legendAtBottom) {
+        const baseLegend = isRecord(renderOption.legend)
+          ? renderOption.legend
+          : isRecord(option.legend)
+            ? option.legend
+            : undefined;
+        if (baseLegend) {
+          const nextLegend = { ...baseLegend };
+          delete nextLegend.top;
+          nextLegend.bottom = 0;
+          renderOption.legend = nextLegend;
+        }
+      }
+    }
 
     renderOption.grid = {
       ...existingGrid,

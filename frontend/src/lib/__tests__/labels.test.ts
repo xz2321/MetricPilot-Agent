@@ -40,4 +40,11 @@ describe("bilingual labels", () => {
       raw: "xyz_unknown_col",
     });
   });
+
+  it("translates composite separator labels segment by segment", () => {
+    expect(formatBilingualLabel("material_id · material_name")).toBe(
+      "物料编号 (material_id) · 物料名称 (material_name)"
+    );
+    expect(formatBilingualLabel("lead_time_days")).toBe("采购提前期(天) (lead_time_days)");
+  });
 });

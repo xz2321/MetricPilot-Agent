@@ -11,7 +11,13 @@ from metric_pilot.analytics.time_series import (
     detect_numeric_columns,
     detect_time_column,
     fill_missing_periods,
+    period_sort_key,
 )
+
+
+def _format_axis_name(cols: list[str]) -> str:
+    cleaned = [c.strip() for c in cols if c and c.strip()]
+    return " · ".join(cleaned[:3])
 
 ChartType = Literal[
     "line",
@@ -257,7 +263,7 @@ def _build_heatmap_spec(
         return ChartSpec(chart_type="table_only", title=title, echarts_option={})
 
     x_vals = (
-        sorted(x_totals.keys())[:12]
+        sorted(x_totals.keys(), key=period_sort_key)[:12]
         if is_time_x
         else [k for k, _ in sorted(x_totals.items(), key=lambda kv: kv[1], reverse=True)[:12]]
     )
@@ -293,6 +299,7 @@ def _build_heatmap_spec(
         "grid": {"left": "4%", "right": "4%", "top": 48, "bottom": 62, "containLabel": True},
         "xAxis": {
             "type": "category",
+            "name": x_col,
             "data": x_vals,
             "splitArea": {"show": True},
             "axisLabel": _axis_label_style(x_vals),
@@ -476,6 +483,7 @@ def _build_waterfall_spec(
     start_val: float | None = None,
     end_label: str | None = None,
     end_val: float | None = None,
+    x_axis_name: str = "",
 ) -> ChartSpec:
     clean_items = [(lbl, round(val, 2)) for lbl, val in items[:10]]
     if len(clean_items) < 2:
@@ -581,6 +589,7 @@ def _build_waterfall_spec(
         "grid": {"left": "4%", "right": "4%", "top": 66, "bottom": 52, "containLabel": True},
         "xAxis": {
             "type": "category",
+            **({"name": x_axis_name} if x_axis_name else {}),
             "data": labels,
             **({"axisLabel": axis_label} if axis_label else {}),
         },
@@ -607,7 +616,8 @@ def _build_stacked_spec(
     chart_type: ChartType = "stacked_area" if area else "stacked_bar"
     if time_col and dim_cols and numeric_cols:
         periods = sorted(
-            {str(r.get(time_col, "")).strip() for r in rows if str(r.get(time_col, "")).strip()}
+            {str(r.get(time_col, "")).strip() for r in rows if str(r.get(time_col, "")).strip()},
+            key=period_sort_key,
         )
         if len(periods) >= 2 and len(rows) > len(periods):
             primary_m = _pick_primary_metric(numeric_cols, title, query_hint)
@@ -628,6 +638,7 @@ def _build_stacked_spec(
                     "grid": {"left": "4%", "right": "4%", "top": 66, "bottom": 52, "containLabel": True},
                     "xAxis": {
                         "type": "category",
+                        "name": time_col,
                         "data": periods,
                         **({"boundaryGap": False} if area else {}),
                     },
@@ -667,6 +678,7 @@ def _build_stacked_spec(
         "grid": {"left": "4%", "right": "4%", "top": 66, "bottom": 52, "containLabel": True},
         "xAxis": {
             "type": "category",
+            "name": time_col or _format_axis_name(dim_cols),
             "data": x_labels,
             **({"boundaryGap": False} if area else {}),
             **({"axisLabel": axis_label} if axis_label else {}),
@@ -716,7 +728,13 @@ def _build_horizontal_bar_spec(
             "containLabel": True,
         },
         "xAxis": {"type": "value", "name": val_col},
-        "yAxis": {"type": "category", "data": [k for k, _ in top_pairs], "inverse": True},
+        "yAxis": {
+            "type": "category",
+            "name": _format_axis_name(dim_cols),
+            "nameTextStyle": {"align": "left"},
+            "data": [k for k, _ in top_pairs],
+            "inverse": True,
+        },
         "series": [
             {
                 "name": val_col,
@@ -773,6 +791,7 @@ def _build_pareto_spec(
         },
         "xAxis": {
             "type": "category",
+            "name": _format_axis_name(dim_cols),
             "data": x_labels,
             **({"axisLabel": axis_label} if axis_label else {}),
         },
@@ -864,6 +883,7 @@ def build_chart_spec(
                 start_val=float(period_attribution.get("baseline_total") or 0.0),
                 end_label="当期",
                 end_val=float(period_attribution.get("target_total") or 0.0),
+                x_axis_name=str(period_attribution.get("dimension_column") or "归因维度"),
             )
             if spec.chart_type != "table_only":
                 return spec
@@ -873,7 +893,12 @@ def build_chart_spec(
                 _pick_primary_metric(numeric_cols, title, query_hint),
             )
             items = [(_format_dim_label(r, non_numeric), _to_number(r.get(val_col)) or 0.0) for r in rows]
-            spec = _build_waterfall_spec(items, title, val_col)
+            spec = _build_waterfall_spec(
+                items,
+                title,
+                val_col,
+                x_axis_name=_format_axis_name(non_numeric),
+            )
             if spec.chart_type != "table_only":
                 return spec
         fallback_note = "当前数据暂不满足瀑布图要求，已自动切换为内置图表展示"
@@ -934,7 +959,12 @@ def build_chart_spec(
             "title": {"text": title, "left": "left"},
             "tooltip": {"trigger": "axis"},
             "grid": {"left": "4%", "right": "4%", "top": 66, "bottom": 44, "containLabel": True},
-            "xAxis": {"type": "category", "data": x_labels, "boundaryGap": False},
+            "xAxis": {
+                "type": "category",
+                "name": time_col or _format_axis_name(non_numeric),
+                "data": x_labels,
+                "boundaryGap": False,
+            },
             "yAxis": {"type": "value", "name": val_col, "nameTextStyle": {"align": "left"}},
             "series": [
                 {
@@ -963,6 +993,7 @@ def build_chart_spec(
             "grid": {"left": "4%", "right": "4%", "top": 66, "bottom": 44, "containLabel": True},
             "xAxis": {
                 "type": "category",
+                "name": _format_axis_name(non_numeric),
                 "data": x_labels,
                 **({"axisLabel": axis_label} if axis_label else {}),
             },
@@ -1017,7 +1048,8 @@ def _build_default_chart_spec(
     if time_col:
         series_dims = [c for c in columns if c != time_col and c not in numeric_cols]
         unique_periods = sorted(
-            {str(r.get(time_col, "")) for r in rows if str(r.get(time_col, "")).strip()}
+            {str(r.get(time_col, "")) for r in rows if str(r.get(time_col, "")).strip()},
+            key=period_sort_key,
         )
         if series_dims and len(unique_periods) >= 2 and len(rows) > len(unique_periods):
             primary_metric = _pick_primary_metric(numeric_cols, title, query_hint)
@@ -1064,6 +1096,7 @@ def _build_default_chart_spec(
                     },
                     "xAxis": {
                         "type": "category",
+                        "name": time_col,
                         "data": unique_periods,
                         **({"boundaryGap": False} if series_type == "line" else {}),
                     },
@@ -1099,7 +1132,12 @@ def _build_default_chart_spec(
                 "title": {"text": title, "left": "left"},
                 "tooltip": {"trigger": "axis"},
                 "grid": {"left": "4%", "right": "4%", "top": 66, "bottom": 44, "containLabel": True},
-                "xAxis": {"type": "category", "data": x_labels, "boundaryGap": False},
+                "xAxis": {
+                    "type": "category",
+                    "name": time_col,
+                    "data": x_labels,
+                    "boundaryGap": False,
+                },
                 "yAxis": {
                     "type": "value",
                     "name": m_col,
@@ -1125,7 +1163,7 @@ def _build_default_chart_spec(
             "tooltip": {"trigger": "axis"},
             "legend": {"data": [m1, m2], "top": "bottom"},
             "grid": {"left": "4%", "right": "4%", "top": 66, "bottom": 52, "containLabel": True},
-            "xAxis": {"type": "category", "data": x_labels},
+            "xAxis": {"type": "category", "name": time_col, "data": x_labels},
             "yAxis": [
                 {
                     "type": "value",
@@ -1197,6 +1235,7 @@ def _build_default_chart_spec(
             },
             "xAxis": {
                 "type": "category",
+                "name": _format_axis_name(non_numeric),
                 "data": x_labels,
                 **({"axisLabel": axis_label} if axis_label else {}),
             },
@@ -1247,6 +1286,7 @@ def _build_default_chart_spec(
             },
             "xAxis": {
                 "type": "category",
+                "name": _format_axis_name(non_numeric),
                 "data": x_labels,
                 **({"axisLabel": axis_label} if axis_label else {}),
             },
@@ -1295,6 +1335,7 @@ def _build_default_chart_spec(
         },
         "xAxis": {
             "type": "category",
+            "name": _format_axis_name(non_numeric),
             "data": x_labels,
             **({"axisLabel": axis_label} if axis_label else {}),
         },
