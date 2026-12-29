@@ -3,6 +3,8 @@ import {
   Activity,
   BookmarkPlus,
   Check,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Code2,
   Database,
@@ -80,8 +82,10 @@ export function SqlWorkbenchModal({
   const [savingMetric, setSavingMetric] = useState(false);
   const [explaining, setExplaining] = useState(false);
   const [explainResult, setExplainResult] = useState<ExplainSqlResult | null>(null);
+  const [explainCollapsed, setExplainCollapsed] = useState(false);
   const [assisting, setAssisting] = useState<"explain" | "optimize" | null>(null);
   const [assistResult, setAssistResult] = useState<AssistSqlResult | null>(null);
+  const [assistCollapsed, setAssistCollapsed] = useState(false);
   const [notice, setNotice] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -183,6 +187,7 @@ export function SqlWorkbenchModal({
     try {
       const res = await explainCustomSql({ knowledge_base_id: kbId, sql: sql.trim() });
       setExplainResult(res);
+      setExplainCollapsed(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "执行计划体检失败");
     } finally {
@@ -198,6 +203,7 @@ export function SqlWorkbenchModal({
     try {
       const res = await assistCustomSql({ knowledge_base_id: kbId, sql: sql.trim(), action });
       setAssistResult(res);
+      setAssistCollapsed(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "AI SQL 副驾驶调用失败");
     } finally {
@@ -481,81 +487,148 @@ export function SqlWorkbenchModal({
               )}
 
               {explainResult && (
-                <div className="rounded-lg border border-sky-200 bg-sky-50/70 p-2.5 text-xs space-y-1.5">
+                <div className="rounded-lg border border-sky-200 bg-sky-50/70 px-2.5 py-2 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold text-sky-900">
-                      EXPLAIN 体检（{explainResult.dialect} · {explainResult.elapsed_ms}ms）
-                    </span>
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                        explainResult.has_seq_scan
-                          ? "bg-amber-100 text-amber-800"
-                          : "bg-emerald-100 text-emerald-700"
-                      }`}
+                    <button
+                      type="button"
+                      onClick={() => setExplainCollapsed((v) => !v)}
+                      className="flex min-w-0 items-center gap-1.5 text-left font-semibold text-sky-900 hover:text-sky-700"
+                      title={explainCollapsed ? "展开执行计划体检" : "收起执行计划体检"}
                     >
-                      {explainResult.has_seq_scan ? "含全表扫描" : "无明显全表扫描"}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap gap-3 text-[11px] text-slate-600">
-                    {explainResult.estimated_rows !== null && (
-                      <span>预估行数：{explainResult.estimated_rows.toLocaleString()}</span>
-                    )}
-                    {explainResult.estimated_cost !== null && (
-                      <span>预估代价：{explainResult.estimated_cost}</span>
-                    )}
-                  </div>
-                  {explainResult.warnings.map((w, i) => (
-                    <div key={i} className="text-[11px] text-slate-700">
-                      • {w}
+                      {explainCollapsed ? (
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                      ) : (
+                        <ChevronUp className="h-3.5 w-3.5 shrink-0" />
+                      )}
+                      <span>
+                        EXPLAIN 体检（{explainResult.dialect} · {explainResult.elapsed_ms}ms）
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          explainResult.has_seq_scan
+                            ? "bg-amber-100 text-amber-800"
+                            : "bg-emerald-100 text-emerald-700"
+                        }`}
+                      >
+                        {explainResult.has_seq_scan ? "含全表扫描" : "无明显全表扫描"}
+                      </span>
+                    </button>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setExplainCollapsed((v) => !v)}
+                        className="rounded px-1.5 py-0.5 text-[10px] text-sky-700 hover:bg-sky-100"
+                      >
+                        {explainCollapsed ? "展开" : "收起"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setExplainResult(null)}
+                        className="rounded p-0.5 text-slate-400 hover:bg-sky-100 hover:text-slate-700"
+                        aria-label="关闭执行计划体检"
+                        title="关闭"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
                     </div>
-                  ))}
-                  {explainResult.plan_lines.length > 0 && (
-                    <pre className="max-h-28 overflow-auto rounded bg-slate-950 p-2 font-mono text-[10px] text-slate-200">
-                      {explainResult.plan_lines.join("\n")}
-                    </pre>
+                  </div>
+                  {!explainCollapsed && (
+                    <div className="mt-1.5 space-y-1.5">
+                      <div className="flex flex-wrap gap-3 text-[11px] text-slate-600">
+                        {explainResult.estimated_rows !== null && (
+                          <span>预估行数：{explainResult.estimated_rows.toLocaleString()}</span>
+                        )}
+                        {explainResult.estimated_cost !== null && (
+                          <span>预估代价：{explainResult.estimated_cost}</span>
+                        )}
+                      </div>
+                      {explainResult.warnings.map((w, i) => (
+                        <div key={i} className="text-[11px] text-slate-700">
+                          • {w}
+                        </div>
+                      ))}
+                      {explainResult.plan_lines.length > 0 && (
+                        <pre className="max-h-28 overflow-auto rounded bg-slate-950 p-2 font-mono text-[10px] text-slate-200">
+                          {explainResult.plan_lines.join("\n")}
+                        </pre>
+                      )}
+                    </div>
                   )}
                 </div>
               )}
 
               {assistResult && (
-                <div className="rounded-lg border border-violet-200 bg-violet-50/60 p-2.5 text-xs space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-violet-900">
-                      AI SQL 副驾驶 · {assistResult.action === "explain" ? "逻辑解释" : "优化建议"}
-                    </span>
+                <div className="rounded-lg border border-violet-200 bg-violet-50/60 px-2.5 py-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
                     <button
                       type="button"
-                      onClick={() => setAssistResult(null)}
-                      className="text-slate-400 hover:text-slate-700"
+                      onClick={() => setAssistCollapsed((v) => !v)}
+                      className="flex min-w-0 items-center gap-1.5 text-left font-semibold text-violet-900 hover:text-violet-700"
+                      title={assistCollapsed ? "展开 AI 分析内容" : "收起 AI 分析内容"}
                     >
-                      <X className="h-3.5 w-3.5" />
+                      {assistCollapsed ? (
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                      ) : (
+                        <ChevronUp className="h-3.5 w-3.5 shrink-0" />
+                      )}
+                      <span>
+                        AI SQL 副驾驶 ·{" "}
+                        {assistResult.action === "explain" ? "逻辑解释" : "优化建议"}
+                      </span>
+                      {assistCollapsed && (
+                        <span className="truncate text-[10px] font-normal text-slate-500">
+                          （已收起，点击展开）
+                        </span>
+                      )}
                     </button>
-                  </div>
-                  <div className="max-h-60 overflow-y-auto pr-1 text-xs leading-relaxed text-slate-700 [&_p]:my-1 [&_ol]:my-1 [&_ul]:my-1 [&_li]:my-0.5 [&_code]:text-[11px]">
-                    <MarkdownView content={normalizeEscapedText(assistResult.explanation)} />
-                  </div>
-                  {assistResult.tips.length > 0 && (
-                    <ul className="list-disc pl-4 text-[11px] text-slate-600 space-y-0.5">
-                      {assistResult.tips.map((tip, i) => (
-                        <li key={i}>{normalizeEscapedText(tip)}</li>
-                      ))}
-                    </ul>
-                  )}
-                  {assistResult.suggested_sql && (
-                    <div className="space-y-1.5 pt-1">
-                      <pre className="max-h-32 overflow-auto rounded bg-slate-950 p-2 font-mono text-[10px] text-emerald-300">
-                        {normalizeEscapedText(assistResult.suggested_sql)}
-                      </pre>
+                    <div className="flex shrink-0 items-center gap-1">
                       <button
                         type="button"
-                        onClick={() => {
-                          setSql(normalizeEscapedText(assistResult.suggested_sql));
-                          setNotice("已将优化 SQL 填入编辑器");
-                        }}
-                        className="rounded-md bg-violet-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-violet-500"
+                        onClick={() => setAssistCollapsed((v) => !v)}
+                        className="rounded px-1.5 py-0.5 text-[10px] text-violet-700 hover:bg-violet-100"
                       >
-                        应用优化 SQL
+                        {assistCollapsed ? "展开" : "收起"}
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => setAssistResult(null)}
+                        className="rounded p-0.5 text-slate-400 hover:bg-violet-100 hover:text-slate-700"
+                        aria-label="关闭 AI 副驾驶"
+                        title="关闭"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  {!assistCollapsed && (
+                    <div className="mt-1.5 space-y-1.5">
+                      <div className="max-h-56 overflow-y-auto pr-1 text-xs leading-relaxed text-slate-700 [&_p]:my-1 [&_ol]:my-1 [&_ul]:my-1 [&_li]:my-0.5 [&_code]:text-[11px]">
+                        <MarkdownView content={normalizeEscapedText(assistResult.explanation)} />
+                      </div>
+                      {assistResult.tips.length > 0 && (
+                        <ul className="list-disc pl-4 text-[11px] text-slate-600 space-y-0.5">
+                          {assistResult.tips.map((tip, i) => (
+                            <li key={i}>{normalizeEscapedText(tip)}</li>
+                          ))}
+                        </ul>
+                      )}
+                      {assistResult.suggested_sql && (
+                        <div className="space-y-1.5 pt-1">
+                          <pre className="max-h-32 overflow-auto rounded bg-slate-950 p-2 font-mono text-[10px] text-emerald-300">
+                            {normalizeEscapedText(assistResult.suggested_sql)}
+                          </pre>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSql(normalizeEscapedText(assistResult.suggested_sql));
+                              setNotice("已将优化 SQL 填入编辑器");
+                            }}
+                            className="rounded-md bg-violet-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-violet-500"
+                          >
+                            应用优化 SQL
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
