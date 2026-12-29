@@ -71,6 +71,7 @@ function buildRenderOption(
   renderOption: Record<string, unknown>;
   headerTitle: string;
   headerSubtext: string;
+  xAxisLabel: string;
   extraHeightMode: "normal" | "tall" | "xtall";
 } {
   const titleObj = isRecord(option.title) ? option.title : undefined;
@@ -140,10 +141,11 @@ function buildRenderOption(
   const isScatter = series.some((s) => isRecord(s) && s.type === "scatter");
 
   let extraHeightMode: "normal" | "tall" | "xtall" = "normal";
+  let xAxisLabel = "";
+  let hasValueXAxisName = false;
 
   if (!isNoGrid && option.xAxis) {
     let isRotated = false;
-    let hasXAxisName = false;
     let computedGridLeft: number | string = "3%";
 
     if (isScatter && isRecord(renderOption.tooltip) && !renderOption.tooltip.formatter) {
@@ -164,10 +166,17 @@ function buildRenderOption(
 
     if (isRecord(option.xAxis)) {
       const xAxis = { ...option.xAxis };
-      let maxVerticalDrop = 0;
       if (typeof xAxis.name === "string" && xAxis.name.trim()) {
-        xAxis.name = formatBilingualLabel(xAxis.name);
-        hasXAxisName = true;
+        const formattedAxisName = formatBilingualLabel(xAxis.name);
+        if (xAxis.type === "category") {
+          xAxisLabel = formattedAxisName;
+          delete xAxis.name;
+          delete xAxis.nameLocation;
+          delete xAxis.nameGap;
+        } else {
+          xAxis.name = formattedAxisName;
+          hasValueXAxisName = true;
+        }
       }
       const labels = Array.isArray(xAxis.data) ? xAxis.data.map((d) => String(d ?? "")) : [];
       const hasComposite = labels.some((lbl) => lbl.includes(" · "));
@@ -287,7 +296,7 @@ function buildRenderOption(
           const maxAllowedLeft = Math.round(containerWidth * (forExport ? 0.3 : 0.28));
           computedGridLeft = Math.max(forExport ? 36 : 16, Math.min(maxAllowedLeft, computedLeft));
 
-          maxVerticalDrop = Math.ceil(singleLineUnits * charPx * Math.sin(rad));
+          const maxVerticalDrop = Math.ceil(singleLineUnits * charPx * Math.sin(rad));
           if (maxVerticalDrop >= 115) {
             extraHeightMode = "xtall";
           } else if (singleLineUnits >= 8) {
@@ -295,42 +304,33 @@ function buildRenderOption(
           }
         }
       }
-      if (hasXAxisName) {
+      if (hasValueXAxisName) {
         const axisNameColor = opts?.darkMode && !forExport ? "#94a3b8" : "#64748b";
         const prevNameStyle = isRecord(xAxis.nameTextStyle) ? xAxis.nameTextStyle : {};
-        if (xAxis.type === "category") {
-          const nameGap = isRotated
-            ? Math.min(115, Math.max(40, maxVerticalDrop + 20))
-            : hasComposite
-              ? forExport
-                ? 48
-                : 44
-              : forExport
-                ? 32
-                : 28;
-          xAxis.nameLocation = xAxis.nameLocation ?? "middle";
-          xAxis.nameGap = nameGap;
-          xAxis.nameTextStyle = {
-            ...prevNameStyle,
-            fontSize: forExport ? 12 : 11,
-            color: axisNameColor,
-          };
-        } else if (xAxis.type === "value" && xAxis.nameLocation === undefined) {
-          xAxis.nameLocation = "middle";
-          xAxis.nameGap = 26;
-          xAxis.nameTextStyle = {
-            ...prevNameStyle,
-            fontSize: forExport ? 12 : 11,
-            color: axisNameColor,
-          };
-        }
+        xAxis.nameLocation = xAxis.nameLocation ?? "middle";
+        xAxis.nameGap = xAxis.nameGap ?? 26;
+        xAxis.nameTextStyle = {
+          ...prevNameStyle,
+          fontSize: forExport ? 12 : 11,
+          color: axisNameColor,
+        };
       }
       renderOption.xAxis = xAxis;
     }
 
+    if (forExport && xAxisLabel && isRecord(renderOption.title) && renderOption.title.show === true) {
+      const prevSubtext =
+        typeof renderOption.title.subtext === "string" ? renderOption.title.subtext.trim() : "";
+      const axisText = `横轴：${xAxisLabel}`;
+      renderOption.title = {
+        ...renderOption.title,
+        subtext: prevSubtext ? `${prevSubtext} · ${axisText}` : axisText,
+      };
+    }
+
     const existingGrid = isRecord(option.grid) ? option.grid : {};
     const legendAtBottom = hasBottomLegend(option);
-    const hasExportSubtext = Boolean(opts?.exportSubtext || headerSubtext);
+    const hasExportSubtext = Boolean(opts?.exportSubtext || headerSubtext || xAxisLabel);
     const topPad = forExport
       ? hasExportSubtext
         ? 86
@@ -338,11 +338,17 @@ function buildRenderOption(
       : isHeatmap
         ? 18
         : 40;
-    let bottomPad = legendAtBottom ? (isRotated ? 54 : 44) : isRotated ? 24 : 18;
-    if (isHeatmap) {
-      bottomPad = Math.max(bottomPad, hasXAxisName ? 74 : 62);
-    } else if (hasXAxisName) {
-      bottomPad += 24;
+    let bottomPad = isHeatmap
+      ? 62
+      : legendAtBottom
+        ? isRotated
+          ? 48
+          : 42
+        : isRotated
+          ? 20
+          : 16;
+    if (!isHeatmap && hasValueXAxisName) {
+      bottomPad += 20;
       if (legendAtBottom) {
         const baseLegend = isRecord(renderOption.legend)
           ? renderOption.legend
@@ -430,7 +436,7 @@ function buildRenderOption(
         })()
       : paletteApplied;
 
-  return { renderOption: finalOption, headerTitle, headerSubtext, extraHeightMode };
+  return { renderOption: finalOption, headerTitle, headerSubtext, xAxisLabel, extraHeightMode };
 }
 
 export function EChartsCanvas({
@@ -527,7 +533,7 @@ export function EChartsCanvas({
     };
   }, [paletteOpen, modalPaletteOpen]);
 
-  const { renderOption, headerTitle, headerSubtext, extraHeightMode } = useMemo(
+  const { renderOption, headerTitle, headerSubtext, xAxisLabel, extraHeightMode } = useMemo(
     () => buildRenderOption(option, containerWidth, { themePref: activeTheme, darkMode }),
     [option, containerWidth, activeTheme, darkMode]
   );
@@ -931,6 +937,12 @@ export function EChartsCanvas({
                 : "h-80"
           }`}
         />
+        {xAxisLabel && (
+          <div className="mt-1 px-2 text-center text-[11px] leading-snug text-slate-500">
+            <span className="font-medium text-slate-400">横轴：</span>
+            {xAxisLabel}
+          </div>
+        )}
         {renderDrilldownBar()}
       </div>
 
@@ -991,6 +1003,12 @@ export function EChartsCanvas({
               ref={modalContainerRef}
               className={`h-[520px] w-full ${onDrilldown ? "cursor-pointer" : ""}`}
             />
+            {xAxisLabel && (
+              <div className="mt-1 px-2 text-center text-[11px] leading-snug text-slate-500">
+                <span className="font-medium text-slate-400">横轴：</span>
+                {xAxisLabel}
+              </div>
+            )}
             {renderDrilldownBar()}
           </div>
         </div>
