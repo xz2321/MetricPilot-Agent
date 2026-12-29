@@ -30,7 +30,17 @@ import type {
   KnowledgeBaseSummary,
 } from "../types/api";
 import { EChartsCanvas } from "./EChartsCanvas";
+import { MarkdownView } from "./MarkdownView";
 import type { PinCardDraft } from "./PinToDashboardModal";
+
+function normalizeEscapedText(text: string): string {
+  return text
+    .replace(/\r\n/g, "\n")
+    .replace(/\\r\\n/g, "\n")
+    .replace(/\\n/g, "\n")
+    .replace(/\\t/g, "  ")
+    .trim();
+}
 
 interface SqlWorkbenchModalProps {
   open: boolean;
@@ -521,25 +531,25 @@ export function SqlWorkbenchModal({
                       <X className="h-3.5 w-3.5" />
                     </button>
                   </div>
-                  <p className="text-[11px] leading-relaxed text-slate-700 whitespace-pre-wrap">
-                    {assistResult.explanation}
-                  </p>
+                  <div className="max-h-60 overflow-y-auto pr-1 text-xs leading-relaxed text-slate-700 [&_p]:my-1 [&_ol]:my-1 [&_ul]:my-1 [&_li]:my-0.5 [&_code]:text-[11px]">
+                    <MarkdownView content={normalizeEscapedText(assistResult.explanation)} />
+                  </div>
                   {assistResult.tips.length > 0 && (
                     <ul className="list-disc pl-4 text-[11px] text-slate-600 space-y-0.5">
                       {assistResult.tips.map((tip, i) => (
-                        <li key={i}>{tip}</li>
+                        <li key={i}>{normalizeEscapedText(tip)}</li>
                       ))}
                     </ul>
                   )}
                   {assistResult.suggested_sql && (
                     <div className="space-y-1.5 pt-1">
                       <pre className="max-h-32 overflow-auto rounded bg-slate-950 p-2 font-mono text-[10px] text-emerald-300">
-                        {assistResult.suggested_sql}
+                        {normalizeEscapedText(assistResult.suggested_sql)}
                       </pre>
                       <button
                         type="button"
                         onClick={() => {
-                          setSql(assistResult.suggested_sql);
+                          setSql(normalizeEscapedText(assistResult.suggested_sql));
                           setNotice("已将优化 SQL 填入编辑器");
                         }}
                         className="rounded-md bg-violet-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-violet-500"

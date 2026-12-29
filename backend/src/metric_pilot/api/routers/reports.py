@@ -993,6 +993,15 @@ async def explain_custom_sql(
     }
 
 
+def _unescape_llm_text(text: str) -> str:
+    """Convert double-escaped literal newlines/tabs from LLM JSON strings into real whitespace."""
+    if not text:
+        return ""
+    cleaned = text.replace("\r\n", "\n")
+    cleaned = cleaned.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\t", "  ")
+    return cleaned.strip()
+
+
 @reports_router.post("/assist-sql")
 async def assist_custom_sql(
     body: AssistSqlRequest,
@@ -1041,12 +1050,12 @@ async def assist_custom_sql(
         except Exception:
             parsed = {}
         tips = parsed.get("tips") if isinstance(parsed.get("tips"), list) else []
-        suggested = str(parsed.get("suggested_sql") or "").strip()
-        explanation = str(parsed.get("explanation") or raw_text).strip()
+        suggested = _unescape_llm_text(str(parsed.get("suggested_sql") or ""))
+        explanation = _unescape_llm_text(str(parsed.get("explanation") or raw_text))
         return {
             "action": body.action,
             "explanation": explanation or "已完成 SQL 分析。",
-            "tips": [str(t).strip() for t in tips if str(t).strip()][:6],
+            "tips": [_unescape_llm_text(str(t)) for t in tips if str(t).strip()][:6],
             "suggested_sql": suggested if body.action == "optimize" else "",
         }
     except Exception as exc:

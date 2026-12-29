@@ -11,7 +11,7 @@ import pytest
 from metric_pilot.agents.sql_agent import _parse_json_object
 from metric_pilot.api.routers.knowledge_bases import score_kb_for_query
 from metric_pilot.api.routers.open_api import verify_dingtalk_signature, verify_feishu_token
-from metric_pilot.api.routers.reports import parse_explain_diagnostics
+from metric_pilot.api.routers.reports import _unescape_llm_text, parse_explain_diagnostics
 from metric_pilot.evals.service import save_uploaded_dataset
 
 
@@ -96,3 +96,10 @@ def test_parse_json_object_handles_trailing_extra_data():
     parsed_dual = _parse_json_object(raw_dual)
     assert parsed_dual["explanation"] == "first"
     assert parsed_dual["suggested_sql"] == "SELECT 1"
+
+
+def test_unescape_llm_text():
+    raw = "说明：\\n\\n1. SELECT *\\n2. FROM t\\t-- 注释"
+    out = _unescape_llm_text(raw)
+    assert "\\n" not in out
+    assert "\n\n1. SELECT *\n2. FROM t  -- 注释" in out
