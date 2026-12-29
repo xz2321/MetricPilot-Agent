@@ -168,3 +168,21 @@ export function saveSqlHistory(userId: string, items: SqlHistoryItem[]): void {
     // ignore storage quota errors
   }
 }
+
+const AUTO_ROUTE_KB_KEY = "metricpilot.auto_route_kb.v1";
+
+export function loadAutoRouteKb(): boolean {
+  try {
+    return localStorage.getItem(AUTO_ROUTE_KB_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function saveAutoRouteKb(enabled: boolean): void {
+  try {
+    localStorage.setItem(AUTO_ROUTE_KB_KEY, enabled ? "1" : "0");
+  } catch {
+    // ignore storage quota errors
+  }
+}

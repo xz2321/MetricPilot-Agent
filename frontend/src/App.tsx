@@ -1,10 +1,11 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { ArrowLeft, BellRing, BookmarkCheck, Download, FileText, Loader2, Menu, Moon, Search, Share2, Sun } from "lucide-react";
+import { ArrowLeft, BookmarkCheck, Download, FileText, Loader2, Share2 } from "lucide-react";
 import { AuthScreen } from "./components/AuthScreen";
 import { CommandPaletteModal } from "./components/CommandPaletteModal";
 import { Composer } from "./components/Composer";
 import { EmptyState } from "./components/EmptyState";
 import { MessageItem } from "./components/MessageItem";
+import { MobileHeader } from "./components/MobileHeader";
 import { PinToDashboardModal, type PinCardDraft } from "./components/PinToDashboardModal";
 import { ReportDashboard } from "./components/ReportDashboard";
 import { SharedReportView } from "./components/SharedReportView";
@@ -33,9 +34,11 @@ import {
   logoutAccount,
   refreshAuthToken,
   renameSession,
+  routeKnowledgeBase,
   streamChat,
 } from "./lib/api";
 import { setDynamicColumnLabels } from "./lib/labels";
+import { mapSessionDetailToMessages } from "./lib/sessionMapper";
 
 const DataHubModal = lazy(() =>
   import("./components/data-hub/DataHubModal").then((m) => ({ default: m.DataHubModal }))
@@ -91,8 +94,10 @@ import {
   setAuthToken,
 } from "./lib/auth";
 import {
+  loadAutoRouteKb,
   loadSelectedKbId,
   loadSelectedMcpTools,
+  saveAutoRouteKb,
   saveSelectedKbId,
   saveSelectedMcpTools,
 } from "./lib/storage";
@@ -152,6 +157,8 @@ export default function App() {
   const [selectedMcpTools, setSelectedMcpTools] = useState<Record<string, string[]>>({});
   const [reportMode, setReportMode] = useState(false);
   const [bypassCache, setBypassCache] = useState(false);
+  const [autoRouteKb, setAutoRouteKb] = useState<boolean>(() => loadAutoRouteKb());
+  const [autoRouteBanner, setAutoRouteBanner] = useState<string>("");
   const [savedReports, setSavedReports] = useState<SavedReportSummary[]>([]);
   const [activeSavedReport, setActiveSavedReport] = useState<SavedReportDetail | null>(null);
   const [uiTheme, setUiTheme] = useState<UiTheme>(() => loadUiTheme());
@@ -486,7 +493,29 @@ export default function App() {
     const targetSessionId = params.forceNewSession
       ? makeSessionId()
       : (params.sessionId ?? activeSessionId ?? makeSessionId());
-    const targetKbId = params.knowledgeBaseId ?? selectedKbId;
+    let targetKbId = params.knowledgeBaseId ?? selectedKbId;
+    if (
+      autoRouteKb &&
+      !params.knowledgeBaseId &&
+      !params.resumeInput &&
+      params.query.trim() &&
+      knowledgeBases.length > 1
+    ) {
+      try {
+        const routed = await routeKnowledgeBase(params.query.trim(), targetKbId);
+        if (routed.switched && routed.confidence >= 0.35 && routed.recommended_kb_id) {
+          targetKbId = routed.recommended_kb_id;
+          setSelectedKbId(routed.recommended_kb_id);
+          saveSelectedKbId(routed.recommended_kb_id);
+          setAutoRouteBanner(
+            `已自动切换至「${routed.recommended_kb_name}」（匹配：${routed.reason}）`
+          );
+          window.setTimeout(() => setAutoRouteBanner(""), 4500);
+        }
+      } catch {
+        // fallback gracefully to currently selected KB
+      }
+    }
     if (streamingSessions[targetSessionId] || !targetKbId) return;
     setActiveSavedReport(null);
 
@@ -653,90 +682,7 @@ export default function App() {
         setSelectedKbId(detail.knowledge_base_id);
         saveSelectedKbId(detail.knowledge_base_id);
       }
-      const mapped: ChatMessage[] = detail.messages.map((m, idx) => {
-        const payload = (m.payload || {}) as Record<string, unknown>;
-        const rawClarification = payload.clarification as
-          | ChatMessage["clarification"]
-          | undefined;
-        let clarification = rawClarification;
-        if (rawClarification) {
-          const nextUserMsg = detail.messages
-            .slice(idx + 1)
-            .find((item) => item.role === "user");
-          clarification = {
-            ...rawClarification,
-            session_id: rawClarification.session_id || sessionId,
-            resolvedValue:
-              rawClarification.resolvedValue ??
-              (nextUserMsg ? nextUserMsg.content : undefined),
-          };
-        }
-        const noticeText =
-          typeof payload.notice === "string" && payload.notice
-            ? payload.notice
-            : undefined;
-        const noticeMeta =
-          payload.notice_meta && typeof payload.notice_meta === "object"
-            ? (payload.notice_meta as Record<string, unknown>)
-            : undefined;
-        const errorText =
-          typeof payload.error === "string" && payload.error
-            ? payload.error
-            : undefined;
-        const suppressDuplicateContent =
-          (noticeText && m.content === noticeText) ||
-          (errorText && m.content === errorText) ||
-          (clarification && m.content === clarification.question);
-        return {
-          id: m.id,
-          serverMessageId: m.id,
-          role: m.role,
-          content: suppressDuplicateContent ? "" : m.content,
-          feedback: m.feedback ?? null,
-          feedbackRating: m.feedback?.rating,
-          sqls: Array.isArray(payload.sqls)
-            ? (payload.sqls as string[]).map((sql) => ({ sql }))
-            : undefined,
-          results: Array.isArray(payload.results)
-            ? (payload.results as ChatMessage["results"])
-            : undefined,
-          chart: payload.chart as ChatMessage["chart"],
-          report: payload.report as ChatMessage["report"],
-          toolTraces: Array.isArray(payload.tool_calls)
-            ? (payload.tool_calls as ChatMessage["toolTraces"])
-            : undefined,
-          clarification,
-          notice: noticeText,
-          suggestedKbs: Array.isArray(noticeMeta?.suggested_kbs)
-            ? (noticeMeta.suggested_kbs as ChatMessage["suggestedKbs"])
-            : undefined,
-          canUploadData: Boolean(noticeMeta?.can_upload_data),
-          noticeOriginalQuery:
-            typeof noticeMeta?.original_query === "string"
-              ? noticeMeta.original_query
-              : undefined,
-          error: errorText,
-          followUpSuggestions: Array.isArray(payload.follow_up_suggestions)
-            ? (payload.follow_up_suggestions as string[])
-            : undefined,
-          elapsedMs:
-            typeof payload.elapsed_ms === "number" ? payload.elapsed_ms : undefined,
-          cacheHit: Boolean(payload.cache_hit),
-          lineage:
-            payload.lineage && typeof payload.lineage === "object"
-              ? (payload.lineage as ChatMessage["lineage"])
-              : undefined,
-          traceId:
-            typeof payload.trace_id === "string" ? payload.trace_id : undefined,
-          pythonRuns: Array.isArray(payload.python_runs)
-            ? (payload.python_runs as ChatMessage["pythonRuns"])
-            : undefined,
-          usage:
-            payload.usage && typeof payload.usage === "object"
-              ? (payload.usage as ChatMessage["usage"])
-              : undefined,
-        };
-      });
+      const mapped = mapSessionDetailToMessages(detail, sessionId);
       const lastMsg = mapped[mapped.length - 1];
       const hasRecoveredAssistant = Boolean(
         lastMsg &&
@@ -1029,85 +975,29 @@ export default function App() {
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2 lg:hidden">
-          <div className="flex min-w-0 items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setSidebarOpen(true)}
-              className="relative shrink-0 rounded-lg p-1.5 text-slate-600 hover:bg-slate-100"
-              aria-label="打开侧边栏"
-            >
-              <Menu className="h-5 w-5" />
-              {pendingDraftCount + unreadAlertCount > 0 && (
-                <span className="absolute -right-0.5 -top-0.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold leading-none text-white ring-2 ring-white">
-                  {pendingDraftCount + unreadAlertCount}
-                </span>
-              )}
-            </button>
-            <div className="min-w-0">
-              <div className="text-sm font-semibold leading-tight text-slate-900">
-                MetricPilot
-              </div>
-              {activeKb?.name && (
-                <div className="max-w-[140px] truncate text-[10px] text-slate-500">
-                  {activeKb.name}
-                </div>
-              )}
-            </div>
-          </div>
+        <MobileHeader
+          activeKbName={activeKb?.name}
+          pendingDraftCount={pendingDraftCount}
+          unreadAlertCount={unreadAlertCount}
+          uiTheme={uiTheme}
+          onOpenSidebar={() => setSidebarOpen(true)}
+          onOpenDrafts={() => {
+            setDataHubInitialTab("drafts");
+            setDataHubOpen(true);
+          }}
+          onOpenCommandPalette={() => setCmdPaletteOpen(true)}
+          onOpenAlerts={() => {
+            setAlertPrefill(null);
+            setAlertsOpen(true);
+          }}
+          onToggleTheme={handleToggleUiTheme}
+        />
 
-          <div className="flex shrink-0 items-center gap-1.5">
-            {pendingDraftCount > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  setDataHubInitialTab("drafts");
-                  setDataHubOpen(true);
-                }}
-                className="rounded-full bg-rose-500 px-2 py-0.5 text-[10px] font-bold text-white transition hover:bg-rose-600"
-              >
-                待审 {pendingDraftCount}
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setCmdPaletteOpen(true)}
-              className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-              aria-label="搜索命令面板"
-              title="搜索 (Ctrl+K)"
-            >
-              <Search className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setAlertPrefill(null);
-                setAlertsOpen(true);
-              }}
-              className="relative rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-              aria-label="阈值告警"
-              title="指标阈值告警"
-            >
-              <BellRing className="h-4 w-4" />
-              {unreadAlertCount > 0 && (
-                <span className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-rose-500 ring-1 ring-white" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={handleToggleUiTheme}
-              className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-              aria-label={uiTheme === "dark" ? "切换浅色模式" : "切换暗色模式"}
-              title={uiTheme === "dark" ? "切换浅色模式" : "切换暗色模式"}
-            >
-              {uiTheme === "dark" ? (
-                <Sun className="h-4 w-4" />
-              ) : (
-                <Moon className="h-4 w-4" />
-              )}
-            </button>
+        {autoRouteBanner && (
+          <div className="border-b border-sky-200 bg-sky-50 px-4 py-1.5 text-center text-[11px] font-medium text-sky-800">
+            {autoRouteBanner}
           </div>
-        </header>
+        )}
 
         <main className="flex-1 overflow-y-auto px-3 py-4 sm:px-4 sm:py-6">
           {activeSavedReport ? (
@@ -1332,8 +1222,16 @@ export default function App() {
           streaming={streaming}
           reportMode={reportMode}
           bypassCache={bypassCache}
+          autoRouteKb={autoRouteKb}
           onToggleReportMode={() => setReportMode((v) => !v)}
           onToggleBypassCache={() => setBypassCache((v) => !v)}
+          onToggleAutoRouteKb={() =>
+            setAutoRouteKb((prev) => {
+              const next = !prev;
+              saveAutoRouteKb(next);
+              return next;
+            })
+          }
           onRunAutonomous={(focusQuery) =>
             void runTurn({
               displayUserText:

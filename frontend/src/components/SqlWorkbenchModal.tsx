@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
   BookmarkPlus,
   Check,
   Clock,
@@ -8,13 +9,26 @@ import {
   Loader2,
   Pin,
   Play,
+  Sparkles,
   Table2,
   X,
 } from "lucide-react";
-import { createKbMetric, fetchKbCatalog, runCustomSql } from "../lib/api";
+import {
+  assistCustomSql,
+  createKbMetric,
+  explainCustomSql,
+  fetchKbCatalog,
+  runCustomSql,
+} from "../lib/api";
 import { formatCellValue, isNumericValue } from "../lib/format";
 import { loadSqlHistory, saveSqlHistory, type SqlHistoryItem } from "../lib/storage";
-import type { ChartPayload, KnowledgeBaseCatalog, KnowledgeBaseSummary } from "../types/api";
+import type {
+  AssistSqlResult,
+  ChartPayload,
+  ExplainSqlResult,
+  KnowledgeBaseCatalog,
+  KnowledgeBaseSummary,
+} from "../types/api";
 import { EChartsCanvas } from "./EChartsCanvas";
 import type { PinCardDraft } from "./PinToDashboardModal";
 
@@ -54,6 +68,10 @@ export function SqlWorkbenchModal({
   const [metricName, setMetricName] = useState("");
   const [metricDesc, setMetricDesc] = useState("");
   const [savingMetric, setSavingMetric] = useState(false);
+  const [explaining, setExplaining] = useState(false);
+  const [explainResult, setExplainResult] = useState<ExplainSqlResult | null>(null);
+  const [assisting, setAssisting] = useState<"explain" | "optimize" | null>(null);
+  const [assistResult, setAssistResult] = useState<AssistSqlResult | null>(null);
   const [notice, setNotice] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -119,6 +137,8 @@ export function SqlWorkbenchModal({
     setRunning(true);
     setError(null);
     setNotice("");
+    setExplainResult(null);
+    setAssistResult(null);
     try {
       const res = await runCustomSql({
         knowledge_base_id: kbId,
@@ -142,6 +162,36 @@ export function SqlWorkbenchModal({
       setError(err instanceof Error ? err.message : "SQL 执行失败");
     } finally {
       setRunning(false);
+    }
+  };
+
+  const handleExplain = async () => {
+    if (!kbId || !sql.trim() || explaining) return;
+    setExplaining(true);
+    setError(null);
+    setExplainResult(null);
+    try {
+      const res = await explainCustomSql({ knowledge_base_id: kbId, sql: sql.trim() });
+      setExplainResult(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "执行计划体检失败");
+    } finally {
+      setExplaining(false);
+    }
+  };
+
+  const handleAssist = async (action: "explain" | "optimize") => {
+    if (!kbId || !sql.trim() || assisting) return;
+    setAssisting(action);
+    setError(null);
+    setAssistResult(null);
+    try {
+      const res = await assistCustomSql({ knowledge_base_id: kbId, sql: sql.trim(), action });
+      setAssistResult(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "AI SQL 副驾驶调用失败");
+    } finally {
+      setAssisting(null);
     }
   };
 
@@ -304,6 +354,46 @@ export function SqlWorkbenchModal({
                     {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5 fill-current" />}
                     运行 SQL (Ctrl+Enter)
                   </button>
+                  <button
+                    type="button"
+                    disabled={explaining || !sql.trim()}
+                    onClick={() => void handleExplain()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 font-medium text-sky-700 hover:bg-sky-100 disabled:opacity-50"
+                    title="运行只读 EXPLAIN 检查全表扫描与预估扫描行数"
+                  >
+                    {explaining ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Activity className="h-3.5 w-3.5" />
+                    )}
+                    执行计划体检
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(assisting) || !sql.trim()}
+                    onClick={() => void handleAssist("explain")}
+                    className="inline-flex items-center gap-1 rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-1.5 font-medium text-violet-700 hover:bg-violet-100 disabled:opacity-50"
+                  >
+                    {assisting === "explain" ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
+                    AI 解释
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(assisting) || !sql.trim()}
+                    onClick={() => void handleAssist("optimize")}
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                  >
+                    {assisting === "optimize" ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
+                    AI 优化
+                  </button>
                   {result && (
                     <button
                       type="button"
@@ -377,6 +467,87 @@ export function SqlWorkbenchModal({
                 <div className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
                   <Check className="h-3.5 w-3.5" />
                   {notice}
+                </div>
+              )}
+
+              {explainResult && (
+                <div className="rounded-lg border border-sky-200 bg-sky-50/70 p-2.5 text-xs space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-sky-900">
+                      EXPLAIN 体检（{explainResult.dialect} · {explainResult.elapsed_ms}ms）
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        explainResult.has_seq_scan
+                          ? "bg-amber-100 text-amber-800"
+                          : "bg-emerald-100 text-emerald-700"
+                      }`}
+                    >
+                      {explainResult.has_seq_scan ? "含全表扫描" : "无明显全表扫描"}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-3 text-[11px] text-slate-600">
+                    {explainResult.estimated_rows !== null && (
+                      <span>预估行数：{explainResult.estimated_rows.toLocaleString()}</span>
+                    )}
+                    {explainResult.estimated_cost !== null && (
+                      <span>预估代价：{explainResult.estimated_cost}</span>
+                    )}
+                  </div>
+                  {explainResult.warnings.map((w, i) => (
+                    <div key={i} className="text-[11px] text-slate-700">
+                      • {w}
+                    </div>
+                  ))}
+                  {explainResult.plan_lines.length > 0 && (
+                    <pre className="max-h-28 overflow-auto rounded bg-slate-950 p-2 font-mono text-[10px] text-slate-200">
+                      {explainResult.plan_lines.join("\n")}
+                    </pre>
+                  )}
+                </div>
+              )}
+
+              {assistResult && (
+                <div className="rounded-lg border border-violet-200 bg-violet-50/60 p-2.5 text-xs space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-violet-900">
+                      AI SQL 副驾驶 · {assistResult.action === "explain" ? "逻辑解释" : "优化建议"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setAssistResult(null)}
+                      className="text-slate-400 hover:text-slate-700"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-slate-700 whitespace-pre-wrap">
+                    {assistResult.explanation}
+                  </p>
+                  {assistResult.tips.length > 0 && (
+                    <ul className="list-disc pl-4 text-[11px] text-slate-600 space-y-0.5">
+                      {assistResult.tips.map((tip, i) => (
+                        <li key={i}>{tip}</li>
+                      ))}
+                    </ul>
+                  )}
+                  {assistResult.suggested_sql && (
+                    <div className="space-y-1.5 pt-1">
+                      <pre className="max-h-32 overflow-auto rounded bg-slate-950 p-2 font-mono text-[10px] text-emerald-300">
+                        {assistResult.suggested_sql}
+                      </pre>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSql(assistResult.suggested_sql);
+                          setNotice("已将优化 SQL 填入编辑器");
+                        }}
+                        className="rounded-md bg-violet-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-violet-500"
+                      >
+                        应用优化 SQL
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

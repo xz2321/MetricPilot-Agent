@@ -314,7 +314,9 @@ export function ApiKeysAndChatOpsModal({
                 <div className="text-[11px] font-semibold text-slate-700">回调接收地址（鉴权 header 传 X-API-Key）</div>
                 <div className="break-all font-mono text-[11px] text-indigo-700">{webhookUrl}</div>
                 <div className="text-[10px] text-slate-500">
-                  飞书事件订阅首次握手 `url_verification` 会自动原样返回 `challenge`。
+                  飞书事件订阅首次握手 `url_verification` 会自动原样返回 `challenge`。配置环境变量
+                  `CHATOPS_FEISHU_VERIFICATION_TOKEN` / `CHATOPS_DINGTALK_SECRET` 可开启严格验签，
+                  配置 `CHATOPS_FEISHU_REPLY_WEBHOOK` 可异步回推交互卡片。
                 </div>
               </div>
 

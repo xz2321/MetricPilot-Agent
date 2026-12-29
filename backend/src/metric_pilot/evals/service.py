@@ -179,12 +179,7 @@ async def run_sql_ground_truth_eval(
     total_ms = 0
 
     async with db_manager.session() as dw_session:
-        executor = await resolve_query_executor(
-            db_manager,
-            dw_session,
-            scope,
-            timeout_ms=settings.sql_timeout_ms,
-        )
+        executor = resolve_query_executor(scope, dw_session, settings)
         for idx, case in enumerate(sql_cases):
             cid = str(case.get("id") or f"case_{idx + 1}")
             query_text = str(case.get("query") or "")
@@ -203,7 +198,12 @@ async def run_sql_ground_truth_eval(
                     allowed_schema=scope.schema_name,
                     max_rows=200,
                 )
-                res = await executor.execute_readonly(validated.sql)
+                res = await executor.execute(
+                    validated.sql,
+                    effective_limit=validated.effective_limit,
+                    check_truncation=validated.check_truncation,
+                )
+                rows_list = list(res.get("rows") or [])
                 elapsed_ms = max(1, int((time.perf_counter() - t0) * 1000))
                 total_ms += elapsed_ms
                 passed += 1
@@ -215,7 +215,7 @@ async def run_sql_ground_truth_eval(
                         "passed": True,
                         "faithfulness": 1.0,
                         "latency_ms": elapsed_ms,
-                        "row_count": len(res.rows),
+                        "row_count": len(rows_list),
                         "sql": validated.sql,
                         "error": None,
                     }
@@ -296,12 +296,7 @@ async def _execute_live_eval_task(
         catalog_summary = json.dumps(catalog, ensure_ascii=False, default=str)
 
         async with db_manager.session() as dw_session:
-            executor = await resolve_query_executor(
-                db_manager,
-                dw_session,
-                scope,
-                timeout_ms=settings.sql_timeout_ms,
-            )
+            executor = resolve_query_executor(scope, dw_session, settings)
 
             for idx, case in enumerate(cases):
                 cid = str(case.get("id") or f"case_{idx + 1}")
@@ -373,8 +368,12 @@ async def _execute_live_eval_task(
                             allowed_schema=scope.schema_name,
                             max_rows=200,
                         )
-                        gold_res = await executor.execute_readonly(validated.sql)
-                        expected_rows = list(gold_res.rows)
+                        gold_res = await executor.execute(
+                            validated.sql,
+                            effective_limit=validated.effective_limit,
+                            check_truncation=validated.check_truncation,
+                        )
+                        expected_rows = list(gold_res.get("rows") or [])
                         if not expected_rows and not actual_rows:
                             case_passed = True
                         elif actual_rows and expected_rows:
@@ -492,3 +491,61 @@ async def list_eval_runs(db_manager: DatabaseManager, limit: int = 30) -> list[d
             .all()
         )
     return [serialize_eval_run(r, include_details=False) for r in rows]
+
+
+_MAX_DATASET_BYTES = 512 * 1024
+_SAFE_DATASET_NAME_RE = re.compile(r"[^a-zA-Z0-9._-]+")
+
+
+def save_uploaded_dataset(filename: str, raw_bytes: bytes) -> dict[str, Any]:
+    """Validate and persist a custom JSON evaluation benchmark file under evals/."""
+    if not raw_bytes:
+        raise ValueError("上传的评测集文件为空")
+    if len(raw_bytes) > _MAX_DATASET_BYTES:
+        raise ValueError("评测集文件不能超过 512KB")
+
+    base_name = Path(filename or "custom_eval.json").name
+    if not base_name.lower().endswith(".json"):
+        raise ValueError("仅支持 .json 格式的评测集文件")
+
+    try:
+        parsed = json.loads(raw_bytes.decode("utf-8-sig"))
+    except Exception as exc:
+        raise ValueError(f"JSON 解析失败：{exc}") from exc
+
+    cases = parsed.get("cases") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else None)
+    if not isinstance(cases, list) or not cases:
+        raise ValueError("JSON 必须包含非空的题目数组（顶层数组或 cases 字段）")
+    valid_cases = [c for c in cases if isinstance(c, dict) and str(c.get("query") or "").strip()]
+    if not valid_cases:
+        raise ValueError("评测集中至少需要 1 条包含 query 字段的题目")
+
+    stem = _SAFE_DATASET_NAME_RE.sub("_", Path(base_name).stem).strip("._-") or "custom_eval"
+    if stem.endswith("_report"):
+        stem = f"{stem}_ds"
+    safe_filename = f"{stem[:80]}.json"
+
+    evals_dir = _find_evals_dir()
+    evals_dir.mkdir(parents=True, exist_ok=True)
+    target = (evals_dir / safe_filename).resolve()
+    if target.parent != evals_dir.resolve():
+        raise ValueError("非法的评测集文件名")
+
+    normalized: dict[str, Any] = (
+        dict(parsed)
+        if isinstance(parsed, dict)
+        else {"dataset": stem, "version": "1.0", "knowledge_base_id": "retail_demo", "cases": valid_cases}
+    )
+    normalized["cases"] = valid_cases
+    target.write_text(json.dumps(normalized, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    return {
+        "name": safe_filename,
+        "label": str(normalized.get("dataset") or stem),
+        "version": str(normalized.get("version") or "1.0"),
+        "knowledge_base_id": str(normalized.get("knowledge_base_id") or "retail_demo"),
+        "total_cases": len(valid_cases),
+        "gold_sql_cases": sum(
+            1 for c in valid_cases if (c.get("gold_sql") or c.get("ground_truth_sql"))
+        ),
+    }

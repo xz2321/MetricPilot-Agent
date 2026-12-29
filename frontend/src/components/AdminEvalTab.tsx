@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   FlaskConical,
@@ -6,6 +6,7 @@ import {
   Play,
   RefreshCw,
   Trash2,
+  Upload,
   XCircle,
 } from "lucide-react";
 import {
@@ -14,8 +15,10 @@ import {
   fetchEvalRunDetail,
   fetchEvalRuns,
   startEvalRun,
+  uploadEvalDataset,
 } from "../lib/api";
 import type { EvalDatasetSummary, EvalRunSummary, KnowledgeBaseSummary } from "../types/api";
+import { EChartsCanvas } from "./EChartsCanvas";
 
 interface AdminEvalTabProps {
   knowledgeBases: KnowledgeBaseSummary[];
@@ -29,9 +32,69 @@ export function AdminEvalTab({ knowledgeBases }: AdminEvalTabProps) {
   const [mode, setMode] = useState<"sql_ground_truth" | "live_agent">("sql_ground_truth");
   const [limit, setLimit] = useState(15);
   const [starting, setStarting] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [uploadNotice, setUploadNotice] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expandedRun, setExpandedRun] = useState<EvalRunSummary | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const trendOption = useMemo(() => {
+    const completed = [...runs]
+      .filter((r) => r.status === "completed")
+      .slice(0, 12)
+      .reverse();
+    if (completed.length === 0) return null;
+    const labels = completed.map((r, i) => `#${i + 1} ${r.model_label.slice(0, 12)}`);
+    return {
+      tooltip: { trigger: "axis" },
+      legend: { data: ["通过率(%)", "数字忠实度(%)", "均耗时(s)"], bottom: 0 },
+      grid: { left: 48, right: 48, top: 24, bottom: 52 },
+      xAxis: { type: "category", data: labels },
+      yAxis: [
+        { type: "value", name: "比率(%)", min: 0, max: 100 },
+        { type: "value", name: "耗时(s)", min: 0 },
+      ],
+      series: [
+        {
+          name: "通过率(%)",
+          type: "bar",
+          barMaxWidth: 26,
+          data: completed.map((r) => Number((r.pass_rate * 100).toFixed(1))),
+        },
+        {
+          name: "数字忠实度(%)",
+          type: "bar",
+          barMaxWidth: 26,
+          data: completed.map((r) => Number((r.avg_faithfulness * 100).toFixed(1))),
+        },
+        {
+          name: "均耗时(s)",
+          type: "line",
+          yAxisIndex: 1,
+          smooth: true,
+          data: completed.map((r) => Number((r.avg_latency_ms / 1000).toFixed(2))),
+        },
+      ],
+    };
+  }, [runs]);
+
+  const handleUploadDataset = async (file: File) => {
+    setUploading(true);
+    setError(null);
+    setUploadNotice("");
+    try {
+      const ds = await uploadEvalDataset(file);
+      await loadAll();
+      setDatasetName(ds.name);
+      setKbId(ds.knowledge_base_id || kbId);
+      setUploadNotice(`已导入评测集「${ds.label}」（${ds.total_cases} 题）`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "上传评测集失败");
+    } finally {
+      setUploading(false);
+    }
+  };
 
   const loadAll = async () => {
     setLoading(true);
@@ -116,14 +179,40 @@ export function AdminEvalTab({ knowledgeBases }: AdminEvalTabProps) {
             <FlaskConical className="h-4 w-4 text-indigo-600" />
             在线评测中心（Eval Workbench）
           </div>
-          <button
-            type="button"
-            onClick={() => void loadAll()}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] text-slate-600 hover:bg-slate-50"
-          >
-            <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
-            刷新
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (file) void handleUploadDataset(file);
+              }}
+            />
+            <button
+              type="button"
+              disabled={uploading}
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
+            >
+              {uploading ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Upload className="h-3 w-3" />
+              )}
+              上传评测集 (.json)
+            </button>
+            <button
+              type="button"
+              onClick={() => void loadAll()}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] text-slate-600 hover:bg-slate-50"
+            >
+              <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
+              刷新
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-5">
@@ -172,10 +261,23 @@ export function AdminEvalTab({ knowledgeBases }: AdminEvalTabProps) {
         </div>
       </div>
 
+      {uploadNotice && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
+          {uploadNotice}
+        </div>
+      )}
+
       {error && (
         <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
           {error}
         </div>
+      )}
+
+      {trendOption && (
+        <EChartsCanvas
+          option={trendOption}
+          title="模型与版本评测对比（通过率 / 忠实度 / 平均耗时）"
+        />
       )}
 
       <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">

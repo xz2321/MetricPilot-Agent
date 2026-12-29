@@ -405,6 +405,89 @@ async function installApiMocks(page: Page) {
         body: sseBody,
       });
     }
+    if (path === "/api/admin/evals/datasets") {
+      return route.fulfill({
+        json: [
+          {
+            name: "retail_benchmark_v1.json",
+            label: "全渠道零售问数评测集",
+            version: "1.0",
+            knowledge_base_id: "retail_demo",
+            total_cases: 12,
+            gold_sql_cases: 10,
+          },
+        ],
+      });
+    }
+    if (path === "/api/admin/evals/runs") {
+      return route.fulfill({
+        json: [
+          {
+            id: "eval_mock_1",
+            dataset_name: "retail_benchmark_v1.json",
+            knowledge_base_id: "retail_demo",
+            model_label: "deepseek-v4-pro",
+            mode: "sql_ground_truth",
+            status: "completed",
+            total_cases: 10,
+            passed_cases: 10,
+            pass_rate: 1.0,
+            avg_faithfulness: 0.99,
+            avg_latency_ms: 850,
+            total_tokens: 0,
+            estimated_cost_cny: 0,
+            created_by: "admin",
+            created_at: "2026-12-29T10:00:00Z",
+          },
+        ],
+      });
+    }
+    if (path === "/api/knowledge-bases/retail_demo/metric-versions") {
+      return route.fulfill({
+        json: [
+          {
+            id: "mver_1",
+            knowledge_base_id: "retail_demo",
+            version_no: 1,
+            actor_username: "admin",
+            change_note: "初始化官方指标",
+            diff_summary: "新增 2 项（GMV、净销售额）",
+            metric_count: 2,
+            metrics: [{ name: "GMV", formula_sql: "SUM(gmv)" }],
+            created_at: "2026-12-29T09:00:00Z",
+          },
+        ],
+      });
+    }
+    if (path === "/api/api-keys") {
+      return route.fulfill({ json: [] });
+    }
+    if (path === "/api/auth/preferences") {
+      return route.fulfill({
+        json: {
+          default_time_range: "近30天",
+          default_unit: "",
+          concise_mode: true,
+          max_bullets: 5,
+          preferred_dimensions: ["渠道"],
+          custom_instructions: "",
+        },
+      });
+    }
+    if (path === "/api/reports/explain-sql") {
+      return route.fulfill({
+        json: {
+          sql: "SELECT * FROM fact_orders LIMIT 50",
+          dialect: "postgres",
+          elapsed_ms: 12,
+          has_seq_scan: true,
+          estimated_rows: 2460,
+          estimated_cost: 68.5,
+          warnings: ["表 fact_orders 触发全表扫描（Seq Scan，预估 2460 行），建议添加时间或索引列过滤条件。"],
+          plan_lines: ["Seq Scan on fact_orders (rows=2460, cost=68.5)"],
+        },
+      });
+    }
     return route.fulfill({ json: {} });
   });
 }
@@ -484,6 +567,57 @@ test.describe("MetricPilot E2E smoke tests", () => {
 
     await expect(page.locator("svg").filter({ hasText: "fact_orders" }).first()).toBeVisible();
     await expect(page.getByText("fact_orders.channel_id = dim_channels.channel_id").first()).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+
+  test("open SQL Workbench EXPLAIN, Metric Versions, API Keys, and User Preferences", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    await installApiMocks(page);
+
+    await page.addInitScript(() => {
+      window.localStorage.setItem("metricpilot.auth_token", "mock-jwt-token");
+    });
+    await page.goto("/");
+
+    await page.getByRole("button", { name: "SQL 工作台" }).click();
+    await expect(page.getByText("轻量 SQL 工作台")).toBeVisible();
+    await page.getByRole("button", { name: "执行计划体检" }).click();
+    await expect(page.getByText(/EXPLAIN 体检/)).toBeVisible();
+    await page.getByRole("button", { name: "关闭 SQL 工作台" }).click();
+
+    await page.getByRole("button", { name: "指标目录" }).click();
+    await page.getByRole("button", { name: /口径版本/ }).click();
+    await expect(page.getByText("初始化官方指标")).toBeVisible();
+    await page.getByRole("button", { name: "关闭指标目录" }).click();
+
+    await page.getByRole("button", { name: "API / 机器人" }).click();
+    await expect(page.getByText("开放 API Key 与群机器人双向问数")).toBeVisible();
+    await page.getByRole("button", { name: "关闭 API Key 弹窗" }).click();
+
+    await page.getByRole("button", { name: "分析偏好" }).click();
+    await expect(page.getByText("个人分析偏好记忆")).toBeVisible();
+    await page.getByRole("button", { name: "关闭偏好设置" }).click();
+
+    expect(errors).toEqual([]);
+  });
+
+  test("open Admin Console Eval Workbench tab with trend chart and upload button", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    await installApiMocks(page);
+
+    await page.addInitScript(() => {
+      window.localStorage.setItem("metricpilot.auth_token", "mock-jwt-token");
+    });
+    await page.goto("/");
+    await page.getByRole("button", { name: "后台" }).click();
+    await page.getByRole("button", { name: /质量评测/ }).click();
+
+    await expect(page.getByText("在线评测中心（Eval Workbench）")).toBeVisible();
+    await expect(page.getByRole("button", { name: /上传评测集/ })).toBeVisible();
+    await expect(page.getByText("模型与版本评测对比（通过率 / 忠实度 / 平均耗时）")).toBeVisible();
+    await expect(page.getByRole("cell", { name: "retail_benchmark_v1.json" })).toBeVisible();
     expect(errors).toEqual([]);
   });
 });

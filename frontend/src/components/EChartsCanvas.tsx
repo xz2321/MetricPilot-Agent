@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ECharts } from "echarts/core";
 import echarts from "../lib/echarts";
-import { Check, Compass, Download, Info, Maximize2, MousePointerClick, Palette, Sparkles, X } from "lucide-react";
+import { Check, Compass, Download, Filter, Info, Maximize2, MousePointerClick, Palette, Sparkles, X } from "lucide-react";
 import {
   CHART_PALETTES,
   CHART_THEME_CHANGE_EVENT,
@@ -27,6 +27,7 @@ interface EChartsCanvasProps {
   note?: string;
   isDynamic?: boolean;
   onDrilldown?: (prompt: string) => void;
+  onCrossFilter?: (datum: ChartClickDatum) => void;
   drilldownDisabled?: boolean;
 }
 
@@ -387,6 +388,7 @@ export function EChartsCanvas({
   note,
   isDynamic,
   onDrilldown,
+  onCrossFilter,
   drilldownDisabled = false,
 }: EChartsCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -394,6 +396,7 @@ export function EChartsCanvas({
   const paletteRef = useRef<HTMLDivElement | null>(null);
   const modalPaletteRef = useRef<HTMLDivElement | null>(null);
   const onDrilldownRef = useRef(onDrilldown);
+  const onCrossFilterRef = useRef(onCrossFilter);
   const displayTitleRef = useRef(title);
   const [containerWidth, setContainerWidth] = useState(640);
   const [modalWidth, setModalWidth] = useState(960);
@@ -489,6 +492,10 @@ export function EChartsCanvas({
   }, [onDrilldown]);
 
   useEffect(() => {
+    onCrossFilterRef.current = onCrossFilter;
+  }, [onCrossFilter]);
+
+  useEffect(() => {
     displayTitleRef.current = displayTitle;
   }, [displayTitle]);
 
@@ -503,9 +510,11 @@ export function EChartsCanvas({
     onDrilldown(prompt);
   };
 
+  const hasClickAction = Boolean(onDrilldown || onCrossFilter);
+
   const renderDrilldownBar = () => {
-    if (!onDrilldown || !clickedDatum) return null;
-    const actions = buildDrilldownActions(clickedDatum);
+    if (!hasClickAction || !clickedDatum) return null;
+    const actions = onDrilldown ? buildDrilldownActions(clickedDatum) : [];
     return (
       <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-indigo-900">
@@ -526,6 +535,22 @@ export function EChartsCanvas({
           )}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
+          {onCrossFilter && (
+            <button
+              type="button"
+              disabled={drilldownDisabled}
+              onClick={() => {
+                const datum = clickedDatum;
+                setClickedDatum(null);
+                setEnlarged(false);
+                onCrossFilter(datum);
+              }}
+              className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-indigo-500 disabled:opacity-50"
+            >
+              <Filter className="h-3 w-3" />
+              联动筛选看板
+            </button>
+          )}
           {actions.map((act) => (
             <button
               key={act.key}
@@ -659,7 +684,7 @@ export function EChartsCanvas({
     }
 
     chart.on("click", (params: unknown) => {
-      if (!onDrilldownRef.current) return;
+      if (!onDrilldownRef.current && !onCrossFilterRef.current) return;
       const datum = extractChartClickDatum(params, displayTitleRef.current);
       if (datum) setClickedDatum(datum);
     });
@@ -697,7 +722,7 @@ export function EChartsCanvas({
     }
 
     chart.on("click", (params: unknown) => {
-      if (!onDrilldownRef.current) return;
+      if (!onDrilldownRef.current && !onCrossFilterRef.current) return;
       const datum = extractChartClickDatum(params, displayTitleRef.current);
       if (datum) setClickedDatum(datum);
     });

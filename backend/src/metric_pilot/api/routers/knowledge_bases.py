@@ -90,6 +90,145 @@ async def _require_kb_manage(
         raise HTTPException(status_code=403, detail="无权修改或删除该知识库")
 
 
+class RouteKbRequest(BaseModel):
+    """Payload for zero-LLM smart knowledge base auto-routing."""
+
+    query: str = Field(..., min_length=1, max_length=2000)
+    current_kb_id: str | None = Field(default=None, max_length=64)
+
+
+def _extract_route_tokens(text: str) -> set[str]:
+    import re as _re
+
+    lowered = (text or "").lower()
+    tokens: set[str] = set()
+    for word in _re.findall(r"[a-z0-9_]{2,}", lowered):
+        tokens.add(word)
+    for chunk in _re.findall(r"[\u4e00-\u9fff]{2,}", lowered):
+        tokens.add(chunk)
+        for i in range(len(chunk) - 1):
+            tokens.add(chunk[i : i + 2])
+    return tokens
+
+
+def score_kb_for_query(query: str, catalog: dict[str, Any]) -> tuple[float, list[str]]:
+    """Deterministically score how well a knowledge base matches a user query."""
+    q_tokens = _extract_route_tokens(query)
+    if not q_tokens:
+        return 0.0, []
+    q_lower = query.lower()
+
+    kb_name = str(catalog.get("name") or "")
+    kb_desc = str(catalog.get("description") or "")
+    weighted_hits: list[tuple[float, str]] = []
+
+    def _check_phrase(phrase: str, weight: float, label: str) -> None:
+        clean = phrase.strip()
+        if len(clean) < 2:
+            return
+        if clean.lower() in q_lower:
+            weighted_hits.append((weight, label))
+            return
+        p_tokens = _extract_route_tokens(clean)
+        overlap = q_tokens & p_tokens
+        if overlap:
+            ratio = len(overlap) / max(1, min(len(p_tokens), 4))
+            weighted_hits.append((weight * 0.45 * min(1.0, ratio), label))
+
+    _check_phrase(kb_name, 3.0, f"库名:{kb_name}")
+    _check_phrase(kb_desc, 1.5, "库描述")
+
+    for metric in catalog.get("metrics") or []:
+        mname = str(metric.get("name") or "")
+        _check_phrase(mname, 3.2, f"指标:{mname}")
+        for alias in metric.get("aliases") or []:
+            _check_phrase(str(alias), 2.8, f"指标:{mname}")
+        _check_phrase(str(metric.get("description") or ""), 1.0, f"指标:{mname}")
+
+    for tbl in catalog.get("tables") or []:
+        tname = str(tbl.get("name") or "")
+        _check_phrase(tname, 2.2, f"表:{tname}")
+        _check_phrase(str(tbl.get("description") or ""), 1.2, f"表:{tname}")
+        for col in tbl.get("columns") or []:
+            cdesc = str(col.get("description") or "")
+            cname = str(col.get("name") or "")
+            _check_phrase(cname, 1.4, f"字段:{cname}")
+            _check_phrase(cdesc, 1.6, f"字段:{cdesc[:12]}")
+
+    if not weighted_hits:
+        return 0.0, []
+    weighted_hits.sort(key=lambda item: item[0], reverse=True)
+    raw_score = sum(w for w, _ in weighted_hits[:6])
+    seen: list[str] = []
+    for _, lbl in weighted_hits:
+        if lbl not in seen:
+            seen.append(lbl)
+        if len(seen) >= 3:
+            break
+    return round(raw_score, 3), seen
+
+
+@kb_router.post("/route")
+async def route_knowledge_base(
+    body: RouteKbRequest,
+    repo: Annotated[MetadataRepository, Depends(get_metadata_repository)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+) -> dict[str, Any]:
+    """Recommend the best matching accessible knowledge base for a natural-language question."""
+    accessible = await repo.list_knowledge_bases(
+        user_id=current_user.id,
+        is_admin=current_user.is_admin,
+        user_department_ids=current_user.department_ids,
+    )
+    if not accessible:
+        raise HTTPException(status_code=404, detail="当前账号无可用知识库")
+
+    scored: list[dict[str, Any]] = []
+    for item in accessible:
+        kb_id = str(item["id"])
+        catalog = await repo.get_knowledge_base_catalog(kb_id)
+        if catalog is None:
+            continue
+        score, hits = score_kb_for_query(body.query, catalog)
+        scored.append(
+            {
+                "kb_id": kb_id,
+                "kb_name": str(item["name"]),
+                "score": score,
+                "hits": hits,
+            }
+        )
+
+    scored.sort(key=lambda x: x["score"], reverse=True)
+    top = scored[0] if scored else {"kb_id": accessible[0]["id"], "kb_name": accessible[0]["name"], "score": 0.0, "hits": []}
+    total_top = top["score"]
+    second = scored[1]["score"] if len(scored) > 1 else 0.0
+    if total_top <= 0.0:
+        confidence = 0.0
+    else:
+        margin = max(0.0, total_top - second)
+        confidence = round(min(1.0, (total_top / 6.0) * 0.65 + (margin / max(total_top, 1.0)) * 0.35), 3)
+
+    current_id = (body.current_kb_id or "").strip()
+    current_entry = next((s for s in scored if s["kb_id"] == current_id), None)
+    current_score = current_entry["score"] if current_entry else 0.0
+    switched = bool(
+        current_id
+        and top["kb_id"] != current_id
+        and total_top >= 2.2
+        and total_top > current_score * 1.35 + 0.8
+    )
+
+    return {
+        "recommended_kb_id": top["kb_id"],
+        "recommended_kb_name": top["kb_name"],
+        "confidence": confidence,
+        "reason": "、".join(top["hits"]) if top["hits"] else "无明显关键词匹配，保持当前库",
+        "switched": switched,
+        "candidates": scored[:5],
+    }
+
+
 @kb_router.get("", response_model=list[KnowledgeBaseSummary])
 async def list_knowledge_bases(
     repo: Annotated[MetadataRepository, Depends(get_metadata_repository)],

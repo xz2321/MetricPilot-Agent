@@ -39,8 +39,10 @@ interface ComposerProps {
   streaming: boolean;
   reportMode: boolean;
   bypassCache?: boolean;
+  autoRouteKb?: boolean;
   onToggleReportMode: () => void;
   onToggleBypassCache?: () => void;
+  onToggleAutoRouteKb?: () => void;
   onRunAutonomous: (focusQuery: string) => void;
   onSend: (query: string) => void;
   onStop: () => void;
@@ -74,8 +76,10 @@ export function Composer({
   streaming,
   reportMode,
   bypassCache = false,
+  autoRouteKb = false,
   onToggleReportMode,
   onToggleBypassCache,
+  onToggleAutoRouteKb,
   onRunAutonomous,
   onSend,
   onStop,
@@ -444,6 +448,21 @@ export function Composer({
               </div>
             )}
           </div>
+          {onToggleAutoRouteKb && (
+            <button
+              type="button"
+              onClick={onToggleAutoRouteKb}
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-medium transition ${
+                autoRouteKb
+                  ? "border-sky-400 bg-sky-50 text-sky-700"
+                  : "border-slate-200 bg-white text-slate-500 hover:border-sky-300 hover:text-sky-700"
+              }`}
+              title="开启后提问时根据关键词/指标自动匹配最相关的知识库，无需手动切换"
+            >
+              <Database className="h-3 w-3" />
+              自动选库{autoRouteKb ? "：已开启" : ""}
+            </button>
+          )}
           {onToggleBypassCache && (
             <button
               type="button"

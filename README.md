@@ -51,6 +51,13 @@ MetricPilot-Agent 是一套从零构建的企业级智能数据分析与问数�
 - **自定义指标阈值告警（主动盯盘哨兵）与业务指标目录**：新增 `app.metric_alert_rules` / `app.metric_alert_events`（Alembic `0005_metric_alerts`）与 `/api/alerts/*`，支持按固定间隔/每日/每周定时执行零模型只读 SQL 监测（强制经 `sqlglot` AST 与 RLS/脱敏校验），越界自动推送飞书 / 钉钉 / 企微 / Webhook / SMTP 邮件，内置冷却期防刷屏、多实例 `SKIP LOCKED` 调度与未读告警角标确认；面向业务人员新增只读 **「指标字典与数据目录」**（公式、同义词、依赖字段、表字段与枚举预览），支持一键 **「立即分析」** 或带公式模板 **「设阈值告警」**。
 - **全能效率增强（看板拼装 · 微调 SQL · Word/PPT 导出 · 效率三件套）**：对话卡片支持一键 **「固定到看板」**（追加到已有看板或新建自定义看板，支持卡片上移/下移/删除）；问答与报表 SQL 面板支持分析师 **「编辑重跑」**（强制经 `sqlglot` 只读校验与 RLS/脱敏保护，0 Token 秒级重绘图表并可持久化回写卡片）；报表支持携当前配色高清图表快照一键导出 **Word（`.docx`）与 16:9 PowerPoint（`.pptx`）**；内置 **`Ctrl/Cmd + K` 全局快捷搜索**、**SMTP 邮件 HTML 早报推送**（附只读看板按钮）以及 **暗色模式（Dark Mode，含 ECharts 坐标轴对比度自动适配）**。
 - **OpenTelemetry 分布式链路追踪与瀑布图**：接入标准 OTel SDK（`observability/tracing.py`），为 `chat.stream`、Supervisor、SQL 检索/生成/执行、Python 沙箱、报表与自主体检打满父子 Span 埋点；支持可选 `OTEL_EXPORTER_OTLP_ENDPOINT` 对接 Jaeger / Langfuse，同时内置线程安全 RingBuffer 与后台 **「成本与监控 → 链路追踪 (OTel)」** 交互式瀑布耗时图，回答血缘条附带可复制 `Trace ID`。
+- **分析交互与工作流全升级（下钻 / 联动筛选 / 自动选库 / `@#` 补全）**：图表支持点击数据点一键 **下钻追问** 或在看板中 **联动筛选整板卡片**（复用零模型 `/api/reports/filter`）；输入框支持 **`@指标 / #表`** 语义联想补全、个人 **常用问法收藏** 及 **自动选库（Auto-Route KB）** 开关；支持用户消息 **编辑重问**、AI 回答 **跳过缓存重新生成** 与明细表内关键词筛选 + 智能合计/均值行；全链路修复 `singleTilde: false` 保留中文波浪号范围并完善窄屏抽屉与暗色模式对比度。
+- **平台扩展包（Alembic `0006_platform_extensions`）**：
+  - **多轮会话复盘导出与只读分享**：支持导出 Markdown（`.md`）/ Word（`.docx`）复盘文档及生成带有效期、可选隐藏 SQL 的只读分享链接（`/?session_share=<token>`）。
+  - **轻量 SQL 工作台与分析师副驾驶**：表/字段树点击插入、`Ctrl+Enter` 只读运行出图、**`EXPLAIN` 执行计划体检**（全表扫描预警、预估行数与代价）、**AI 解释 / 优化 SQL**、一键固定到看板与沉淀为官方指标。
+  - **在线评测中心（Eval Workbench）**：后台 **「质量评测」** 标签页支持自定义 `.json` 评测集上传、零 Token 基准 SQL 健康校验、异步实时 Agent 实测以及 ECharts 通过率/忠实度/耗时趋势对比图。
+  - **个人分析偏好记忆 & 官方指标口径版本回滚**：支持持久化保存默认时间范围/单位/简洁风格/自定义指令并自动注入 Prompt（纳入缓存指纹隔离）；指标目录新增 **「口径版本」** 时间轴、Diff 摘要与一键回滚。
+  - **开放 API Key（`mp_sk_...`）与群机器人双向问数**：SHA-256 哈希托管并继承本人 RBAC/RLS 权限，提供同步 `/api/open/v1/ask` 与飞书/钉钉/企微双向回调（含飞书 Verification Token、钉钉 HMAC-SHA256 验签与飞书异步交互卡片回推）。
 
 ---
 
@@ -317,7 +324,7 @@ uv run python -m metric_pilot.scripts.eval_charts --base-url http://127.0.0.1:80
 uv run python -m metric_pilot.scripts.evaluate --in-process --embedding-provider deterministic --ids agg_total_gmv_orders hitl_vague_request refusal_logistics
 ```
 
-> **150 题全链路实测基准**（`retail_demo`，DeepSeek + Qwen `text-embedding-v4`，全量 150 题端到端实测）：综合通过率 **99.3%（149/150）**，SQL 执行成功率 **100%**，结果集精确匹配率 **99.0%**，图表 / 归因 / HITL 追问 / 时间工具 / 拒答 / 时间越界 / 部分交付准确率均 **100%**；**14/15 大类达 100%**，P50 中位耗时 **4.32s**，并配套 **207 条后端 pytest**、**11 条前端 Vitest** 与 **3 条 Playwright E2E** 冒烟测试。
+> **150 题全链路实测基准**（`retail_demo`，DeepSeek + Qwen `text-embedding-v4`，全量 150 题端到端实测）：综合通过率 **99.3%（149/150）**，SQL 执行成功率 **100%**，结果集精确匹配率 **99.0%**，图表 / 归因 / HITL 追问 / 时间工具 / 拒答 / 时间越界 / 部分交付准确率均 **100%**；**14/15 大类达 100%**，P50 中位耗时 **4.32s**，并配套 **240 条后端 pytest**、**36 条前端 Vitest** 与 **5 条 Playwright E2E** 自动化测试。
 > **AI 自主经营体检评测基准**（`evals/autonomous_benchmark.json`，3 大端到端场景实测，强制校验 `checked_numbers > 0` 防兜底假满分）：综合通过率 **100%（3/3）**，埋点异常召回均值 **91.7%**，24/24 张自主取数与多跳反思卡片 SQL 执行成功率 **100%**，报告数字防幻觉忠实度平均 **99.0%**（`282/285`，最高 `100%`）。
 > **专业图表与动态兜底评测基准**（`evals/charts_benchmark.json`，12 题端到端实测）：综合通过率 **100%（12/12）**——Tier 1 确定性专业模板（热力/散点/漏斗/帕累托/堆叠/水平条形）**6/6（100%）**，Tier 2 有界动态绘图（雷达/桑基/玫瑰/单行仪表盘）安全与数值溯源校验 **4/4（100%）**，Tier 3 缺失 GeoJSON/单值防误绘优雅降级 **2/2（100%）**，P50 中位耗时 **4.41s**。
 > **三套独立评测合计**：**164 / 165（99.4%）**。

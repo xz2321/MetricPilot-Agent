@@ -1,6 +1,8 @@
 """Open API keys (mp_sk_...) management, sync /ask API, and bidirectional ChatOps webhooks."""
 
+import base64
 import hashlib
+import hmac
 import json
 import re
 import secrets
@@ -9,6 +11,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Literal
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -26,6 +29,7 @@ from metric_pilot.api.dependencies import (
     get_orchestrator_graph,
     get_sql_runner,
 )
+from metric_pilot.config.logging import get_logger
 from metric_pilot.config.settings import Settings
 from metric_pilot.db.engine import DatabaseManager
 from metric_pilot.db.models import ApiKeyModel, UserModel
@@ -35,8 +39,48 @@ from metric_pilot.observability.metrics import TokenUsageTracker, current_usage_
 from metric_pilot.security.auth import CurrentUser
 
 open_api_router = APIRouter(tags=["open-api"])
+logger = get_logger(__name__)
 
 _AT_MENTION_RE = re.compile(r"@_user_\d+\s*|@[^\s@]+\s*")
+
+
+def verify_feishu_token(payload: dict[str, Any], expected_token: str) -> bool:
+    """Verify Feishu event subscription verification token using constant-time compare."""
+    expected = (expected_token or "").strip()
+    if not expected:
+        return True
+    header = payload.get("header") if isinstance(payload.get("header"), dict) else {}
+    provided = str(header.get("token") or payload.get("token") or "").strip()
+    if not provided:
+        return False
+    return hmac.compare_digest(provided, expected)
+
+
+def verify_dingtalk_signature(
+    timestamp: str,
+    sign: str,
+    secret: str,
+    *,
+    now_ms: int | None = None,
+) -> bool:
+    """Verify DingTalk outgoing robot HMAC-SHA256 timestamp + signature."""
+    sec = (secret or "").strip()
+    if not sec:
+        return True
+    ts = (timestamp or "").strip()
+    sig = (sign or "").strip()
+    if not ts or not sig:
+        return False
+    try:
+        ts_ms = int(ts)
+    except ValueError:
+        return False
+    current_ms = now_ms if now_ms is not None else int(time.time() * 1000)
+    if abs(current_ms - ts_ms) > 3_600_000:
+        return False
+    string_to_sign = f"{ts}\n{sec}".encode()
+    expected = base64.b64encode(hmac.new(sec.encode("utf-8"), string_to_sign, hashlib.sha256).digest()).decode("utf-8")
+    return hmac.compare_digest(sig, expected)
 
 
 def hash_api_key(plaintext: str) -> str:
@@ -392,7 +436,22 @@ async def chatops_webhook_endpoint(
 
     # Feishu event subscription URL verification handshake (no auth needed)
     if platform == "feishu" and payload.get("type") == "url_verification" and payload.get("challenge"):
+        expected_feishu = getattr(settings, "chatops_feishu_verification_token", "")
+        if not verify_feishu_token(payload, expected_feishu):
+            raise HTTPException(status_code=401, detail="飞书 Verification Token 校验失败")
         return {"challenge": payload["challenge"]}
+
+    if platform == "feishu":
+        expected_feishu = getattr(settings, "chatops_feishu_verification_token", "")
+        if expected_feishu and not verify_feishu_token(payload, expected_feishu):
+            raise HTTPException(status_code=401, detail="飞书 Verification Token 校验失败")
+    elif platform == "dingtalk":
+        expected_ding = getattr(settings, "chatops_dingtalk_secret", "")
+        if expected_ding:
+            ts = request.headers.get("timestamp") or ""
+            sig = request.headers.get("sign") or ""
+            if not verify_dingtalk_signature(ts, sig, expected_ding):
+                raise HTTPException(status_code=401, detail="钉钉 HMAC-SHA256 签名校验失败")
 
     current_user = await get_current_user(request, db_manager, settings)
     query_text = extract_chatops_query(platform, payload)
@@ -415,9 +474,18 @@ async def chatops_webhook_endpoint(
         llm=llm,
         fast_llm=fast_llm,
     )
-    return format_chatops_reply(
+    reply_payload = format_chatops_reply(
         platform,
         str(result.get("knowledge_base_name") or target_kb or ""),
         query_text,
         result,
     )
+    if platform == "feishu":
+        feishu_hook = (getattr(settings, "chatops_feishu_reply_webhook", "") or "").strip()
+        if feishu_hook:
+            try:
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    await client.post(feishu_hook, json=reply_payload)
+            except Exception as hook_exc:
+                logger.warning("feishu_reply_webhook_failed", error=str(hook_exc))
+    return reply_payload

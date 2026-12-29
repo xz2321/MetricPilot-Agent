@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     auth_register_max_attempts: int = 10
     cors_allowed_origins: str = ""
     mcp_server_api_key: str = ""
+    chatops_feishu_verification_token: str = ""
+    chatops_dingtalk_secret: str = ""
+    chatops_feishu_reply_webhook: str = ""
     trust_proxy_headers: bool = False
     allow_private_external_db: bool = False
     subscription_poll_seconds: int = 30

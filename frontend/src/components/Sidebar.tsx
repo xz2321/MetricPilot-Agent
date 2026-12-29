@@ -839,6 +839,39 @@ export function Sidebar({
             )}
           </button>
         )}
+        {onOpenSqlWorkbench && (
+          <button
+            type="button"
+            onClick={onOpenSqlWorkbench}
+            className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-violet-600 transition hover:border-slate-300 hover:bg-slate-50"
+            aria-label="SQL 工作台"
+            title="轻量 SQL 工作台（EXPLAIN / AI 解释优化）"
+          >
+            <Code2 className="h-4 w-4" />
+          </button>
+        )}
+        {onOpenApiKeys && (
+          <button
+            type="button"
+            onClick={onOpenApiKeys}
+            className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-orange-600 transition hover:border-slate-300 hover:bg-slate-50"
+            aria-label="API / 机器人"
+            title="开放 API Key 与群机器人双向问数"
+          >
+            <KeyRound className="h-4 w-4" />
+          </button>
+        )}
+        {onOpenPreferences && (
+          <button
+            type="button"
+            onClick={onOpenPreferences}
+            className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-indigo-600 transition hover:border-slate-300 hover:bg-slate-50"
+            aria-label="分析偏好"
+            title="个人分析偏好记忆"
+          >
+            <SlidersHorizontal className="h-4 w-4" />
+          </button>
+        )}
       </div>
 
       <div className="flex flex-col items-center gap-2.5">

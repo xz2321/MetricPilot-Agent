@@ -4,6 +4,7 @@ import type {
   AdminTracesResponse,
   AdminUserSummary,
   ApiKeyItem,
+  AssistSqlResult,
   AuditLogDetail,
   AuditLogResponse,
   AuthResponse,
@@ -14,12 +15,14 @@ import type {
   DraftSummary,
   EvalDatasetSummary,
   EvalRunSummary,
+  ExplainSqlResult,
   ExternalDbForm,
   ExtractedMetricCandidate,
   GoldenSqlExample,
   HealthStatus,
   IngestionJob,
   KbAccessPolicyItem,
+  KbRouteResult,
   KnowledgeBaseCatalog,
   KnowledgeBaseEditorDetail,
   KnowledgeBaseSummary,
@@ -1586,4 +1589,48 @@ export function testChatOpsWebhook(
       body: JSON.stringify(body),
     }
   );
+}
+
+// Polish v6: Eval dataset upload, KB auto-routing, SQL EXPLAIN & AI Copilot
+export function uploadEvalDataset(file: File): Promise<EvalDatasetSummary> {
+  const form = new FormData();
+  form.append("file", file);
+  return jsonRequest<EvalDatasetSummary>("/api/admin/evals/datasets/upload", {
+    method: "POST",
+    body: form,
+  });
+}
+
+export function routeKnowledgeBase(
+  query: string,
+  currentKbId?: string
+): Promise<KbRouteResult> {
+  return jsonRequest<KbRouteResult>("/api/knowledge-bases/route", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query, current_kb_id: currentKbId || null }),
+  });
+}
+
+export function explainCustomSql(payload: {
+  knowledge_base_id: string;
+  sql: string;
+}): Promise<ExplainSqlResult> {
+  return jsonRequest<ExplainSqlResult>("/api/reports/explain-sql", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function assistCustomSql(payload: {
+  knowledge_base_id: string;
+  sql: string;
+  action: "explain" | "optimize";
+}): Promise<AssistSqlResult> {
+  return jsonRequest<AssistSqlResult>("/api/reports/assist-sql", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
 }

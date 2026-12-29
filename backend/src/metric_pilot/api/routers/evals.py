@@ -2,7 +2,7 @@
 
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 
 from metric_pilot.api.dependencies import get_app_settings, get_db_manager, require_admin
@@ -13,6 +13,7 @@ from metric_pilot.evals.service import (
     list_available_datasets,
     list_eval_runs,
     run_sql_ground_truth_eval,
+    save_uploaded_dataset,
     serialize_eval_run,
     start_live_agent_eval,
 )
@@ -36,6 +37,19 @@ async def get_eval_datasets(
 ) -> list[dict[str, Any]]:
     """List available JSON benchmark datasets in the evals directory."""
     return list_available_datasets()
+
+
+@evals_router.post("/datasets/upload", status_code=201)
+async def upload_eval_dataset(
+    _admin: Annotated[CurrentUser, Depends(require_admin)],
+    file: Annotated[UploadFile, File(...)],
+) -> dict[str, Any]:
+    """Validate and upload a custom JSON benchmark dataset into evals/."""
+    raw = await file.read()
+    try:
+        return save_uploaded_dataset(file.filename or "custom_eval.json", raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @evals_router.get("/runs")

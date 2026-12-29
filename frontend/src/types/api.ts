@@ -1141,3 +1141,35 @@ export interface ApiKeyItem {
   created_at: string;
   api_key?: string;
 }
+
+export interface KbRouteResult {
+  recommended_kb_id: string;
+  recommended_kb_name: string;
+  confidence: number;
+  reason: string;
+  switched: boolean;
+  candidates: Array<{
+    kb_id: string;
+    kb_name: string;
+    score: number;
+    hits: string[];
+  }>;
+}
+
+export interface ExplainSqlResult {
+  sql: string;
+  dialect: string;
+  elapsed_ms: number;
+  has_seq_scan: boolean;
+  estimated_rows: number | null;
+  estimated_cost: number | null;
+  warnings: string[];
+  plan_lines: string[];
+}
+
+export interface AssistSqlResult {
+  action: "explain" | "optimize";
+  explanation: string;
+  tips: string[];
+  suggested_sql: string;
+}
