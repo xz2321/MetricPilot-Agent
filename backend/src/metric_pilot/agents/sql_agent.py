@@ -106,6 +106,7 @@ def _parse_json_object(raw_text: str) -> dict[str, Any]:
         if sliced not in candidates:
             candidates.append(sliced)
 
+    decoder = json.JSONDecoder()
     last_error: Exception | None = None
     for candidate in candidates:
         if not candidate:
@@ -117,8 +118,20 @@ def _parse_json_object(raw_text: str) -> dict[str, Any]:
         except json.JSONDecodeError as exc:
             last_error = exc
         try:
-            repaired = _repair_json_text(candidate)
+            parsed, _ = decoder.raw_decode(candidate.lstrip())
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError as exc:
+            last_error = exc
+        repaired = _repair_json_text(candidate)
+        try:
             parsed = json.loads(repaired, strict=False)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError as exc:
+            last_error = exc
+        try:
+            parsed, _ = json.JSONDecoder(strict=False).raw_decode(repaired.lstrip())
             if isinstance(parsed, dict):
                 return parsed
         except json.JSONDecodeError as exc:

@@ -8,6 +8,7 @@ import time
 
 import pytest
 
+from metric_pilot.agents.sql_agent import _parse_json_object
 from metric_pilot.api.routers.knowledge_bases import score_kb_for_query
 from metric_pilot.api.routers.open_api import verify_dingtalk_signature, verify_feishu_token
 from metric_pilot.api.routers.reports import parse_explain_diagnostics
@@ -83,3 +84,15 @@ def test_save_uploaded_dataset_validation():
         save_uploaded_dataset("bad.txt", b"hello")
     with pytest.raises(ValueError, match="query"):
         save_uploaded_dataset("empty.json", json.dumps({"cases": [{"foo": "bar"}]}).encode("utf-8"))
+
+
+def test_parse_json_object_handles_trailing_extra_data():
+    raw_trailing = '{"explanation":"ok","tips":["t1"],"suggested_sql":""} 补充说明：{示例}'
+    parsed = _parse_json_object(raw_trailing)
+    assert parsed["explanation"] == "ok"
+    assert parsed["tips"] == ["t1"]
+
+    raw_dual = '{"explanation":"first","tips":[],"suggested_sql":"SELECT 1"}\n{"explanation":"second"}'
+    parsed_dual = _parse_json_object(raw_dual)
+    assert parsed_dual["explanation"] == "first"
+    assert parsed_dual["suggested_sql"] == "SELECT 1"

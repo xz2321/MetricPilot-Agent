@@ -1036,7 +1036,10 @@ async def assist_custom_sql(
             [SystemMessage(content=sys_prompt), HumanMessage(content=user_prompt)]
         )
         raw_text = _extract_text(resp)
-        parsed = _parse_json_object(raw_text) or {}
+        try:
+            parsed = _parse_json_object(raw_text) or {}
+        except Exception:
+            parsed = {}
         tips = parsed.get("tips") if isinstance(parsed.get("tips"), list) else []
         suggested = str(parsed.get("suggested_sql") or "").strip()
         explanation = str(parsed.get("explanation") or raw_text).strip()
