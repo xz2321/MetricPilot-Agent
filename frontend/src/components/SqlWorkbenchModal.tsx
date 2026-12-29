@@ -24,6 +24,7 @@ import {
 } from "../lib/api";
 import { formatCellValue, isNumericValue } from "../lib/format";
 import { loadSqlHistory, saveSqlHistory, type SqlHistoryItem } from "../lib/storage";
+import { isDetailPreviewQuery } from "../lib/tableStats";
 import type {
   AssistSqlResult,
   ChartPayload,
@@ -86,6 +87,7 @@ export function SqlWorkbenchModal({
   const [assisting, setAssisting] = useState<"explain" | "optimize" | null>(null);
   const [assistResult, setAssistResult] = useState<AssistSqlResult | null>(null);
   const [assistCollapsed, setAssistCollapsed] = useState(false);
+  const [editorCollapsed, setEditorCollapsed] = useState(false);
   const [notice, setNotice] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -160,7 +162,12 @@ export function SqlWorkbenchModal({
         title: "SQL 工作台查询",
       });
       setResult(res);
-      setViewMode(res.chart && res.chart.chart_type !== "table_only" ? "chart" : "table");
+      const preferTable = isDetailPreviewQuery(res.sql, res.columns.length);
+      setViewMode(
+        !preferTable && res.chart && res.chart.chart_type !== "table_only"
+          ? "chart"
+          : "table"
+      );
       const entry: SqlHistoryItem = {
         id: `${Date.now()}`,
         kbId,
@@ -345,20 +352,22 @@ export function SqlWorkbenchModal({
 
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
             <div className="border-b border-slate-200 p-3 space-y-2">
-              <textarea
-                ref={textareaRef}
-                rows={7}
-                value={sql}
-                onChange={(e) => setSql(e.target.value)}
-                onKeyDown={(e) => {
-                  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-                    e.preventDefault();
-                    void handleRun();
-                  }
-                }}
-                placeholder="输入只读 SELECT / WITH 查询语句... (Ctrl+Enter 运行)"
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 p-3 font-mono text-xs leading-relaxed text-slate-100 outline-none focus:border-indigo-500"
-              />
+              {!editorCollapsed && (
+                <textarea
+                  ref={textareaRef}
+                  rows={7}
+                  value={sql}
+                  onChange={(e) => setSql(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                      e.preventDefault();
+                      void handleRun();
+                    }
+                  }}
+                  placeholder="输入只读 SELECT / WITH 查询语句... (Ctrl+Enter 运行)"
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 p-3 font-mono text-xs leading-relaxed text-slate-100 outline-none focus:border-indigo-500"
+                />
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex flex-wrap items-center gap-2">
                   <button
@@ -440,11 +449,31 @@ export function SqlWorkbenchModal({
                     </button>
                   )}
                 </div>
-                {result && (
-                  <span className="text-[11px] text-slate-500">
-                    返回 {result.row_count} 行 · {result.elapsed_ms}ms
-                  </span>
-                )}
+                <div className="flex items-center gap-2">
+                  {result && (
+                    <span className="text-[11px] text-slate-500">
+                      返回 {result.row_count} 行 · {result.elapsed_ms}ms
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setEditorCollapsed((v) => !v)}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                    title={editorCollapsed ? "展开 SQL 编辑区" : "收起 SQL 编辑区以便查看结果"}
+                  >
+                    {editorCollapsed ? (
+                      <>
+                        <ChevronDown className="h-3.5 w-3.5" />
+                        展开编辑区
+                      </>
+                    ) : (
+                      <>
+                        <ChevronUp className="h-3.5 w-3.5" />
+                        收起编辑区
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
 
               {showSaveMetric && (

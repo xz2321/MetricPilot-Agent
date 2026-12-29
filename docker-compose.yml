@@ -46,6 +46,7 @@ services:
       - "8000:8000"
     volumes:
       - metricpilot_uploads:/app/data/uploads
+      - ./evals:/app/evals
     depends_on:
       postgres:
         condition: service_healthy

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeTableSummary, filterTableRows } from "../tableStats";
+import { computeTableSummary, filterTableRows, isDetailPreviewQuery } from "../tableStats";
 
 describe("tableStats", () => {
   const columns = ["month", "order_id", "gmv", "refund_rate"];
@@ -29,5 +29,16 @@ describe("tableStats", () => {
   it("disables aggregation for single-row tables", () => {
     const summary = computeTableSummary([rows[0]], columns);
     expect(summary.gmv.mode).toBe("none");
+  });
+
+  it("detects raw SELECT * and wide non-aggregated detail previews", () => {
+    expect(isDetailPreviewQuery("SELECT * FROM dim_materials LIMIT 50", 6)).toBe(true);
+    expect(isDetailPreviewQuery("SELECT a, b, c, d, e, f FROM dim_materials", 6)).toBe(true);
+    expect(
+      isDetailPreviewQuery("SELECT category, SUM(gmv) FROM fact_orders GROUP BY category", 2)
+    ).toBe(false);
+    expect(
+      isDetailPreviewQuery("SELECT month, gmv FROM monthly_summary LIMIT 12", 2)
+    ).toBe(false);
   });
 });

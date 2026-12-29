@@ -104,8 +104,9 @@ export function AdminEvalTab({ knowledgeBases }: AdminEvalTabProps) {
       setDatasets(ds);
       setRuns(rs);
       if (ds.length > 0 && !datasetName) {
-        setDatasetName(ds[0].name);
-        setKbId(ds[0].knowledge_base_id || knowledgeBases[0]?.id || "retail_demo");
+        const preferred = ds.find((d) => d.gold_sql_cases > 0) || ds[0];
+        setDatasetName(preferred.name);
+        setKbId(preferred.knowledge_base_id || knowledgeBases[0]?.id || "retail_demo");
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "加载评测数据失败");

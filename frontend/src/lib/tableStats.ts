@@ -95,3 +95,19 @@ export function computeTableSummary(
 
   return summary;
 }
+
+const SQL_AGG_RE = /\b(group\s+by|sum|count|avg|min|max)\s*(\(|\b)/i;
+const SQL_SELECT_STAR_RE = /^\s*(?:with\b[\s\S]*?)?select\s+(?:distinct\s+)?(?:\w+\.)?\*\s*(?:,|\s+from\b)/i;
+
+export function isDetailPreviewQuery(sql: string, colCount: number): boolean {
+  const clean = (sql || "").replace(/--.*$/gm, "").trim();
+  if (!clean) return false;
+  const hasAgg = SQL_AGG_RE.test(clean);
+  if (SQL_SELECT_STAR_RE.test(clean) && !/\bgroup\s+by\b/i.test(clean)) {
+    return true;
+  }
+  if (colCount >= 6 && !hasAgg) {
+    return true;
+  }
+  return false;
+}

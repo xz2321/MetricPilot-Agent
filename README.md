@@ -108,6 +108,15 @@ MetricPilot-Agent 是一套从零构建的企业级智能数据分析与问数�
 ### 15. 管理后台：问数 SQL 审计日志与详情弹窗
 ![管理后台问数 SQL 审计日志与详情弹窗](docs/screenshots/15-admin-audit-detail.png)
 
+### 16. 轻量 SQL 工作台：表字段点击插入、EXPLAIN 体检与明细预览
+![轻量 SQL 工作台与 EXPLAIN 执行计划体检](docs/screenshots/16-sql-workbench-copilot.png)
+
+### 17. 管理后台：在线评测中心（ECharts 对比图与自定义评测集）
+![管理后台在线评测中心与对比图表](docs/screenshots/17-eval-workbench.png)
+
+### 18. 暗色模式与供应链 ERP 多行业知识库工作台
+![暗色模式与供应链 ERP 知识库工作台](docs/screenshots/18-dark-mode-erp.png)
+
 ---
 
 ## 系统架构
@@ -234,7 +243,7 @@ cp .env.example .env
 - `EMBEDDING_PROVIDER`：支持 `tei`、`openai_compatible`（如阿里云百炼 `text-embedding-v4`）或无外部模型依赖的 `deterministic`
 - 安全与生产配置（可选，详见 `.env.example`）：`JWT_SECRET_KEY`、`DEFAULT_ADMIN_USERNAME` / `DEFAULT_ADMIN_PASSWORD`、`CORS_ALLOWED_ORIGINS`、`MCP_SERVER_API_KEY`、`TRUST_PROXY_HEADERS`、`ALLOW_PRIVATE_EXTERNAL_DB` 与限流窗口参数
 
-> 如需一键拉起全栈（PostgreSQL + 后端 + 前端 Nginx），可直接执行：`docker compose up -d --build`（默认访问 `http://127.0.0.1:8080`）。
+> 如需一键拉起全栈（PostgreSQL + 后端 + 前端 Nginx），可直接执行：`docker compose up -d --build`（默认访问 `http://127.0.0.1:5173`）。
 
 ### 3. 启动 PostgreSQL（`pgvector` + `pg_trgm`）
 

@@ -38,6 +38,9 @@ def _find_evals_dir() -> Path:
             continue
         if candidate.is_dir() and any(candidate.glob("*.json")):
             return candidate
+    container_evals = Path("/app/evals")
+    if container_evals.is_dir():
+        return container_evals
     return here.parents[4] / "evals"
 
 
