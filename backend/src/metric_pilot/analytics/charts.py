@@ -1322,6 +1322,76 @@ def _build_default_chart_spec(
         return ChartSpec(chart_type="dual_axis", title=title, echarts_option=option)
 
     selected_metrics = numeric_cols[:3]
+    if len(selected_metrics) >= 2:
+        scales = [
+            (m_col, max((abs(_to_number(r.get(m_col)) or 0.0) for r in plot_rows), default=0.0))
+            for m_col in selected_metrics
+        ]
+        pos_scales = sorted(((m, s) for m, s in scales if s > 0), key=lambda kv: kv[1], reverse=True)
+        if len(pos_scales) >= 2:
+            high_s = pos_scales[0][1]
+            low_s = pos_scales[-1][1]
+            if high_s / low_s >= 15.0:
+                left_cols = [m for m, s in scales if s >= high_s / 5.0]
+                right_cols = [m for m in selected_metrics if m not in left_cols]
+                if left_cols and right_cols:
+                    dual_series: list[dict[str, Any]] = [
+                        {
+                            "name": m_col,
+                            "type": "bar",
+                            "barMaxWidth": 28,
+                            "yAxisIndex": 0,
+                            "data": [round(_to_number(r.get(m_col)) or 0.0, 2) for r in plot_rows],
+                        }
+                        for m_col in left_cols
+                    ] + [
+                        {
+                            "name": m_col,
+                            "type": "line",
+                            "smooth": True,
+                            "yAxisIndex": 1,
+                            "data": [round(_to_number(r.get(m_col)) or 0.0, 2) for r in plot_rows],
+                        }
+                        for m_col in right_cols
+                    ]
+                    dual_option = {
+                        "title": title_obj,
+                        "tooltip": {"trigger": "axis"},
+                        "legend": {"data": selected_metrics, "top": "bottom"},
+                        "grid": {
+                            "left": "4%",
+                            "right": "4%",
+                            "top": 86 if "subtext" in title_obj else 66,
+                            "bottom": 52,
+                            "containLabel": True,
+                        },
+                        "xAxis": {
+                            "type": "category",
+                            "name": _format_axis_name(non_numeric),
+                            "data": x_labels,
+                            **({"axisLabel": axis_label} if axis_label else {}),
+                        },
+                        "yAxis": [
+                            {
+                                "type": "value",
+                                "name": _format_axis_name(left_cols),
+                                "nameTextStyle": {"align": "left"},
+                            },
+                            {
+                                "type": "value",
+                                "name": _format_axis_name(right_cols),
+                                "nameTextStyle": {"align": "right"},
+                            },
+                        ],
+                        "series": dual_series,
+                    }
+                    return ChartSpec(
+                        chart_type="dual_axis",
+                        title=title,
+                        echarts_option=dual_option,
+                        note="检测到指标量纲差异较大，已自动启用左右双 Y 轴展示",
+                    )
+
     option = {
         "title": title_obj,
         "tooltip": {"trigger": "axis"},

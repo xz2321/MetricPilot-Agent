@@ -38,6 +38,7 @@ import type {
   MetricVersionItem,
   ObservabilityDashboard,
   PolicyPreviewResponse,
+  SensitiveColumnSuggestion,
   QueryCacheStats,
   QueryFeedbackItem,
   QueryFeedbackListResponse,
@@ -813,14 +814,17 @@ export function updateSavedReportSections(
   });
 }
 
-export function runCustomSql(payload: {
-  knowledge_base_id: string;
-  sql: string;
-  title?: string;
-  kind?: string;
-  saved_report_id?: string | null;
-  section_id?: string | null;
-}): Promise<{
+export function runCustomSql(
+  payload: {
+    knowledge_base_id: string;
+    sql: string;
+    title?: string;
+    kind?: string;
+    saved_report_id?: string | null;
+    section_id?: string | null;
+  },
+  opts?: { signal?: AbortSignal }
+): Promise<{
   sql: string;
   columns: string[];
   rows: Array<Record<string, unknown>>;
@@ -835,7 +839,17 @@ export function runCustomSql(payload: {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
+    signal: opts?.signal,
   });
+}
+
+export function fetchPolicySuggestions(knowledgeBaseId: string): Promise<{
+  knowledge_base_id: string;
+  suggestions: SensitiveColumnSuggestion[];
+}> {
+  return jsonRequest(
+    `/api/admin/policies/suggest?knowledge_base_id=${encodeURIComponent(knowledgeBaseId)}`
+  );
 }
 
 export function fetchSavedReports(): Promise<SavedReportSummary[]> {

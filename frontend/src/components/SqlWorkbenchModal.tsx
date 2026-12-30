@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  ArrowDownUp,
   BookmarkPlus,
   Check,
   ChevronDown,
@@ -8,10 +9,14 @@ import {
   Clock,
   Code2,
   Database,
+  Download,
+  FileSpreadsheet,
   Loader2,
   Pin,
   Play,
+  Search,
   Sparkles,
+  Square,
   Table2,
   X,
 } from "lucide-react";
@@ -22,9 +27,29 @@ import {
   fetchKbCatalog,
   runCustomSql,
 } from "../lib/api";
-import { formatCellValue, isNumericValue } from "../lib/format";
+import {
+  buildClientChartOption,
+  CHART_MODE_LABELS,
+  getAvailableChartModes,
+  type ChartViewMode,
+} from "../lib/chartBuilder";
+import {
+  exportRowsToCsv,
+  exportRowsToExcel,
+  formatCellValue,
+  isNumericValue,
+} from "../lib/format";
+import {
+  formatBilingualLabel,
+  setDynamicColumnLabels,
+  splitBilingualLabel,
+} from "../lib/labels";
 import { loadSqlHistory, saveSqlHistory, type SqlHistoryItem } from "../lib/storage";
-import { isDetailPreviewQuery } from "../lib/tableStats";
+import {
+  computeTableSummary,
+  filterTableRows,
+  isDetailPreviewQuery,
+} from "../lib/tableStats";
 import type {
   AssistSqlResult,
   ChartPayload,
@@ -88,8 +113,13 @@ export function SqlWorkbenchModal({
   const [assistResult, setAssistResult] = useState<AssistSqlResult | null>(null);
   const [assistCollapsed, setAssistCollapsed] = useState(false);
   const [editorCollapsed, setEditorCollapsed] = useState(false);
+  const [chartOverride, setChartOverride] = useState<ChartViewMode>("auto");
+  const [tableSearch, setTableSearch] = useState("");
+  const [sortCol, setSortCol] = useState<string | null>(null);
+  const [sortAsc, setSortAsc] = useState(false);
   const [notice, setNotice] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const runAbortRef = useRef<AbortController | null>(null);
 
   const activeKb = knowledgeBases.find((k) => k.id === kbId);
 
@@ -99,8 +129,17 @@ export function SqlWorkbenchModal({
       setHistory(loadSqlHistory(userId));
       setError(null);
       setNotice("");
+    } else {
+      runAbortRef.current?.abort();
+      runAbortRef.current = null;
     }
   }, [open, initialKbId, userId]);
+
+  useEffect(() => {
+    return () => {
+      runAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     if (!open || !kbId) return;
@@ -109,6 +148,15 @@ export function SqlWorkbenchModal({
       .then((res) => {
         if (!alive) return;
         setCatalog(res);
+        const colLabels: Record<string, string> = {};
+        for (const tbl of res.tables || []) {
+          for (const col of tbl.columns || []) {
+            if (col.name && col.description) {
+              colLabels[col.name] = col.description;
+            }
+          }
+        }
+        setDynamicColumnLabels(colLabels);
         setSql((prev) =>
           prev.trim()
             ? prev
@@ -130,7 +178,59 @@ export function SqlWorkbenchModal({
     [history, kbId]
   );
 
+  const availableModes = useMemo(() => {
+    if (!result || result.rows.length <= 1) return [];
+    const cols =
+      result.columns.length > 0
+        ? result.columns
+        : Object.keys(result.rows[0] || {});
+    return getAvailableChartModes(result.rows, cols);
+  }, [result]);
+
+  const filteredRows = useMemo(() => {
+    if (!result) return [];
+    return filterTableRows(result.rows, result.columns, tableSearch);
+  }, [result, tableSearch]);
+
+  const sortedRows = useMemo(() => {
+    if (!sortCol) return filteredRows;
+    return [...filteredRows].sort((a, b) => {
+      const av = a[sortCol];
+      const bv = b[sortCol];
+      if (av === bv) return 0;
+      if (av === null || av === undefined) return 1;
+      if (bv === null || bv === undefined) return -1;
+      if (typeof av === "number" && typeof bv === "number") {
+        return sortAsc ? av - bv : bv - av;
+      }
+      return sortAsc
+        ? String(av).localeCompare(String(bv), "zh-CN")
+        : String(bv).localeCompare(String(av), "zh-CN");
+    });
+  }, [filteredRows, sortCol, sortAsc]);
+
+  const tableSummary = useMemo(() => {
+    if (!result) return null;
+    const summary = computeTableSummary(sortedRows, result.columns);
+    const hasAgg = result.columns.some((col) => summary[col]?.mode !== "none");
+    return hasAgg ? summary : null;
+  }, [result, sortedRows]);
+
   if (!open) return null;
+
+  const toggleSort = (col: string) => {
+    if (sortCol === col) {
+      setSortAsc((prev) => !prev);
+    } else {
+      setSortCol(col);
+      setSortAsc(false);
+    }
+  };
+
+  const handleCancelRun = () => {
+    runAbortRef.current?.abort();
+    runAbortRef.current = null;
+  };
 
   const insertToken = (token: string) => {
     const el = textareaRef.current;
@@ -150,18 +250,27 @@ export function SqlWorkbenchModal({
 
   const handleRun = async () => {
     if (!kbId || !sql.trim() || running) return;
+    runAbortRef.current?.abort();
+    const controller = new AbortController();
+    runAbortRef.current = controller;
     setRunning(true);
     setError(null);
     setNotice("");
     setExplainResult(null);
     setAssistResult(null);
     try {
-      const res = await runCustomSql({
-        knowledge_base_id: kbId,
-        sql: sql.trim(),
-        title: "SQL 工作台查询",
-      });
+      const res = await runCustomSql(
+        {
+          knowledge_base_id: kbId,
+          sql: sql.trim(),
+          title: "SQL 工作台查询",
+        },
+        { signal: controller.signal }
+      );
       setResult(res);
+      setChartOverride("auto");
+      setTableSearch("");
+      setSortCol(null);
       const preferTable = isDetailPreviewQuery(res.sql, res.columns.length);
       setViewMode(
         !preferTable && res.chart && res.chart.chart_type !== "table_only"
@@ -180,8 +289,15 @@ export function SqlWorkbenchModal({
       setHistory(nextHist);
       saveSqlHistory(userId, nextHist);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "SQL 执行失败");
+      if (err instanceof DOMException && err.name === "AbortError") {
+        setNotice("已取消 SQL 执行");
+      } else {
+        setError(err instanceof Error ? err.message : "SQL 执行失败");
+      }
     } finally {
+      if (runAbortRef.current === controller) {
+        runAbortRef.current = null;
+      }
       setRunning(false);
     }
   };
@@ -379,6 +495,16 @@ export function SqlWorkbenchModal({
                     {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5 fill-current" />}
                     运行 SQL (Ctrl+Enter)
                   </button>
+                  {running && (
+                    <button
+                      type="button"
+                      onClick={handleCancelRun}
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 font-medium text-rose-700 hover:bg-rose-100"
+                    >
+                      <Square className="h-3 w-3 fill-current" />
+                      取消
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={explaining || !sql.trim()}
@@ -671,72 +797,242 @@ export function SqlWorkbenchModal({
                 </div>
               ) : (
                 <div className="space-y-2.5">
-                  <div className="flex items-center gap-1.5 text-xs">
-                    {result.chart && result.chart.chart_type !== "table_only" && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-1.5">
+                      {((result.chart && result.chart.chart_type !== "table_only") ||
+                        availableModes.length > 1) && (
+                        <button
+                          type="button"
+                          onClick={() => setViewMode("chart")}
+                          className={`rounded-md px-2.5 py-1 font-medium ${
+                            viewMode === "chart"
+                              ? "bg-indigo-100 text-indigo-700"
+                              : "text-slate-600 hover:bg-slate-100"
+                          }`}
+                        >
+                          图表预览
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => setViewMode("chart")}
-                        className={`rounded-md px-2.5 py-1 font-medium ${
-                          viewMode === "chart"
+                        onClick={() => setViewMode("table")}
+                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium ${
+                          viewMode === "table"
                             ? "bg-indigo-100 text-indigo-700"
                             : "text-slate-600 hover:bg-slate-100"
                         }`}
                       >
-                        图表预览
+                        <Table2 className="h-3.5 w-3.5" />
+                        明细表 ({result.row_count})
                       </button>
+                    </div>
+                    {viewMode === "table" && (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => exportRowsToCsv(result.columns, sortedRows)}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                        >
+                          <Download className="h-3 w-3" />
+                          导出 CSV
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const labels: Record<string, string> = {};
+                            for (const c of result.columns) {
+                              labels[c] = formatBilingualLabel(c);
+                            }
+                            exportRowsToExcel(
+                              result.columns,
+                              sortedRows,
+                              "sql-workbench-export.xls",
+                              labels
+                            );
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50/50 px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-50"
+                        >
+                          <FileSpreadsheet className="h-3 w-3" />
+                          导出 Excel
+                        </button>
+                      </div>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => setViewMode("table")}
-                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium ${
-                        viewMode === "table"
-                          ? "bg-indigo-100 text-indigo-700"
-                          : "text-slate-600 hover:bg-slate-100"
-                      }`}
-                    >
-                      <Table2 className="h-3.5 w-3.5" />
-                      明细表 ({result.row_count})
-                    </button>
                   </div>
 
-                  {viewMode === "chart" && result.chart ? (
-                    <EChartsCanvas option={result.chart.option} title={result.chart.title} />
+                  {viewMode === "chart" ? (
+                    <div className="space-y-2">
+                      {availableModes.length > 1 && (
+                        <div className="flex flex-wrap items-center justify-end gap-1 text-[10px]">
+                          <span className="text-slate-400">图表视图：</span>
+                          {availableModes.map((modeKey) => (
+                            <button
+                              key={modeKey}
+                              type="button"
+                              onClick={() => setChartOverride(modeKey)}
+                              className={`rounded px-1.5 py-0.5 font-medium transition ${
+                                chartOverride === modeKey
+                                  ? "bg-indigo-100 text-indigo-700"
+                                  : "text-slate-500 hover:bg-slate-100"
+                              }`}
+                            >
+                              {CHART_MODE_LABELS[modeKey]}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {(() => {
+                        const overrideOption =
+                          chartOverride !== "auto" && result.rows.length > 1
+                            ? buildClientChartOption(
+                                result.rows,
+                                result.columns.length > 0
+                                  ? result.columns
+                                  : Object.keys(result.rows[0] || {}),
+                                result.chart?.title || "SQL 工作台查询",
+                                chartOverride
+                              )
+                            : null;
+                        const activeOption = overrideOption || result.chart?.option;
+                        if (!activeOption) {
+                          return (
+                            <div className="rounded-lg border border-dashed border-slate-200 py-8 text-center text-xs text-slate-400">
+                              当前查询结果暂不支持自动绘图，请切换上方图表类型或查看明细表
+                            </div>
+                          );
+                        }
+                        return (
+                          <EChartsCanvas
+                            option={activeOption}
+                            title={result.chart?.title || "SQL 工作台查询"}
+                            note={chartOverride === "auto" ? result.chart?.note : undefined}
+                          />
+                        );
+                      })()}
+                    </div>
                   ) : (
-                    <div className="overflow-auto rounded-lg border border-slate-200">
-                      <table className="min-w-full divide-y divide-slate-200 text-xs">
-                        <thead className="sticky top-0 bg-slate-50">
-                          <tr>
-                            {result.columns.map((col) => (
-                              <th
-                                key={col}
-                                className="whitespace-nowrap px-3 py-2 text-left font-semibold text-slate-700"
-                              >
-                                {col}
-                              </th>
-                            ))}
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100 bg-white">
-                          {result.rows.map((row, idx) => (
-                            <tr key={idx} className="hover:bg-slate-50/70">
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="relative min-w-[180px] max-w-xs flex-1">
+                          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                          <input
+                            type="text"
+                            value={tableSearch}
+                            onChange={(e) => setTableSearch(e.target.value)}
+                            placeholder="表内筛选关键词..."
+                            className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1 pl-8 pr-7 text-[11px] text-slate-700 outline-none focus:border-indigo-400 focus:bg-white"
+                          />
+                          {tableSearch && (
+                            <button
+                              type="button"
+                              onClick={() => setTableSearch("")}
+                              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                              aria-label="清空筛选"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          )}
+                        </div>
+                        {tableSearch.trim() ? (
+                          <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-medium text-indigo-700">
+                            命中 {sortedRows.length} / {result.rows.length} 行
+                          </span>
+                        ) : (
+                          <span className="text-[10px] text-slate-400">
+                            共 {result.rows.length} 行 · 点击表头排序
+                          </span>
+                        )}
+                      </div>
+                      <div className="overflow-auto rounded-lg border border-slate-200">
+                        <table className="min-w-full divide-y divide-slate-200 text-xs">
+                          <thead className="sticky top-0 bg-slate-50">
+                            <tr>
                               {result.columns.map((col) => {
-                                const val = row[col];
-                                const num = isNumericValue(val);
+                                const numericCol =
+                                  sortedRows.length > 0 && isNumericValue(sortedRows[0][col]);
+                                const { zh, raw } = splitBilingualLabel(col);
                                 return (
-                                  <td
+                                  <th
                                     key={col}
-                                    className={`whitespace-nowrap px-3 py-1.5 text-slate-700 ${
-                                      num ? "text-right font-mono tabular-nums" : "text-left"
+                                    onClick={() => toggleSort(col)}
+                                    className={`cursor-pointer select-none whitespace-nowrap px-3 py-2 font-semibold text-slate-700 hover:bg-slate-100 ${
+                                      numericCol ? "text-right" : "text-left"
                                     }`}
                                   >
-                                    {formatCellValue(val)}
-                                  </td>
+                                    <span className="inline-flex items-center gap-1">
+                                      {zh ? (
+                                        <span className="leading-tight">
+                                          <span className="block font-semibold text-slate-800">
+                                            {zh}
+                                          </span>
+                                          <span className="block font-mono text-[10px] font-normal text-slate-400">
+                                            {raw}
+                                          </span>
+                                        </span>
+                                      ) : (
+                                        raw
+                                      )}
+                                      <ArrowDownUp className="h-3 w-3 shrink-0 text-slate-400" />
+                                    </span>
+                                  </th>
                                 );
                               })}
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 bg-white">
+                            {sortedRows.map((row, idx) => (
+                              <tr key={idx} className="hover:bg-slate-50/70">
+                                {result.columns.map((col) => {
+                                  const val = row[col];
+                                  const num = isNumericValue(val);
+                                  return (
+                                    <td
+                                      key={col}
+                                      className={`whitespace-nowrap px-3 py-1.5 text-slate-700 ${
+                                        num ? "text-right font-mono tabular-nums" : "text-left"
+                                      }`}
+                                    >
+                                      {formatCellValue(val)}
+                                    </td>
+                                  );
+                                })}
+                              </tr>
+                            ))}
+                          </tbody>
+                          {tableSummary && (
+                            <tfoot className="border-t-2 border-slate-200 bg-slate-50 font-semibold text-slate-700">
+                              <tr>
+                                {result.columns.map((col, idx) => {
+                                  const stat = tableSummary[col];
+                                  if (idx === 0 && (!stat || stat.mode === "none")) {
+                                    return (
+                                      <td
+                                        key={col}
+                                        className="whitespace-nowrap px-3 py-1.5 text-left text-[11px] text-slate-500"
+                                      >
+                                        汇总（{sortedRows.length} 行）
+                                      </td>
+                                    );
+                                  }
+                                  if (!stat || stat.mode === "none") {
+                                    return <td key={col} className="px-3 py-1.5" />;
+                                  }
+                                  return (
+                                    <td
+                                      key={col}
+                                      className="whitespace-nowrap px-3 py-1.5 text-right font-mono text-[11px] tabular-nums"
+                                    >
+                                      <span className="mr-1 font-sans text-[10px] font-normal text-slate-400">
+                                        {stat.mode === "avg" ? "均值" : "合计"}
+                                      </span>
+                                      {formatCellValue(stat.value)}
+                                    </td>
+                                  );
+                                })}
+                              </tr>
+                            </tfoot>
+                          )}
+                        </table>
+                      </div>
                     </div>
                   )}
                 </div>

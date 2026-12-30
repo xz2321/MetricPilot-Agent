@@ -432,8 +432,10 @@ def test_detect_time_column_excludes_duration_days_and_sorts_numeric_periods():
     assert detect_time_column(cols, rows) is None
 
     spec = build_chart_spec(rows, cols, title="物料主数据")
-    assert spec.chart_type == "grouped_bar"
+    assert spec.chart_type == "dual_axis"
+    assert len(spec.echarts_option["yAxis"]) == 2
     assert spec.echarts_option["xAxis"]["name"] == "material_id · material_name · category"
+    assert "量纲差异较大" in spec.note
 
     raw_nums = ["10", "11", "12", "14", "3", "4", "9"]
     assert sorted(raw_nums, key=period_sort_key) == ["3", "4", "9", "10", "11", "12", "14"]

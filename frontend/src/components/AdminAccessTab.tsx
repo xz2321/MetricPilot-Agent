@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import {
   Building2,
+  CheckCircle2,
   EyeOff,
   Filter,
   Loader2,
@@ -9,6 +10,8 @@ import {
   Power,
   RefreshCw,
   Save,
+  ShieldCheck,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import {
@@ -18,6 +21,7 @@ import {
   deleteAdminPolicy,
   fetchAdminDepartments,
   fetchAdminPolicies,
+  fetchPolicySuggestions,
   previewAdminAccessPolicy,
   setAdminUserDepartments,
   updateAdminPolicy,
@@ -29,6 +33,7 @@ import type {
   KbAccessPolicyItem,
   KnowledgeBaseSummary,
   PolicyPreviewResponse,
+  SensitiveColumnSuggestion,
 } from "../types/api";
 
 interface AdminAccessTabProps {
@@ -44,6 +49,8 @@ const MASK_LABELS: Record<KbAccessPolicyItem["mask_strategy"], string> = {
   phone: "手机号 (138****1234)",
   email: "邮箱 (ab***@xx.com)",
   id_card: "身份证 (首4尾4)",
+  bank_card: "银行卡 (首4尾4)",
+  name: "姓名 (张*三)",
   redact: "完全隐藏 (***已脱敏***)",
   hash: "哈希摘要 (SHA256)",
 };
@@ -108,6 +115,104 @@ export function AdminAccessTab({
   const [polCol, setPolCol] = useState("");
   const [polValues, setPolValues] = useState("");
   const [polMask, setPolMask] = useState<KbAccessPolicyItem["mask_strategy"]>("phone");
+  const [scanKbId, setScanKbId] = useState(knowledgeBases[0]?.id || "");
+  const [scanning, setScanning] = useState(false);
+  const [suggestions, setSuggestions] = useState<SensitiveColumnSuggestion[] | null>(null);
+  const [batchProtecting, setBatchProtecting] = useState(false);
+
+  const handleScanSensitive = async () => {
+    const targetKbId = scanKbId || polKbId || knowledgeBases[0]?.id || "";
+    if (!targetKbId) {
+      onError("请先选择要扫描的知识库");
+      return;
+    }
+    setScanning(true);
+    onError(null);
+    try {
+      const res = await fetchPolicySuggestions(targetKbId);
+      setSuggestions(res.suggestions);
+      setScanKbId(targetKbId);
+      onNotice(
+        res.suggestions.length > 0
+          ? `扫描完成，发现 ${res.suggestions.length} 个疑似敏感字段`
+          : "扫描完成，未发现疑似敏感字段"
+      );
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "扫描敏感字段失败");
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const handleProtectSuggestion = async (s: SensitiveColumnSuggestion) => {
+    const targetKbId = scanKbId || polKbId || knowledgeBases[0]?.id || "";
+    if (!targetKbId) return;
+    const key = `protect-${s.table_name}.${s.column_name}`;
+    setBusyId(key);
+    onError(null);
+    try {
+      await createAdminPolicy({
+        knowledge_base_id: targetKbId,
+        name: `自动脱敏·${s.table_name}.${s.column_name}`,
+        target_type: "all_users",
+        target_id: "",
+        policy_type: "mask",
+        table_name: s.table_name,
+        column_name: s.column_name,
+        allowed_values: [],
+        mask_strategy: s.suggested_strategy,
+        is_enabled: true,
+      });
+      await loadAll();
+      setSuggestions((prev) =>
+        prev
+          ? prev.map((item) =>
+              item.table_name === s.table_name && item.column_name === s.column_name
+                ? { ...item, already_protected: true }
+                : item
+            )
+          : prev
+      );
+      onNotice(`已为 ${s.table_name}.${s.column_name} 启用脱敏保护`);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "启用脱敏失败");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleProtectAllSuggestions = async () => {
+    const targetKbId = scanKbId || polKbId || knowledgeBases[0]?.id || "";
+    const pending = (suggestions || []).filter((s) => !s.already_protected);
+    if (!targetKbId || pending.length === 0) return;
+    setBatchProtecting(true);
+    onError(null);
+    try {
+      for (const s of pending) {
+        await createAdminPolicy({
+          knowledge_base_id: targetKbId,
+          name: `自动脱敏·${s.table_name}.${s.column_name}`,
+          target_type: "all_users",
+          target_id: "",
+          policy_type: "mask",
+          table_name: s.table_name,
+          column_name: s.column_name,
+          allowed_values: [],
+          mask_strategy: s.suggested_strategy,
+          is_enabled: true,
+        });
+      }
+      await loadAll();
+      setSuggestions((prev) =>
+        prev ? prev.map((item) => ({ ...item, already_protected: true })) : prev
+      );
+      onNotice(`已批量为 ${pending.length} 个敏感字段启用脱敏保护`);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "批量启用脱敏失败");
+    } finally {
+      setBatchProtecting(false);
+    }
+  };
 
   const loadAll = async () => {
     setLoading(true);
@@ -475,15 +580,125 @@ export function AdminAccessTab({
             <Filter className="h-4 w-4 text-amber-600" />
             行级过滤（RLS）与敏感字段脱敏策略（{policies.length}）
           </div>
-          <button
-            type="button"
-            onClick={() => setShowPolForm((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            {showPolForm ? "收起表单" : "新增策略"}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {knowledgeBases.length > 0 && (
+              <div className="flex items-center gap-1.5">
+                <select
+                  value={scanKbId || polKbId || knowledgeBases[0]?.id || ""}
+                  onChange={(e) => setScanKbId(e.target.value)}
+                  className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs outline-none"
+                  aria-label="选择要扫描的知识库"
+                >
+                  {knowledgeBases.map((kb) => (
+                    <option key={kb.id} value={kb.id}>
+                      {kb.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={scanning}
+                  onClick={() => void handleScanSensitive()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                >
+                  {scanning ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                  一键扫描敏感字段
+                </button>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowPolForm((v) => !v)}
+              className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {showPolForm ? "收起表单" : "新增策略"}
+            </button>
+          </div>
         </div>
+
+        {suggestions && (
+          <div className="rounded-xl border border-rose-200 bg-rose-50/40 p-3 space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-semibold text-rose-900">
+                <ShieldCheck className="h-4 w-4 text-rose-600" />
+                敏感字段扫描结果（{suggestions.length}）
+              </div>
+              <div className="flex items-center gap-2">
+                {suggestions.some((s) => !s.already_protected) && (
+                  <button
+                    type="button"
+                    disabled={batchProtecting}
+                    onClick={() => void handleProtectAllSuggestions()}
+                    className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-rose-500 disabled:opacity-50"
+                  >
+                    {batchProtecting && <Loader2 className="h-3 w-3 animate-spin" />}
+                    全部启用保护
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSuggestions(null)}
+                  className="rounded-md px-2 py-1 text-[11px] text-slate-500 hover:bg-white/70"
+                >
+                  关闭
+                </button>
+              </div>
+            </div>
+            {suggestions.length === 0 ? (
+              <div className="text-[11px] text-slate-500">
+                未在当前知识库元数据中识别到明显的手机号、邮箱、身份证、银行卡、姓名或成本底价字段。
+              </div>
+            ) : (
+              <div className="max-h-60 space-y-1.5 overflow-y-auto pr-1">
+                {suggestions.map((s) => {
+                  const rowKey = `${s.table_name}.${s.column_name}`;
+                  return (
+                    <div
+                      key={rowKey}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-100 bg-white px-2.5 py-1.5"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                        <span className="font-mono font-semibold text-slate-800">{rowKey}</span>
+                        {s.description && (
+                          <span className="text-[11px] text-slate-500">({s.description})</span>
+                        )}
+                        <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">
+                          {s.reason}
+                        </span>
+                        <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
+                          推荐：{MASK_LABELS[s.suggested_strategy]}
+                        </span>
+                      </div>
+                      {s.already_protected ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
+                          <CheckCircle2 className="h-3 w-3" />
+                          已受保护
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busyId === `protect-${rowKey}` || batchProtecting}
+                          onClick={() => void handleProtectSuggestion(s)}
+                          className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                        >
+                          {busyId === `protect-${rowKey}` && (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          )}
+                          一键保护
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         {showPolForm && (
           <form

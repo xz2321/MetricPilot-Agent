@@ -26,6 +26,7 @@ from metric_pilot.security.auth import CurrentUser
 from metric_pilot.security.data_policy import (
     PolicyEnforcedQueryExecutor,
     apply_rls_to_sql,
+    detect_sensitive_columns,
     load_user_kb_policies,
 )
 from metric_pilot.security.sql_guard import validate_and_rewrite_sql, validate_identifier
@@ -50,7 +51,7 @@ class CreateAccessPolicyRequest(BaseModel):
     table_name: str = Field(default="", max_length=128)
     column_name: str = Field(..., min_length=1, max_length=128)
     allowed_values: list[str] = Field(default_factory=list)
-    mask_strategy: Literal["phone", "email", "id_card", "redact", "hash"] = "redact"
+    mask_strategy: Literal["phone", "email", "id_card", "bank_card", "name", "redact", "hash"] = "redact"
     is_enabled: bool = True
 
 
@@ -61,7 +62,7 @@ class UpdateAccessPolicyRequest(BaseModel):
     table_name: str | None = Field(default=None, max_length=128)
     column_name: str | None = Field(default=None, min_length=1, max_length=128)
     allowed_values: list[str] | None = None
-    mask_strategy: Literal["phone", "email", "id_card", "redact", "hash"] | None = None
+    mask_strategy: Literal["phone", "email", "id_card", "bank_card", "name", "redact", "hash"] | None = None
     is_enabled: bool | None = None
 
 
@@ -219,6 +220,35 @@ async def set_user_departments(
                 detail={"username": user.username, "department_ids": unique_ids},
             )
     return {"user_id": user_id, "department_ids": unique_ids}
+
+
+@admin_access_router.get("/policies/suggest")
+async def suggest_masking_policies(
+    admin: Annotated[CurrentUser, Depends(require_admin)],
+    db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
+    knowledge_base_id: str = Query(..., min_length=1, max_length=64),
+) -> dict[str, Any]:
+    """Scan a knowledge base catalog and suggest sensitive-column masking policies."""
+    del admin
+    async with db_manager.session() as session:
+        catalog = await MetadataRepository(session).get_knowledge_base_catalog(knowledge_base_id)
+        if catalog is None:
+            raise HTTPException(status_code=404, detail="关联的知识库不存在")
+        rows = (
+            await session.execute(
+                select(KbAccessPolicyModel).where(
+                    KbAccessPolicyModel.knowledge_base_id == knowledge_base_id,
+                    KbAccessPolicyModel.policy_type == "mask",
+                    KbAccessPolicyModel.is_enabled.is_(True),
+                )
+            )
+        ).scalars().all()
+    existing = [(r.table_name or "", r.column_name or "") for r in rows]
+    suggestions = detect_sensitive_columns(catalog, existing)
+    return {
+        "knowledge_base_id": knowledge_base_id,
+        "suggestions": suggestions,
+    }
 
 
 @admin_access_router.get("/policies")

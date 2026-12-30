@@ -189,9 +189,18 @@ export interface KbAccessPolicyItem {
   table_name: string;
   column_name: string;
   allowed_values: string[];
-  mask_strategy: "phone" | "email" | "id_card" | "redact" | "hash";
+  mask_strategy: "phone" | "email" | "id_card" | "bank_card" | "name" | "redact" | "hash";
   is_enabled: boolean;
   created_at: string;
+}
+
+export interface SensitiveColumnSuggestion {
+  table_name: string;
+  column_name: string;
+  description: string;
+  suggested_strategy: KbAccessPolicyItem["mask_strategy"];
+  reason: string;
+  already_protected: boolean;
 }
 
 export interface SsoProviderItem {

@@ -1,28 +1,18 @@
 """Saved reports CRUD, zero-LLM parallel SQL refresh, and multi-sheet XLSX export."""
 
 import asyncio
-import io
-import json
-import re
 import secrets
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Annotated, Any, Literal
-from urllib.parse import quote
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Response
-from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import HumanMessage, SystemMessage
-from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font, PatternFill
-from openpyxl.utils import get_column_letter
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 
 from metric_pilot.agents.analysis_agent import run_analysis_and_viz
 from metric_pilot.agents.report_agent import _extract_kpi_items
-from metric_pilot.agents.sql_agent import _extract_text, _parse_json_object
 from metric_pilot.analytics.diagnostics import (
     compute_diagnosis_diff,
     scan_deterministic_anomalies,
@@ -31,7 +21,27 @@ from metric_pilot.api.dependencies import (
     get_app_settings,
     get_current_user,
     get_db_manager,
-    get_fast_llm,
+)
+from metric_pilot.api.routers.report_exports import (
+    ReportExportRequest,
+    ReportExportSection,
+    _auto_fit_sheet,
+    _sanitize_sheet_title,
+    export_report_docx,
+    export_report_pptx,
+    export_report_xlsx,
+    report_exports_router,
+)
+from metric_pilot.api.routers.sql_workbench import (
+    AssistSqlRequest,
+    ExplainSqlRequest,
+    RunCustomSqlRequest,
+    _unescape_llm_text,
+    assist_custom_sql,
+    explain_custom_sql,
+    parse_explain_diagnostics,
+    run_custom_sql,
+    sql_workbench_router,
 )
 from metric_pilot.config.errors import (
     ExternalDbFriendlyError,
@@ -49,7 +59,6 @@ from metric_pilot.db.models import (
     TableMetaModel,
 )
 from metric_pilot.db.repositories import KnowledgeBaseScope, MetadataRepository, can_access_kb
-from metric_pilot.reports.exporters import build_report_docx, build_report_pptx
 from metric_pilot.reports.filters import apply_report_filters_to_sql, get_kb_filter_options
 from metric_pilot.security.admin_audit import record_admin_audit
 from metric_pilot.security.auth import CurrentUser
@@ -63,37 +72,28 @@ from metric_pilot.security.sql_guard import validate_and_rewrite_sql
 from metric_pilot.tools.time_tools import format_current_time_context
 
 reports_router = APIRouter(prefix="/api/reports", tags=["reports"])
+reports_router.include_router(sql_workbench_router)
+reports_router.include_router(report_exports_router)
 
-_INVALID_SHEET_CHARS = re.compile(r"[\[\]:*?/\\]")
-
-
-class ReportExportSection(BaseModel):
-    """Single card data payload included in an exported Excel workbook."""
-
-    id: str = ""
-    title: str
-    kind: str = "chart"
-    sql: str = ""
-    columns: list[str] = Field(default_factory=list)
-    rows: list[dict[str, Any]] = Field(default_factory=list)
-    kpis: list[dict[str, Any]] = Field(default_factory=list)
-
-
-class ReportExportRequest(BaseModel):
-    """Report payload sent by the frontend for multi-sheet XLSX export."""
-
-    title: str = "MetricPilot 分析报表"
-    subtitle: str = ""
-    scope_note: str = ""
-    kb_name: str = ""
-    generated_at: str = ""
-    executive_summary: str = ""
-    key_findings: list[str] = Field(default_factory=list)
-    recommendations: list[str] = Field(default_factory=list)
-    hypotheses: list[dict[str, Any]] = Field(default_factory=list)
-    action_items: list[dict[str, Any]] = Field(default_factory=list)
-    sections: list[ReportExportSection] = Field(default_factory=list)
-    chart_images: dict[str, str] = Field(default_factory=dict)
+__all__ = [
+    "AssistSqlRequest",
+    "ExplainSqlRequest",
+    "ReportExportRequest",
+    "ReportExportSection",
+    "RunCustomSqlRequest",
+    "_auto_fit_sheet",
+    "_sanitize_sheet_title",
+    "_unescape_llm_text",
+    "assist_custom_sql",
+    "explain_custom_sql",
+    "export_report_docx",
+    "export_report_pptx",
+    "export_report_xlsx",
+    "parse_explain_diagnostics",
+    "refresh_saved_report_sections",
+    "reports_router",
+    "run_custom_sql",
+]
 
 
 class PinCardRequest(BaseModel):
@@ -116,17 +116,6 @@ class UpdateReportSectionsRequest(BaseModel):
 
     sections: list[dict[str, Any]] = Field(..., min_length=1)
     title: str | None = Field(default=None, max_length=256)
-
-
-class RunCustomSqlRequest(BaseModel):
-    """Inline analyst SQL tweak request with mandatory read-only guardrails & RLS."""
-
-    knowledge_base_id: str = Field(..., min_length=1, max_length=64)
-    sql: str = Field(..., min_length=1, max_length=20000)
-    title: str = Field(default="自定义 SQL 查询", max_length=200)
-    kind: str = Field(default="chart", max_length=32)
-    saved_report_id: str | None = Field(default=None, max_length=64)
-    section_id: str | None = Field(default=None, max_length=64)
 
 
 class SaveReportRequest(BaseModel):
@@ -294,6 +283,7 @@ async def refresh_saved_report_sections(
                     "chart_type": chart_spec["chart_type"],
                     "title": card_title,
                     "option": chart_spec.get("echarts_option") or {},
+                    **({"note": chart_spec["note"]} if chart_spec.get("note") else {}),
                 }
             else:
                 updated.pop("chart", None)
@@ -813,443 +803,6 @@ async def pin_card_to_report(
         return _serialize_detail(target_row)
 
 
-class ExplainSqlRequest(BaseModel):
-    """Request payload for read-only SQL EXPLAIN plan inspection."""
-
-    knowledge_base_id: str = Field(..., min_length=1, max_length=64)
-    sql: str = Field(..., min_length=1, max_length=20000)
-
-
-class AssistSqlRequest(BaseModel):
-    """Request payload for AI SQL explanation or optimization."""
-
-    knowledge_base_id: str = Field(..., min_length=1, max_length=64)
-    sql: str = Field(..., min_length=1, max_length=20000)
-    action: Literal["explain", "optimize"] = "explain"
-
-
-def parse_explain_diagnostics(dialect: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Extract seq-scan warnings, estimated rows/cost, and readable plan lines from EXPLAIN."""
-    plan_lines: list[str] = []
-    has_seq_scan = False
-    estimated_rows: int | None = None
-    estimated_cost: float | None = None
-    warnings: list[str] = []
-
-    if dialect == "postgres" and rows:
-        first_val = next(iter(rows[0].values()), None)
-        parsed_json: Any = None
-        if isinstance(first_val, (list, dict)):
-            parsed_json = first_val
-        elif isinstance(first_val, str) and first_val.strip().startswith(("[", "{")):
-            try:
-                parsed_json = json.loads(first_val)
-            except Exception:
-                parsed_json = None
-
-        if isinstance(parsed_json, list) and parsed_json and isinstance(parsed_json[0], dict):
-            root_plan = parsed_json[0].get("Plan")
-            if isinstance(root_plan, dict):
-                estimated_rows = int(root_plan.get("Plan Rows") or 0)
-                estimated_cost = round(float(root_plan.get("Total Cost") or 0.0), 2)
-
-                def _walk(node: dict[str, Any], depth: int = 0) -> None:
-                    nonlocal has_seq_scan
-                    ntype = str(node.get("Node Type") or "")
-                    rel = str(node.get("Relation Name") or "")
-                    rows_est = node.get("Plan Rows")
-                    cost_est = node.get("Total Cost")
-                    indent = "  " * depth
-                    label = f"{indent}{ntype}"
-                    if rel:
-                        label += f" on {rel}"
-                    if rows_est is not None or cost_est is not None:
-                        label += f" (rows={rows_est}, cost={cost_est})"
-                    plan_lines.append(label)
-                    if "Seq Scan" in ntype:
-                        has_seq_scan = True
-                        if rel and int(rows_est or 0) >= 1000:
-                            warnings.append(
-                                f"表 {rel} 触发全表扫描（Seq Scan，预估 {rows_est} 行），建议添加时间或索引列过滤条件。"
-                            )
-                    for child in node.get("Plans") or []:
-                        if isinstance(child, dict):
-                            _walk(child, depth + 1)
-
-                _walk(root_plan)
-        else:
-            for r in rows:
-                line = " | ".join(str(v) for v in r.values() if v is not None)
-                plan_lines.append(line)
-                if "Seq Scan" in line:
-                    has_seq_scan = True
-    else:
-        for r in rows:
-            line = " | ".join(f"{k}: {v}" for k, v in r.items() if v is not None)
-            plan_lines.append(line)
-            if str(r.get("type") or "").upper() == "ALL" or "FULL" in line.upper():
-                has_seq_scan = True
-            if estimated_rows is None and isinstance(r.get("rows"), (int, float)):
-                estimated_rows = int(r["rows"])
-
-    if has_seq_scan and not warnings:
-        warnings.append("检测到全表扫描（Seq Scan / ALL），大表查询建议补充索引过滤或聚合条件。")
-    if estimated_rows is not None and estimated_rows >= 50000:
-        warnings.append(f"预估扫描/输出行数较高（约 {estimated_rows:,} 行），建议增加 LIMIT 或时间窗口。")
-    if not warnings:
-        warnings.append("执行计划健康，未发现明显性能风险。")
-
-    return {
-        "has_seq_scan": has_seq_scan,
-        "estimated_rows": estimated_rows,
-        "estimated_cost": estimated_cost,
-        "warnings": warnings,
-        "plan_lines": plan_lines[:60],
-    }
-
-
-@reports_router.post("/explain-sql")
-async def explain_custom_sql(
-    body: ExplainSqlRequest,
-    db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
-    settings: Annotated[Settings, Depends(get_app_settings)],
-    current_user: Annotated[CurrentUser, Depends(get_current_user)],
-) -> dict[str, Any]:
-    """Run read-only EXPLAIN diagnostics for a validated SQL query in SQL Workbench."""
-    started = time.perf_counter()
-    async with db_manager.session() as session:
-        repo = MetadataRepository(session)
-        scope = await repo.get_knowledge_base_scope(body.knowledge_base_id)
-        if scope is None:
-            raise HTTPException(status_code=404, detail="关联的知识库不存在")
-        if not can_access_kb(
-            scope,
-            current_user.id,
-            current_user.is_admin,
-            user_department_ids=current_user.department_ids,
-        ):
-            raise HTTPException(status_code=403, detail="无权访问该私有知识库")
-        rls_rules, mask_rules = await load_user_kb_policies(
-            session,
-            body.knowledge_base_id,
-            user_id=current_user.id,
-            is_admin=current_user.is_admin,
-            user_department_ids=current_user.department_ids,
-        )
-
-    dialect: str = (
-        scope.dialect
-        if scope.dialect in {"mysql", "starrocks", "doris", "clickhouse", "mssql"}
-        else "postgres"
-    )
-    if dialect == "mssql":
-        raise HTTPException(status_code=400, detail="当前 SQL Server 连接器暂不支持 EXPLAIN 体检")
-
-    try:
-        validated = validate_and_rewrite_sql(
-            body.sql,
-            dialect=dialect,  # type: ignore[arg-type]
-            allowed_tables=set(scope.allowed_tables),
-            allowed_schema=scope.schema_name,
-            max_rows=settings.sql_max_rows,
-        )
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"SQL 安全校验未通过：{exc}") from exc
-
-    sql_to_explain = validated.sql
-    if rls_rules:
-        policy_exec = PolicyEnforcedQueryExecutor(
-            None,  # type: ignore[arg-type]
-            dialect=dialect,
-            rls_rules=rls_rules,
-            mask_rules=mask_rules,
-        )
-        try:
-            sql_to_explain = policy_exec.rewrite_sql(sql_to_explain)
-        except Exception:
-            pass
-
-    explain_sql = (
-        f"EXPLAIN (FORMAT JSON) {sql_to_explain}"
-        if dialect == "postgres"
-        else f"EXPLAIN {sql_to_explain}"
-    )
-
-    try:
-        async with db_manager.session() as dw_session:
-            executor: Any = resolve_query_executor(scope, dw_session, settings)
-            exec_res = await executor.execute(explain_sql, effective_limit=100, check_truncation=False)
-    except ExternalDbFriendlyError as exc:
-        raise HTTPException(status_code=400, detail=exc.user_message) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"EXPLAIN 执行失败：{exc}") from exc
-
-    diag = parse_explain_diagnostics(dialect, list(exec_res.get("rows") or []))
-    return {
-        "sql": validated.sql,
-        "dialect": dialect,
-        "elapsed_ms": max(1, int((time.perf_counter() - started) * 1000)),
-        **diag,
-    }
-
-
-def _unescape_llm_text(text: str) -> str:
-    """Convert double-escaped literal newlines/tabs from LLM JSON strings into real whitespace."""
-    if not text:
-        return ""
-    cleaned = text.replace("\r\n", "\n")
-    cleaned = cleaned.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\t", "  ")
-    return cleaned.strip()
-
-
-@reports_router.post("/assist-sql")
-async def assist_custom_sql(
-    body: AssistSqlRequest,
-    db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
-    fast_llm: Annotated[BaseChatModel, Depends(get_fast_llm)],
-    current_user: Annotated[CurrentUser, Depends(get_current_user)],
-) -> dict[str, Any]:
-    """Use fast LLM to explain or optimize a read-only SQL query inside SQL Workbench."""
-    async with db_manager.session() as session:
-        repo = MetadataRepository(session)
-        scope = await repo.get_knowledge_base_scope(body.knowledge_base_id)
-        if scope is None:
-            raise HTTPException(status_code=404, detail="关联的知识库不存在")
-        if not can_access_kb(
-            scope,
-            current_user.id,
-            current_user.is_admin,
-            user_department_ids=current_user.department_ids,
-        ):
-            raise HTTPException(status_code=403, detail="无权访问该私有知识库")
-        catalog = await repo.get_knowledge_base_catalog(body.knowledge_base_id)
-
-    tables_brief = [
-        f"{t['name']}({', '.join(c['name'] for c in (t.get('columns') or [])[:12])})"
-        for t in (catalog or {}).get("tables", [])[:10]
-    ]
-    action_label = "逐段用通俗中文解释查询逻辑与指标口径" if body.action == "explain" else "检查性能隐患、边界风险（如除零、NULL、笛卡尔积、缺 LIMIT）并给出优化后 SQL"
-    sys_prompt = (
-        "你是 MetricPilot 的资深 SQL 分析师副驾驶。"
-        "请严格输出 JSON 对象："
-        '{"explanation": "中文解释", "tips": ["建议1", "建议2"], "suggested_sql": "仅优化模式给出只读 SELECT/WITH SQL，否则为空字符串"}。'
-    )
-    user_prompt = (
-        f"任务：{action_label}\n"
-        f"方言：{scope.dialect}\n"
-        f"相关表结构：{'; '.join(tables_brief)}\n"
-        f"待处理 SQL：\n{body.sql.strip()}"
-    )
-    try:
-        resp = await fast_llm.ainvoke(
-            [SystemMessage(content=sys_prompt), HumanMessage(content=user_prompt)]
-        )
-        raw_text = _extract_text(resp)
-        try:
-            parsed = _parse_json_object(raw_text) or {}
-        except Exception:
-            parsed = {}
-        tips = parsed.get("tips") if isinstance(parsed.get("tips"), list) else []
-        suggested = _unescape_llm_text(str(parsed.get("suggested_sql") or ""))
-        explanation = _unescape_llm_text(str(parsed.get("explanation") or raw_text))
-        return {
-            "action": body.action,
-            "explanation": explanation or "已完成 SQL 分析。",
-            "tips": [_unescape_llm_text(str(t)) for t in tips if str(t).strip()][:6],
-            "suggested_sql": suggested if body.action == "optimize" else "",
-        }
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"AI SQL 副驾驶调用失败：{exc}") from exc
-
-
-@reports_router.post("/run-sql")
-async def run_custom_sql(
-    body: RunCustomSqlRequest,
-    db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
-    settings: Annotated[Settings, Depends(get_app_settings)],
-    current_user: Annotated[CurrentUser, Depends(get_current_user)],
-) -> dict[str, Any]:
-    """Execute an analyst-tweaked read-only SQL query with AST guardrails, RLS, and masking."""
-    started = time.perf_counter()
-    async with db_manager.session() as session:
-        repo = MetadataRepository(session)
-        scope = await repo.get_knowledge_base_scope(body.knowledge_base_id)
-        if scope is None:
-            raise HTTPException(status_code=404, detail="关联的知识库不存在")
-        if not can_access_kb(
-            scope,
-            current_user.id,
-            current_user.is_admin,
-            user_department_ids=current_user.department_ids,
-        ):
-            raise HTTPException(status_code=403, detail="无权访问该私有知识库")
-        rls_rules, mask_rules = await load_user_kb_policies(
-            session,
-            body.knowledge_base_id,
-            user_id=current_user.id,
-            is_admin=current_user.is_admin,
-            user_department_ids=current_user.department_ids,
-        )
-
-    dialect: str = (
-        scope.dialect
-        if scope.dialect in {"mysql", "starrocks", "doris", "clickhouse", "mssql"}
-        else "postgres"
-    )
-    try:
-        validated = validate_and_rewrite_sql(
-            body.sql,
-            dialect=dialect,  # type: ignore[arg-type]
-            allowed_tables=set(scope.allowed_tables),
-            allowed_schema=scope.schema_name,
-            max_rows=settings.sql_max_rows,
-        )
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"SQL 安全校验未通过：{exc}") from exc
-
-    try:
-        async with db_manager.session() as dw_session:
-            executor: Any = resolve_query_executor(scope, dw_session, settings)
-            if rls_rules or mask_rules:
-                executor = PolicyEnforcedQueryExecutor(
-                    executor,
-                    dialect=dialect,
-                    rls_rules=rls_rules,
-                    mask_rules=mask_rules,
-                )
-            exec_res = await executor.execute(
-                validated.sql,
-                effective_limit=validated.effective_limit,
-                check_truncation=validated.check_truncation,
-            )
-    except ExternalDbFriendlyError as exc:
-        raise HTTPException(status_code=400, detail=exc.user_message) from exc
-    except Exception as exc:
-        if is_external_db_connection_error(exc):
-            raise HTTPException(
-                status_code=400,
-                detail=format_external_db_error(exc, dialect=dialect, operation="执行自定义 SQL"),
-            ) from exc
-        raise HTTPException(status_code=400, detail=f"SQL 执行失败：{exc}") from exc
-
-    cols = list(exec_res.get("columns") or [])
-    rows = list(exec_res.get("rows") or [])
-    row_count = int(exec_res.get("row_count", len(rows)))
-    truncated = bool(exec_res.get("truncated", False))
-    kpis: list[dict[str, Any]] = []
-    chart_payload: dict[str, Any] | None = None
-    card_title = body.title.strip() or "自定义 SQL 查询"
-
-    if body.kind == "kpi":
-        kpis = _extract_kpi_items(cols, rows)
-    elif rows:
-        viz = run_analysis_and_viz(
-            card_title,
-            [{**exec_res, "sub_query": card_title}],
-            stream_writer=None,
-        )
-        chart_spec = viz.get("chart_spec") or {}
-        if chart_spec.get("chart_type") and chart_spec.get("chart_type") != "table_only":
-            chart_payload = {
-                "chart_type": chart_spec["chart_type"],
-                "title": card_title,
-                "option": chart_spec.get("echarts_option") or {},
-            }
-
-    persisted = False
-    if body.saved_report_id and body.section_id:
-        async with db_manager.session() as session:
-            async with session.begin():
-                report_row = await session.get(SavedReportModel, body.saved_report_id)
-                if report_row is not None and (
-                    report_row.owner_id in (None, current_user.id) or current_user.is_admin
-                ):
-                    payload = dict(report_row.report_json or {})
-                    new_secs: list[dict[str, Any]] = []
-                    updated_flag = False
-                    for sec in payload.get("sections") or []:
-                        s_copy = dict(sec)
-                        if s_copy.get("id") == body.section_id:
-                            s_copy["status"] = "done"
-                            s_copy.pop("error", None)
-                            s_copy["sql"] = validated.sql
-                            s_copy["base_sql"] = validated.sql
-                            s_copy["columns"] = cols
-                            s_copy["rows"] = rows[:200]
-                            s_copy["row_count"] = row_count
-                            s_copy["truncated"] = truncated
-                            if kpis:
-                                s_copy["kpis"] = kpis
-                            if chart_payload:
-                                s_copy["chart"] = chart_payload
-                            else:
-                                s_copy.pop("chart", None)
-                            updated_flag = True
-                        new_secs.append(s_copy)
-                    if updated_flag:
-                        payload["sections"] = new_secs
-                        now = datetime.now(timezone.utc)
-                        payload["last_refreshed_at"] = now.isoformat()
-                        report_row.report_json = payload
-                        report_row.last_refreshed_at = now
-                        persisted = True
-
-    elapsed_ms = max(1, int((time.perf_counter() - started) * 1000))
-    return {
-        "sql": validated.sql,
-        "columns": cols,
-        "rows": rows[:200],
-        "row_count": row_count,
-        "truncated": truncated,
-        "chart": chart_payload,
-        "kpis": kpis,
-        "elapsed_ms": elapsed_ms,
-        "persisted": persisted,
-    }
-
-
-@reports_router.post("/export-docx")
-async def export_report_docx(
-    body: ReportExportRequest,
-    current_user: Annotated[CurrentUser, Depends(get_current_user)],
-) -> Response:
-    """Export a report with embedded chart PNG snapshots into a Word (.docx) briefing."""
-    del current_user
-    content = build_report_docx(body)
-    safe_name = re.sub(r"[^\w\-\u4e00-\u9fff]+", "_", body.title).strip("_") or "metricpilot-report"
-    encoded_name = quote(f"{safe_name}.docx")
-    return Response(
-        content=content,
-        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        headers={
-            "Content-Disposition": (
-                f'attachment; filename="metricpilot-report.docx"; filename*=UTF-8\'\'{encoded_name}'
-            )
-        },
-    )
-
-
-@reports_router.post("/export-pptx")
-async def export_report_pptx(
-    body: ReportExportRequest,
-    current_user: Annotated[CurrentUser, Depends(get_current_user)],
-) -> Response:
-    """Export a report with embedded chart PNG snapshots into a 16:9 PowerPoint (.pptx) deck."""
-    del current_user
-    content = build_report_pptx(body)
-    safe_name = re.sub(r"[^\w\-\u4e00-\u9fff]+", "_", body.title).strip("_") or "metricpilot-report"
-    encoded_name = quote(f"{safe_name}.pptx")
-    return Response(
-        content=content,
-        media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        headers={
-            "Content-Disposition": (
-                f'attachment; filename="metricpilot-report.pptx"; filename*=UTF-8\'\'{encoded_name}'
-            )
-        },
-    )
-
-
 @reports_router.patch("/{report_id}/sections", response_model=SavedReportDetail)
 async def update_report_sections(
     report_id: str,
@@ -1379,136 +932,3 @@ async def refresh_saved_report(
             row.last_refreshed_at = now
         await session.refresh(row)
         return _serialize_detail(row, refresh_elapsed_ms=elapsed_ms)
-
-
-def _sanitize_sheet_title(raw: str, used: set[str]) -> str:
-    clean = _INVALID_SHEET_CHARS.sub("_", (raw or "").strip()) or "Sheet"
-    base = clean[:27]
-    candidate = clean[:31]
-    counter = 2
-    while candidate in used:
-        suffix = f"_{counter}"
-        candidate = f"{base[: 31 - len(suffix)]}{suffix}"
-        counter += 1
-    used.add(candidate)
-    return candidate
-
-
-def _auto_fit_sheet(ws: Any, max_col: int) -> None:
-    for col_idx in range(1, max_col + 1):
-        max_len = 10
-        for row in ws.iter_rows(min_col=col_idx, max_col=col_idx):
-            cell_val = str(row[0].value or "")
-            # Count CJK characters as wider glyphs for readable column width
-            weighted = sum(2 if ord(ch) > 127 else 1 for ch in cell_val)
-            if weighted > max_len:
-                max_len = weighted
-        ws.column_dimensions[get_column_letter(col_idx)].width = min(max_len + 4, 48)
-
-
-@reports_router.post("/export-xlsx")
-async def export_report_xlsx(
-    body: ReportExportRequest,
-    current_user: Annotated[CurrentUser, Depends(get_current_user)],
-) -> Response:
-    """Export a generated multi-card report into a styled multi-sheet Excel workbook."""
-    del current_user
-    wb = Workbook()
-    used_titles: set[str] = set()
-
-    header_font = Font(bold=True, color="1E1B4B")
-    header_fill = PatternFill(start_color="E0E7FF", end_color="E0E7FF", fill_type="solid")
-    title_font = Font(bold=True, size=14, color="0F172A")
-    label_font = Font(bold=True, color="334155")
-
-    summary_ws = wb.active
-    assert summary_ws is not None
-    summary_ws.title = _sanitize_sheet_title("报表摘要", used_titles)
-    summary_ws.append([body.title])
-    summary_ws["A1"].font = title_font
-
-    meta_rows = [
-        ("副标题", body.subtitle),
-        ("知识库", body.kb_name),
-        ("统计口径", body.scope_note),
-        ("生成时间", body.generated_at),
-        ("管理层综述", body.executive_summary),
-    ]
-    for label, val in meta_rows:
-        if val:
-            r_idx = summary_ws.max_row + 1
-            summary_ws.cell(row=r_idx, column=1, value=label).font = label_font
-            cell = summary_ws.cell(row=r_idx, column=2, value=val)
-            cell.alignment = Alignment(wrap_text=True, vertical="top")
-
-    if body.key_findings:
-        summary_ws.append([])
-        r_idx = summary_ws.max_row + 1
-        summary_ws.cell(row=r_idx, column=1, value="关键发现").font = header_font
-        summary_ws.cell(row=r_idx, column=1).fill = header_fill
-        summary_ws.cell(row=r_idx, column=2, value="详情").font = header_font
-        summary_ws.cell(row=r_idx, column=2).fill = header_fill
-        for idx, finding in enumerate(body.key_findings, start=1):
-            summary_ws.append([f"{idx}", finding])
-
-    if body.hypotheses:
-        summary_ws.append([])
-        r_idx = summary_ws.max_row + 1
-        summary_ws.cell(row=r_idx, column=1, value="自主假设验证").font = header_font
-        summary_ws.cell(row=r_idx, column=1).fill = header_fill
-        summary_ws.cell(row=r_idx, column=2, value="裁定与证据").font = header_font
-        summary_ws.cell(row=r_idx, column=2).fill = header_fill
-        for h in body.hypotheses:
-            verdict = str(h.get("verdict") or "")
-            summary_ws.append(
-                [
-                    f"[{verdict}] {h.get('hypothesis', '')}",
-                    str(h.get("evidence_summary") or ""),
-                ]
-            )
-
-    if body.recommendations:
-        summary_ws.append([])
-        r_idx = summary_ws.max_row + 1
-        summary_ws.cell(row=r_idx, column=1, value="行动建议").font = header_font
-        summary_ws.cell(row=r_idx, column=1).fill = header_fill
-        summary_ws.cell(row=r_idx, column=2, value="内容").font = header_font
-        summary_ws.cell(row=r_idx, column=2).fill = header_fill
-        for idx, rec in enumerate(body.recommendations, start=1):
-            summary_ws.append([f"{idx}", rec])
-
-    _auto_fit_sheet(summary_ws, 2)
-
-    for sec in body.sections:
-        if not sec.rows and not sec.kpis:
-            continue
-        ws = wb.create_sheet(title=_sanitize_sheet_title(sec.title, used_titles))
-        cols = list(sec.columns) or (list(sec.rows[0].keys()) if sec.rows else [])
-        if cols:
-            ws.append(cols)
-            for c_idx in range(1, len(cols) + 1):
-                cell = ws.cell(row=1, column=c_idx)
-                cell.font = header_font
-                cell.fill = header_fill
-            for row in sec.rows[:5000]:
-                ws.append([row.get(col) for col in cols])
-            if sec.sql:
-                ws.append([])
-                ws.append(["SQL 口径", sec.sql])
-            _auto_fit_sheet(ws, len(cols))
-
-    buf = io.BytesIO()
-    wb.save(buf)
-    buf.seek(0)
-
-    safe_name = re.sub(r"[^\w\-\u4e00-\u9fff]+", "_", body.title).strip("_") or "metricpilot-report"
-    encoded_name = quote(f"{safe_name}.xlsx")
-    return Response(
-        content=buf.getvalue(),
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={
-            "Content-Disposition": (
-                f'attachment; filename="metricpilot-report.xlsx"; filename*=UTF-8\'\'{encoded_name}'
-            )
-        },
-    )
