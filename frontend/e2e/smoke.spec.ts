@@ -488,6 +488,91 @@ async function installApiMocks(page: Page) {
         },
       });
     }
+    if (path === "/api/reports/run-sql") {
+      const matRows = [
+        { material_name: "主控芯片 A1", safety_stock: 2500, unit_cost: 120.0, lead_time_days: 14 },
+        { material_name: "电池模组 B2", safety_stock: 1800, unit_cost: 85.5, lead_time_days: 10 },
+        { material_name: "精密中框 C3", safety_stock: 900, unit_cost: 52.0, lead_time_days: 7 },
+      ];
+      return route.fulfill({
+        json: {
+          sql: "SELECT material_name, safety_stock, unit_cost, lead_time_days FROM dim_materials",
+          columns: ["material_name", "safety_stock", "unit_cost", "lead_time_days"],
+          rows: matRows,
+          row_count: 3,
+          truncated: false,
+          elapsed_ms: 18,
+          persisted: false,
+          chart: {
+            chart_type: "dual_axis",
+            title: "SQL 工作台查询",
+            note: "检测到指标量纲差异较大，已自动启用左右双 Y 轴展示",
+            option: {
+              title: { text: "SQL 工作台查询", left: "left" },
+              tooltip: { trigger: "axis" },
+              legend: { data: ["safety_stock", "unit_cost"], top: "bottom" },
+              xAxis: {
+                type: "category",
+                name: "material_name",
+                data: matRows.map((r) => r.material_name),
+              },
+              yAxis: [
+                { type: "value", name: "safety_stock" },
+                { type: "value", name: "unit_cost" },
+              ],
+              series: [
+                { name: "safety_stock", type: "bar", yAxisIndex: 0, data: [2500, 1800, 900] },
+                { name: "unit_cost", type: "line", yAxisIndex: 1, data: [120, 85.5, 52] },
+              ],
+            },
+          },
+        },
+      });
+    }
+    if (path === "/api/admin/policies/suggest") {
+      return route.fulfill({
+        json: {
+          knowledge_base_id: "retail_demo",
+          suggestions: [
+            {
+              table_name: "dim_customers",
+              column_name: "phone",
+              description: "客户手机号",
+              suggested_strategy: "phone",
+              reason: "疑似手机号/联系电话",
+              already_protected: false,
+            },
+            {
+              table_name: "dim_materials",
+              column_name: "unit_cost",
+              description: "单位成本",
+              suggested_strategy: "redact",
+              reason: "疑似敏感业务/隐私字段",
+              already_protected: true,
+            },
+          ],
+        },
+      });
+    }
+    if (path === "/api/admin/policies" && route.request().method() === "POST") {
+      return route.fulfill({
+        status: 201,
+        json: {
+          id: "pol_e2e_1",
+          knowledge_base_id: "retail_demo",
+          name: "自动脱敏·dim_customers.phone",
+          target_type: "all_users",
+          target_id: "",
+          policy_type: "mask",
+          table_name: "dim_customers",
+          column_name: "phone",
+          allowed_values: [],
+          mask_strategy: "phone",
+          is_enabled: true,
+          created_at: "2026-12-30T10:00:00Z",
+        },
+      });
+    }
     return route.fulfill({ json: {} });
   });
 }
@@ -618,6 +703,63 @@ test.describe("MetricPilot E2E smoke tests", () => {
     await expect(page.getByRole("button", { name: /上传评测集/ })).toBeVisible();
     await expect(page.getByText("模型与版本评测对比（通过率 / 忠实度 / 平均耗时）")).toBeVisible();
     await expect(page.getByRole("cell", { name: "retail_benchmark_v1.json" })).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+
+  test("SQL Workbench runs query, switches chart mode, toggles series pills, and filters/exports detail table", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    await installApiMocks(page);
+
+    await page.addInitScript(() => {
+      window.localStorage.setItem("metricpilot.auth_token", "mock-jwt-token");
+    });
+    await page.goto("/");
+    await page.getByRole("button", { name: "SQL 工作台" }).click();
+    await page.getByRole("button", { name: /运行 SQL/ }).click();
+
+    await expect(page.getByText("横轴：物料名称 (material_name)")).toBeVisible();
+    await expect(page.getByText("检测到指标量纲差异较大，已自动启用左右双 Y 轴展示")).toBeVisible();
+
+    const safetyPill = page.getByRole("button", { name: "安全库存 (safety_stock)" });
+    await expect(safetyPill).toBeVisible();
+    await expect(page.getByRole("button", { name: "单位成本 (unit_cost)" })).toBeVisible();
+    await safetyPill.click();
+    await expect(page.getByRole("button", { name: "显示全部" })).toBeVisible();
+    await page.getByRole("button", { name: "显示全部" }).click();
+
+    await page.getByRole("button", { name: "柱状", exact: true }).click();
+    await expect(page.locator("canvas").first()).toBeVisible();
+
+    await page.getByRole("button", { name: "明细表 (3)" }).click();
+    await expect(page.getByRole("button", { name: "导出 CSV" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "导出 Excel" })).toBeVisible();
+    await expect(page.getByText("汇总（3 行）")).toBeVisible();
+
+    await page.getByPlaceholder("表内筛选关键词...").fill("主控");
+    await expect(page.getByText("命中 1 / 3 行")).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+
+  test("Admin Console Access tab scans sensitive columns and protects one click", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    await installApiMocks(page);
+
+    await page.addInitScript(() => {
+      window.localStorage.setItem("metricpilot.auth_token", "mock-jwt-token");
+    });
+    await page.goto("/");
+    await page.getByRole("button", { name: "后台" }).click();
+    await page.getByRole("button", { name: /部门与安全/ }).click();
+
+    await page.getByRole("button", { name: "一键扫描敏感字段" }).click();
+    await expect(page.getByText("敏感字段扫描结果（2）")).toBeVisible();
+    await expect(page.getByText("dim_customers.phone")).toBeVisible();
+    await expect(page.getByText("已受保护")).toHaveCount(1);
+
+    await page.getByRole("button", { name: "一键保护" }).click();
+    await expect(page.getByText("已受保护")).toHaveCount(2);
     expect(errors).toEqual([]);
   });
 });

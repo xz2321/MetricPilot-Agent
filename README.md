@@ -23,7 +23,7 @@ MetricPilot-Agent 是一套从零构建的企业级智能数据分析与问数�
 - **我的常用报表与秒级零模型刷新**：支持将任意已生成的分析报表或「自主体检档案」收藏至侧边栏「我的常用报表」持久化保存；点击「刷新数据」直接跳过大模型与向量检索，经 `sqlglot` 二次安全校验后并发重跑全部卡片 SQL 并重算 KPI、ECharts 配置与**复查对比（本次 vs 上次刷新 KPI 涨跌及新增/消除异动）**，**0 次 LLM 调用**、实测 `0.07s ~ 0.63s` 完成全量刷新；ChatBI 问答与报表卡片共享前端零请求 11 种视图一键切换（自动 / 柱状 / 条形 / 折线 / 环形 / 漏斗 / 帕累托 / 堆叠 / 热力 / 散点 / 瀑布）。
 - **自动时间感知与内置时间工具**：每次对话自动向编排节点与 SQL Agent 注入当前系统日期/时间/星期，并内置 `get_current_time` 与 `resolve_relative_date_range` 工具，直接响应时间查询并精确锚定“上个月 / 本周 / 去年”等相对时间口径。
 - **人机协同追问（HITL）**：基于原生异步 `PostgresCheckpointSaver` 与 LangGraph `interrupt()` / `Command(resume=...)`，面对阻塞性歧义暂停并推送可点击选项卡片，用户确认后从断点续跑，且历史会话回放时自动标记已选择项。
-- **两层专业数据分析图表与受控 AI 动态兜底绘图**：Python 确定性函数完成缺失周期零填充、环比增速（MoM）、IQR/Z-Score 离群与帕累托集中度扫描、跨期维度归因以及诊断报告**数字忠实度核验（Fidelity Verifier）**；**Tier 1 确定性模板库**基于自然语言意图与数据形态自动路由并生成无重叠独立标题栏、多维两行 X 轴标签的专业分析师图表（热力图、四象限散点图含中位线分区、漏斗图、瀑布归因桥、帕累托 80/20 线、堆叠柱状/面积、水平条形 TopN、双轴与环形图）；**Tier 2 有界 AI 动态兜底引擎**针对模板外需求（雷达图、桑基图、旭日图、矩形树图、南丁格尔玫瑰图、箱线图、极坐标、单行核心 KPI 仪表盘）生成纯 JSON ECharts 配置并强制通过 **XSS/脚本拦截、series 白名单、桑基 DAG 环路检测与底层数值溯源核验**，遇到无 GeoJSON 地理底图或单值无意义图表时自动零额外模型调用优雅降级并附带透明说明。图表工具栏内置 **配色选择器**（7 套专业色板 + 自定义品牌主色取色器），支持单图切换与「设为全局默认」，并同步作用于放大视图与高清 PNG 导出。
+- **两层专业数据分析图表与受控 AI 动态兜底绘图**：Python 确定性函数完成缺失周期零填充（含数字/季度/周/ISO 日期自然排序，排除 `*_days` / `lead_time` 等时长列误判为时间轴）、环比增速（MoM）、IQR/Z-Score 离群与帕累托集中度扫描、跨期维度归因以及诊断报告**数字忠实度核验（Fidelity Verifier）**；**Tier 1 确定性模板库**基于自然语言意图与数据形态自动路由并生成专业分析师图表（热力图、四象限散点图含中位线分区、漏斗图、瀑布归因桥、帕累托 80/20 线、堆叠柱状/面积、水平条形 TopN、双轴与环形图）；多指标量纲差异 ≥ 15× 时**自动切换左右双 Y 轴**防「矮柱子」，前端支持**指标显隐胶囊**实时重算 Y 轴刻度，并将分类轴标题独立居中渲染在画布下方彻底避免旋转标签重叠；**Tier 2 有界 AI 动态兜底引擎**针对模板外需求（雷达图、桑基图、旭日图、矩形树图、南丁格尔玫瑰图、箱线图、极坐标、单行核心 KPI 仪表盘）生成纯 JSON ECharts 配置并强制通过 **XSS/脚本拦截、series 白名单、桑基 DAG 环路检测与底层数值溯源核验**，遇到无 GeoJSON 地理底图或单值无意义图表时自动零额外模型调用优雅降级并附带透明说明。图表工具栏内置 **配色选择器**（7 套专业色板 + 自定义品牌主色取色器），支持单图切换与「设为全局默认」，并同步作用于放大视图与高清 PNG 导出。
 - **全屏数据中心与知识库在线编辑**：支持 **Excel（多 Sheet）/ CSV（UTF-8/GBK 自动探测）上传** 与 **外部 PostgreSQL / MySQL 只读直连**；支持**知识库在线编辑**（含内置数仓 `local_dw` 表字段物理类型校验与同步变更）、跨知识库字段主键隔离、以及失败上传任务保留目标知识库原子重试。
 - **多会话并发流式、轨迹自动收起与完整持久化**：前端支持多会话互不阻塞的并发 SSE 流式输出与按会话独立终止，智能体执行轨迹在流式运行期间实时展开并在完成后自动折叠收起（支持按阶段聚合与明细切换）；后端完整持久化 SQL、结果表（最多 200 行）、图表配置、工具执行轨迹（`agent` / 参数 / 返回值）、追问卡片、提示与错误信息，并支持会话删除。
 - **全链路容错与友好告警体系**：Embedding 服务异常或超时时自动降级为 PostgreSQL 关键词 `ILIKE` + `pg_trgm` 枚举检索（小/中库兜底全表加载）并在前端醒目提示；大模型 `401 / 402 / 403 / 429` 致命接口错误统一分类、立即早停并推送清晰中文告警（杜绝无效重试与占位兜底文案）；外部 PostgreSQL / MySQL 连接配置 10s 超时、连接/认证/权限/SSL/查询超时故障自动脱敏转为中文提示且零无效 SQL 重写；前端配备顶层 React `ErrorBoundary` 防白屏与长流 SSE 断连一键恢复（`重新拉取会话结果` / `重新提问`）。
@@ -35,7 +35,7 @@ MetricPilot-Agent 是一套从零构建的企业级智能数据分析与问数�
 - **定时报表订阅与消息推送（主动送数 + 只读看板直达）**：基于现有零模型并发刷新与异动扫描，支持为常用报表配置每天 / 每周 / 固定间隔调度及**仅异动时推送**；内置 SSRF 防护与加密存储的 **飞书 / 钉钉 / 企业微信 / 通用 Webhook**（含 HMAC 加签）、手动立即推送测试及完整推送日志审计。每次推送自动生成带有效期的**只读交互式看板快照链接**（默认 7 天有效、自动隐藏 SQL，可通过 `PUBLIC_BASE_URL` / `SUBSCRIPTION_ATTACH_SHARE_LINK` 配置）：飞书卡片附主按钮直达，钉钉/企微附 Markdown 链接，通用 Webhook 附 `share_url` 字段。
 - **用户反馈纠偏与黄金 SQL 案例库（越用越准）**：问答结果底部支持一键点赞（再次点击可取消、同消息去重更新）与口径纠偏（附说明与参考 SQL）；管理员或知识库负责人在后台 **「纠偏与案例」** 标签页审核后，经 `sqlglot` 安全校验入库并自动同步 `pgvector`（`entity_type="few_shot"`），SQL Agent 检索时自动召回匹配案例（向量优先、关键词兜底）并注入 Prompt 优先复用，同时统计 `hit_count` 命中次数。
 - **成本控制与运维可观测性**：基于 LangChain 回调按快/慢模型分层统计每次问数的 Token 消耗与预估费用（CNY），支持全局与按用户配置**每日 Token 配额上限**；内置线程安全 Prometheus `/metrics` 端点（可选 `METRICS_API_KEY` Bearer 鉴权），暴露 HTTP/SQL P50/P95、慢 SQL、LLM 错误分类、活跃流式数与配额拦截计数；管理员后台 **「成本与监控」** 标签页提供 7/14/30 天消耗趋势、用户配额在线调整、知识库成本排行与进程实时指标看板。
-- **企业级权限与单点登录（部门共享 / RLS / 脱敏 / OIDC SSO）**：支持部门创建与成员分配、知识库三级可见性（`public` / `team` 指定部门 / `private`）；基于 `sqlglot` AST 自动注入**行级过滤（RLS）**并支持 `phone` / `email` / `id_card` / `redact` / `hash` **敏感字段脱敏**，在对话取数与零模型报表刷新两条路径均强制生效；内置无状态 HMAC `state` 的标准 **OIDC SSO** 一键登录（可对接飞书/钉钉/企微网关并按部门名自动入组）。
+- **企业级权限与单点登录（部门共享 / RLS / 脱敏血缘 / OIDC SSO）**：支持部门创建与成员分配、知识库三级可见性（`public` / `team` 指定部门 / `private`）；基于 `sqlglot` AST 自动注入**行级过滤（RLS）**（含 `EXPLAIN` fail-closed 强制重写），支持 `phone` / `email` / `id_card` / `bank_card` / `name` / `redact` / `hash` 7 种**敏感字段脱敏**及自底向上 **CTE / 衍生子查询 / `UNION` 血缘追踪**（堵住改别名绕过），管理后台内置**一键扫描敏感字段**（`GET /api/admin/policies/suggest`）与一键批量保护；在对话取数、SQL 工作台、筛选候选值与零模型报表刷新全链路强制生效；内置无状态 HMAC `state` 的标准 **OIDC SSO** 一键登录（可对接飞书/钉钉/企微网关并按部门名自动入组）。详情见 [`docs/SECURITY.md`](docs/SECURITY.md)。
 - **多实例高可用与规范化演进**：登录/注册限流器支持 **Redis 滑动窗口**（`REDIS_URL`，纯标准库 RESP 实现且故障自动降级内存）；定时推送调度采用 PostgreSQL `FOR UPDATE SKIP LOCKED` 乐观推进防多副本重复发送，并提供独立 Worker 进程（`python -m metric_pilot.scripts.worker`、`RUN_EMBEDDED_WORKERS=false`、`docker-compose.yml` `--profile ha`）；内置 **Alembic** 版本化异步迁移（`0001` / `0002` / `0003`）、**StarRocks / Apache Doris** 方言扩展与知识库**一键表结构漂移巡检**（`POST /api/knowledge-bases/{kb_id}/check-drift`）。
 - **安全闭环增强（定时 RLS / 脱敏 + 管理操作审计 + 策略沙盒）**：定时报表推送执行前强制校验创建人启用状态与知识库访问权，并按创建人策略自动注入 RLS 与敏感字段脱敏；新增 `app.admin_audit_logs` 记录角色变更、重置密码、部门/策略配置、知识库删除/批量指标导入、黄金 SQL 审核及公开 MCP / 报表分享操作（后台「审计日志」支持问数 SQL 审计与管理操作审计切换）；「部门与安全」提供**权限规则试跑预览沙盒**，可模拟指定成员实时查看改写后 SQL 与脱敏样例结果。
 - **热点缓存、推送重试与自动化 CI**：新增按知识库版本号与权限指纹隔离的 **Redis / 进程内 LRU 热点问数缓存**（命中可 0 Token 秒回，输入框支持「跳过缓存」开关，`/metrics` 暴露命中/未命中计数，策略/知识库/黄金 SQL 变更自动失效，管理后台 **「成本与监控」** 支持查看缓存状态及按全部或指定知识库一键手动清空并记入审计日志 `POST /api/admin/cache/clear`）；Webhook 推送支持 429/5xx/网络抖动**指数退避自动重试**；新增 `.github/workflows/ci.yml` 自动执行后端 `ruff` + `pytest`、前端 `tsc/vite build` 与 `docker compose config` 校验。
@@ -54,10 +54,10 @@ MetricPilot-Agent 是一套从零构建的企业级智能数据分析与问数�
 - **分析交互与工作流全升级（下钻 / 联动筛选 / 自动选库 / `@#` 补全）**：图表支持点击数据点一键 **下钻追问** 或在看板中 **联动筛选整板卡片**（复用零模型 `/api/reports/filter`）；输入框支持 **`@指标 / #表`** 语义联想补全、个人 **常用问法收藏** 及 **自动选库（Auto-Route KB）** 开关；支持用户消息 **编辑重问**、AI 回答 **跳过缓存重新生成** 与明细表内关键词筛选 + 智能合计/均值行；全链路修复 `singleTilde: false` 保留中文波浪号范围并完善窄屏抽屉与暗色模式对比度。
 - **平台扩展包（Alembic `0006_platform_extensions`）**：
   - **多轮会话复盘导出与只读分享**：支持导出 Markdown（`.md`）/ Word（`.docx`）复盘文档及生成带有效期、可选隐藏 SQL 的只读分享链接（`/?session_share=<token>`）。
-  - **轻量 SQL 工作台与分析师副驾驶**：表/字段树点击插入、`Ctrl+Enter` 只读运行出图、**`EXPLAIN` 执行计划体检**（全表扫描预警、预估行数与代价）、**AI 解释 / 优化 SQL**、一键固定到看板与沉淀为官方指标。
+  - **轻量 SQL 工作台与分析师副驾驶**：表/字段树点击插入、`Ctrl+Enter` 只读运行出图（支持运行中 `AbortController` 取消）、**图表类型一键切换**、双语表头（同步当前知识库字段描述）/ 表内搜索 / 点击排序 / 合计均值汇总行与 **CSV / Excel 导出**、**`EXPLAIN` 执行计划体检**（强制 RLS、全表扫描预警、预估行数与代价）、**AI 解释 / 优化 SQL**、一键固定到看板与沉淀为官方指标。
   - **在线评测中心（Eval Workbench）**：后台 **「质量评测」** 标签页支持自定义 `.json` 评测集上传、零 Token 基准 SQL 健康校验、异步实时 Agent 实测以及 ECharts 通过率/忠实度/耗时趋势对比图。
   - **个人分析偏好记忆 & 官方指标口径版本回滚**：支持持久化保存默认时间范围/单位/简洁风格/自定义指令并自动注入 Prompt（纳入缓存指纹隔离）；指标目录新增 **「口径版本」** 时间轴、Diff 摘要与一键回滚。
-  - **开放 API Key（`mp_sk_...`）与群机器人双向问数**：SHA-256 哈希托管并继承本人 RBAC/RLS 权限，提供同步 `/api/open/v1/ask` 与飞书/钉钉/企微双向回调（含飞书 Verification Token、钉钉 HMAC-SHA256 验签与飞书异步交互卡片回推）。
+  - **开放 API Key（`mp_sk_...`）与群机器人双向问数**：SHA-256 哈希托管并强制校验细粒度 **`scopes`**（禁止无 `admin` scope 的 Key 访问管理接口、禁止 Key 自管密钥），统一接入每日 Token 配额与查询审计日志；提供同步 `/api/open/v1/ask` 与飞书/钉钉/企微双向回调（含飞书 Verification Token、钉钉 HMAC-SHA256 验签与经 SSRF 校验的飞书异步交互卡片回推）。
 
 ---
 
@@ -205,13 +205,13 @@ metric-pilot/
 │   │   ├── tools/           # 内置时间工具与系统时间 Prompt 注入
 │   │   ├── mcp/             # SSRF 防护、MCP Client、MCPServer (/mcp)
 │   │   ├── agents/          # SQL Agent、Autonomous Analyst、Report Agent、在线 LLM 热加载与 Token 流式 Orchestrator
-│   │   ├── api/             # FastAPI 路由（含 /api/auth/sso、/api/admin/llm-configs、/api/reports、/metrics）
+│   │   ├── api/             # FastAPI 路由（含 /api/auth/sso、/api/admin/llm-configs、reports/sql_workbench/report_exports、/metrics）
 │   │   ├── observability/   # LLM Token 计费回调、每日配额追踪与线程安全 Prometheus 指标注册表
-│   │   ├── reports/         # 全局筛选 AST 引擎、SKIP LOCKED 定时推送与重试引擎
+│   │   ├── reports/         # 全局筛选 AST 引擎（含脱敏/RLS 样本净化）、SKIP LOCKED 定时推送与重试引擎
 │   │   └── scripts/         # seed_demo、evaluate、eval_autonomous、eval_charts 与独立高可用 worker
-│   └── tests/               # 单元测试、流式/在线模型/ClickHouse/MSSQL/Python沙箱/OTel/阈值告警/多行业演示库/无感续期/推送分享/安全闭环/RBAC/RLS/SSO/MCP/HA 测试 (226 cases)
-├── frontend/                # React 19 + TypeScript + Vite + Tailwind + ECharts (echarts/core) + Vitest (22 tests) + Playwright E2E (3 specs)
-├── docs/screenshots/        # README 系统效果展示截图
+│   └── tests/               # 单元测试与安全回归（含 CTE/UNION 脱敏血缘、EXPLAIN RLS、API Key scopes、多量纲双轴等，255 cases）
+├── frontend/                # React 19 + TypeScript + Vite + Tailwind + ECharts (chartLayout / ChartPalettePopover 拆分) + Vitest (41 tests) + Playwright E2E (7 specs)
+├── docs/                    # SECURITY.md 安全架构说明与 README 展示截图（screenshots/）
 ├── docker/                  # 单容器 pgvector/pg16 Compose 与扩展初始化 SQL
 ├── docker-compose.yml       # 一键全栈部署编排（PostgreSQL + Backend + Frontend Nginx）
 ├── evals/                   # 12 题冒烟集 + 100/110 题基准 + 150 题完整评测集 (v3.0) + 自主体检评测集 + 12 题专业图表与动态兜底评测集 (charts_benchmark)
@@ -333,7 +333,7 @@ uv run python -m metric_pilot.scripts.eval_charts --base-url http://127.0.0.1:80
 uv run python -m metric_pilot.scripts.evaluate --in-process --embedding-provider deterministic --ids agg_total_gmv_orders hitl_vague_request refusal_logistics
 ```
 
-> **150 题全链路实测基准**（`retail_demo`，DeepSeek + Qwen `text-embedding-v4`，全量 150 题端到端实测）：综合通过率 **99.3%（149/150）**，SQL 执行成功率 **100%**，结果集精确匹配率 **99.0%**，图表 / 归因 / HITL 追问 / 时间工具 / 拒答 / 时间越界 / 部分交付准确率均 **100%**；**14/15 大类达 100%**，P50 中位耗时 **4.32s**，并配套 **240 条后端 pytest**、**36 条前端 Vitest** 与 **5 条 Playwright E2E** 自动化测试。
+> **150 题全链路实测基准**（`retail_demo`，DeepSeek + Qwen `text-embedding-v4`，全量 150 题端到端实测）：综合通过率 **99.3%（149/150）**，SQL 执行成功率 **100%**，结果集精确匹配率 **99.0%**，图表 / 归因 / HITL 追问 / 时间工具 / 拒答 / 时间越界 / 部分交付准确率均 **100%**；**14/15 大类达 100%**，P50 中位耗时 **4.32s**，并配套 **255 条后端 pytest**、**41 条前端 Vitest** 与 **7 条 Playwright E2E** 自动化测试。
 > **AI 自主经营体检评测基准**（`evals/autonomous_benchmark.json`，3 大端到端场景实测，强制校验 `checked_numbers > 0` 防兜底假满分）：综合通过率 **100%（3/3）**，埋点异常召回均值 **91.7%**，24/24 张自主取数与多跳反思卡片 SQL 执行成功率 **100%**，报告数字防幻觉忠实度平均 **99.0%**（`282/285`，最高 `100%`）。
 > **专业图表与动态兜底评测基准**（`evals/charts_benchmark.json`，12 题端到端实测）：综合通过率 **100%（12/12）**——Tier 1 确定性专业模板（热力/散点/漏斗/帕累托/堆叠/水平条形）**6/6（100%）**，Tier 2 有界动态绘图（雷达/桑基/玫瑰/单行仪表盘）安全与数值溯源校验 **4/4（100%）**，Tier 3 缺失 GeoJSON/单值防误绘优雅降级 **2/2（100%）**，P50 中位耗时 **4.41s**。
 > **三套独立评测合计**：**164 / 165（99.4%）**。
