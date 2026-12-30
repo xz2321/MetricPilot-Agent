@@ -390,3 +390,83 @@ def test_non_admin_cannot_take_over_orphan_saved_report():
                 )
             )
         assert exc_sec.value.status_code == 404
+
+
+def test_eval_dataset_upload_caps_read_size():
+    from metric_pilot.api.routers.evals import upload_eval_dataset
+    from metric_pilot.evals.service import MAX_DATASET_BYTES
+
+    seen_limits: list[int] = []
+
+    class FakeUpload:
+        filename = "oversize.json"
+
+        async def read(self, size: int = -1) -> bytes:
+            seen_limits.append(size)
+            return b"x" * (MAX_DATASET_BYTES + 1)
+
+    admin = CurrentUser(id="adm_1", username="admin", display_name="Admin", role="admin")
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(upload_eval_dataset(admin, FakeUpload()))  # type: ignore[arg-type]
+    assert exc.value.status_code == 400
+    assert seen_limits == [MAX_DATASET_BYTES + 1]
+
+
+def test_list_golden_sql_examples_includes_department_scoped_kbs():
+    from datetime import datetime, timezone
+
+    from metric_pilot.api.routers.feedback import list_golden_sql_examples
+    from metric_pilot.db.models import GoldenSqlExampleModel
+
+    now = datetime.now(timezone.utc)
+    gold = GoldenSqlExampleModel(
+        id="gold_dept_1",
+        knowledge_base_id="kb_dept",
+        question="部门指标查询",
+        sql="SELECT 1 AS v",
+        business_rule="",
+        created_by="adm",
+        is_active=True,
+        hit_count=0,
+        created_at=now,
+        updated_at=now,
+    )
+
+    class FakeResult:
+        def scalars(self):
+            return self
+
+        def all(self):
+            return [gold]
+
+    class FakeSession:
+        async def execute(self, stmt):
+            del stmt
+            return FakeResult()
+
+    dept_user = CurrentUser(
+        id="usr_d1",
+        username="dept_user",
+        display_name="Dept User",
+        role="user",
+        department_ids=["dept_fin"],
+    )
+    fake_repo = SimpleNamespace(
+        list_knowledge_bases=AsyncMock(return_value=[{"id": "kb_dept", "name": "财务部门库"}])
+    )
+    with patch("metric_pilot.api.routers.feedback.MetadataRepository", return_value=fake_repo):
+        items = asyncio.run(
+            list_golden_sql_examples(
+                _fake_db_with_session(FakeSession()),  # type: ignore[arg-type]
+                dept_user,
+                knowledge_base_id="kb_dept",
+            )
+        )
+    assert len(items) == 1
+    assert items[0]["id"] == "gold_dept_1"
+    assert items[0]["kb_name"] == "财务部门库"
+    fake_repo.list_knowledge_bases.assert_awaited_once_with(
+        user_id="usr_d1",
+        is_admin=False,
+        user_department_ids=["dept_fin"],
+    )

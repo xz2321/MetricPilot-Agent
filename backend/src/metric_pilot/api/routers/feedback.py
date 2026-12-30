@@ -432,13 +432,14 @@ async def list_golden_sql_examples(
 ) -> list[dict[str, Any]]:
     """List Golden SQL Few-Shot examples across accessible knowledge bases."""
     async with db_manager.session() as session:
-        kb_rows = (await session.execute(select(KnowledgeBaseModel))).scalars().all()
-        kb_names = {k.id: k.name for k in kb_rows}
-        accessible_ids = [
-            k.id
-            for k in kb_rows
-            if current_user.is_admin or k.visibility == "public" or k.owner_id == current_user.id
-        ]
+        repo = MetadataRepository(session)
+        accessible_kbs = await repo.list_knowledge_bases(
+            user_id=current_user.id,
+            is_admin=current_user.is_admin,
+            user_department_ids=current_user.department_ids,
+        )
+        kb_names = {str(k["id"]): str(k.get("name") or "") for k in accessible_kbs}
+        accessible_ids = list(kb_names.keys())
         stmt = select(GoldenSqlExampleModel).order_by(desc(GoldenSqlExampleModel.updated_at))
         if knowledge_base_id and knowledge_base_id.strip():
             target_id = knowledge_base_id.strip()

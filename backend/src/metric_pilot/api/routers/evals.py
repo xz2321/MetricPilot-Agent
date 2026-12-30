@@ -10,6 +10,7 @@ from metric_pilot.config.settings import Settings
 from metric_pilot.db.engine import DatabaseManager
 from metric_pilot.db.models import EvalRunModel
 from metric_pilot.evals.service import (
+    MAX_DATASET_BYTES,
     list_available_datasets,
     list_eval_runs,
     run_sql_ground_truth_eval,
@@ -45,7 +46,9 @@ async def upload_eval_dataset(
     file: Annotated[UploadFile, File(...)],
 ) -> dict[str, Any]:
     """Validate and upload a custom JSON benchmark dataset into evals/."""
-    raw = await file.read()
+    raw = await file.read(MAX_DATASET_BYTES + 1)
+    if len(raw) > MAX_DATASET_BYTES:
+        raise HTTPException(status_code=400, detail="评测集文件不能超过 512KB")
     try:
         return save_uploaded_dataset(file.filename or "custom_eval.json", raw)
     except ValueError as exc:

@@ -496,7 +496,8 @@ async def list_eval_runs(db_manager: DatabaseManager, limit: int = 30) -> list[d
     return [serialize_eval_run(r, include_details=False) for r in rows]
 
 
-_MAX_DATASET_BYTES = 512 * 1024
+MAX_DATASET_BYTES = 512 * 1024
+_MAX_DATASET_BYTES = MAX_DATASET_BYTES
 _SAFE_DATASET_NAME_RE = re.compile(r"[^a-zA-Z0-9._-]+")
 
 
