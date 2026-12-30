@@ -359,33 +359,33 @@ export function MessageItem({
         )}
 
         {message.content && !message.report && (
-          <div className="group relative rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
-            <button
-              type="button"
-              onClick={() => {
-                void navigator.clipboard.writeText(message.content).then(() => {
-                  setCopiedMd(true);
-                  window.setTimeout(() => setCopiedMd(false), 1500);
-                });
-              }}
-              className="absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white/95 px-2 py-0.5 text-[10px] font-medium text-slate-500 opacity-80 shadow-2xs transition hover:border-indigo-300 hover:text-indigo-700"
-              title="复制完整 Markdown 回答"
-            >
-              {copiedMd ? (
-                <>
-                  <Check className="h-3 w-3 text-emerald-600" />
-                  <span className="text-emerald-700">已复制</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3 w-3" />
-                  <span>复制 Markdown</span>
-                </>
-              )}
-            </button>
-            <div className="pr-24">
-              <MarkdownView content={message.content} />
+          <div className="group rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
+            <div className="mb-1.5 flex justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard.writeText(message.content).then(() => {
+                    setCopiedMd(true);
+                    window.setTimeout(() => setCopiedMd(false), 1500);
+                  });
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white/95 px-2 py-0.5 text-[10px] font-medium text-slate-500 opacity-80 shadow-2xs transition hover:border-indigo-300 hover:text-indigo-700"
+                title="复制完整 Markdown 回答"
+              >
+                {copiedMd ? (
+                  <>
+                    <Check className="h-3 w-3 text-emerald-600" />
+                    <span className="text-emerald-700">已复制</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" />
+                    <span>复制 Markdown</span>
+                  </>
+                )}
+              </button>
             </div>
+            <MarkdownView content={message.content} />
           </div>
         )}
 
