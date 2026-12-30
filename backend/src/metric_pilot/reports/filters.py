@@ -109,6 +109,69 @@ async def get_kb_filter_options(session: AsyncSession, kb_id: str) -> dict[str, 
     }
 
 
+def sanitize_filter_options_for_policies(
+    opts: dict[str, Any],
+    *,
+    rls_rules: list[Any],
+    mask_rules: list[Any],
+) -> dict[str, Any]:
+    """Strip masked columns and intersect RLS allowed values from filter-option samples."""
+    if not rls_rules and not mask_rules:
+        return opts
+
+    sanitized_dims: list[dict[str, Any]] = []
+    for entry in opts.get("dimension_columns") or []:
+        cname = str(entry.get("column") or "").strip().lower()
+        entry_tables = {
+            str(t).strip().lower() for t in (entry.get("tables") or []) if str(t).strip()
+        }
+
+        is_masked = any(
+            (getattr(rule, "column_name", "") or "").strip().lower() == cname
+            and (
+                not (getattr(rule, "table_name", "") or "").strip()
+                or (getattr(rule, "table_name", "") or "").strip().lower() in entry_tables
+            )
+            for rule in mask_rules
+        )
+        if is_masked:
+            continue
+
+        values = [str(v) for v in (entry.get("values") or [])]
+        matching_rls = [
+            rule
+            for rule in rls_rules
+            if (getattr(rule, "column_name", "") or "").strip().lower() == cname
+            and (
+                not (getattr(rule, "table_name", "") or "").strip()
+                or (getattr(rule, "table_name", "") or "").strip().lower() in entry_tables
+            )
+        ]
+        if matching_rls:
+            allowed_intersection: set[str] | None = None
+            for rule in matching_rls:
+                rule_vals = {
+                    str(v).strip()
+                    for v in (getattr(rule, "allowed_values", ()) or ())
+                    if str(v).strip()
+                }
+                if allowed_intersection is None:
+                    allowed_intersection = rule_vals
+                else:
+                    allowed_intersection &= rule_vals
+            if allowed_intersection is not None:
+                values = [v for v in values if v.strip() in allowed_intersection]
+            if not values:
+                continue
+
+        sanitized_dims.append({**entry, "values": values})
+
+    return {
+        **opts,
+        "dimension_columns": sanitized_dims,
+    }
+
+
 def apply_report_filters_to_sql(
     sql: str,
     *,

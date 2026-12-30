@@ -30,11 +30,19 @@ class CurrentUser(BaseModel):
     role: Literal["admin", "user"]
     is_active: bool = True
     department_ids: list[str] = Field(default_factory=list)
+    auth_via: Literal["jwt", "api_key"] = "jwt"
+    api_key_scopes: list[str] = Field(default_factory=list)
 
     @property
     def is_admin(self) -> bool:
         """Return True when the authenticated user holds the admin role."""
         return self.role == "admin"
+
+    def has_scope(self, scope: str) -> bool:
+        """Return True for JWT sessions or API keys granted the requested scope."""
+        if self.auth_via != "api_key":
+            return True
+        return scope in self.api_key_scopes or "*" in self.api_key_scopes
 
 
 def _b64url_encode(data: bytes) -> str:

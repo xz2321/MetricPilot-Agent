@@ -150,13 +150,34 @@ def mask_value(value: Any, strategy: str = "redact") -> Any:
     return "***已脱敏***"
 
 
+def _physical_rule_match(
+    rules: list[MaskRule],
+    col_name: str,
+    resolved_table: str,
+    phys_tables: set[str],
+) -> str | None:
+    """Return the mask strategy when a physical table column matches any MaskRule."""
+    for rule in rules:
+        r_col = (rule.column_name or "").strip().lower()
+        if r_col != col_name:
+            continue
+        r_tbl = (rule.table_name or "").strip().lower()
+        if (
+            not r_tbl
+            or (resolved_table and resolved_table == r_tbl)
+            or (not resolved_table and r_tbl in phys_tables)
+        ):
+            return rule.strategy
+    return None
+
+
 def resolve_sql_mask_targets(
     sql: str,
     *,
     dialect: str,
     rules: list[MaskRule],
 ) -> tuple[list[str], dict[str, str]]:
-    """Inspect SQL AST to resolve referenced tables and aliased/expression mask targets."""
+    """Inspect SQL AST scopes bottom-up to track masked columns through CTEs, subqueries, aliases, and UNIONs."""
     if not rules or not (sql or "").strip():
         return [], {}
     try:
@@ -165,52 +186,117 @@ def resolve_sql_mask_targets(
         return [], {}
 
     referenced_tables: list[str] = []
-    alias_to_table: dict[str, str] = {}
-    for tbl in stmt.find_all(exp.Table):
-        real_name = (tbl.name or "").strip().lower()
-        if not real_name:
-            continue
-        if real_name not in referenced_tables:
-            referenced_tables.append(real_name)
-        alias_to_table[real_name] = real_name
-        alias_name = (tbl.alias_or_name or "").strip().lower()
-        if alias_name:
-            alias_to_table[alias_name] = real_name
+    scope_masked: dict[int, dict[str, str]] = {}
+    cte_masked: dict[str, dict[str, str]] = {}
+    all_scopes: list[Any] = []
 
-    select_expr = stmt if isinstance(stmt, exp.Select) else stmt.find(exp.Select)
-    if not isinstance(select_expr, exp.Select):
-        return referenced_tables, {}
+    try:
+        scopes = list(traverse_scope(stmt))
+    except Exception:
+        scopes = []
+
+    for scope in scopes:
+        all_scopes.append(scope)
+        source_table_map: dict[str, str] = {}
+        source_scope_map: dict[str, dict[str, str]] = {}
+
+        for alias_name, src in scope.sources.items():
+            alias_low = (alias_name or "").strip().lower()
+            if isinstance(src, exp.Table):
+                real_name = (src.name or "").strip().lower()
+                if not real_name:
+                    continue
+                if real_name in cte_masked:
+                    source_scope_map[alias_low] = cte_masked[real_name]
+                    source_scope_map[real_name] = cte_masked[real_name]
+                else:
+                    if real_name not in referenced_tables:
+                        referenced_tables.append(real_name)
+                    source_table_map[alias_low] = real_name
+                    source_table_map[real_name] = real_name
+            else:
+                inherited = scope_masked.get(id(src), {})
+                if alias_low:
+                    source_scope_map[alias_low] = inherited
+
+        select_expr = scope.expression
+        out_masked: dict[str, str] = {}
+        if isinstance(select_expr, exp.Select):
+            phys_tables = set(source_table_map.values())
+            for proj in select_expr.expressions:
+                if isinstance(proj, exp.Star):
+                    for inherited in source_scope_map.values():
+                        out_masked.update(inherited)
+                    for rule in rules:
+                        r_tbl = (rule.table_name or "").strip().lower()
+                        r_col = (rule.column_name or "").strip().lower()
+                        if r_col and (not r_tbl or r_tbl in phys_tables):
+                            out_masked[r_col] = rule.strategy
+                elif isinstance(proj, exp.Column) and isinstance(proj.this, exp.Star):
+                    q = (proj.table or "").strip().lower()
+                    if q in source_scope_map:
+                        out_masked.update(source_scope_map[q])
+                    elif q in source_table_map:
+                        target_tbl = source_table_map[q]
+                        for rule in rules:
+                            r_tbl = (rule.table_name or "").strip().lower()
+                            r_col = (rule.column_name or "").strip().lower()
+                            if r_col and (not r_tbl or r_tbl == target_tbl):
+                                out_masked[r_col] = rule.strategy
+                else:
+                    out_name = (proj.alias_or_name or "").strip().lower()
+                    if not out_name:
+                        continue
+                    for col_node in proj.find_all(exp.Column):
+                        col_name = (col_node.name or "").strip().lower()
+                        if not col_name:
+                            continue
+                        qual = (col_node.table or "").strip().lower()
+                        strat: str | None = None
+                        if qual and qual in source_scope_map:
+                            strat = source_scope_map[qual].get(col_name)
+                        elif not qual:
+                            for inherited in source_scope_map.values():
+                                if col_name in inherited:
+                                    strat = inherited[col_name]
+                                    break
+                        if strat is None:
+                            resolved_table = (
+                                source_table_map.get(qual, "") if qual else ""
+                            )
+                            if qual and qual in source_scope_map:
+                                resolved_table = ""
+                            else:
+                                strat = _physical_rule_match(
+                                    rules,
+                                    col_name,
+                                    resolved_table or (qual if qual not in source_scope_map else ""),
+                                    phys_tables,
+                                )
+                        if strat is not None:
+                            out_masked[out_name] = strat
+                            break
+
+        elif isinstance(select_expr, exp.SetOperation):
+            for child in all_scopes:
+                if getattr(child, "parent", None) is scope:
+                    out_masked.update(scope_masked.get(id(child), {}))
+
+        scope_masked[id(scope)] = out_masked
+        if getattr(scope, "is_cte", False):
+            cte_name = (getattr(scope, "cte_name", "") or "").strip().lower()
+            if cte_name:
+                cte_masked[cte_name] = out_masked
 
     extra_strategies: dict[str, str] = {}
-    ref_set = set(referenced_tables)
-    for proj in select_expr.expressions:
-        if isinstance(proj, exp.Star):
-            continue
-        out_name = (proj.alias_or_name or "").strip().lower()
-        if not out_name:
-            continue
-        for col_node in proj.find_all(exp.Column):
-            col_name = (col_node.name or "").strip().lower()
-            if not col_name:
-                continue
-            qual = (col_node.table or "").strip().lower()
-            resolved_table = alias_to_table.get(qual, qual) if qual else ""
-            matched = False
-            for rule in rules:
-                r_col = (rule.column_name or "").strip().lower()
-                if r_col != col_name:
-                    continue
-                r_tbl = (rule.table_name or "").strip().lower()
-                if (
-                    not r_tbl
-                    or (resolved_table and resolved_table == r_tbl)
-                    or (not resolved_table and r_tbl in ref_set)
-                ):
-                    extra_strategies[out_name] = rule.strategy
-                    matched = True
-                    break
-            if matched:
-                break
+    root_scopes = [
+        s for s in all_scopes if getattr(s, "is_root", False) or getattr(s, "parent", None) is None
+    ]
+    if root_scopes:
+        for s in root_scopes:
+            extra_strategies.update(scope_masked.get(id(s), {}))
+    elif all_scopes:
+        extra_strategies.update(scope_masked.get(id(all_scopes[-1]), {}))
 
     return referenced_tables, extra_strategies
 
@@ -341,22 +427,19 @@ class PolicyEnforcedQueryExecutor:
             return await self._inner.probe_similar_values(*args, **kwargs)
         return []
 
+    def rewrite_sql(self, sql: str) -> str:
+        """Rewrite SQL with active row-level security predicates."""
+        if not self._rls_rules:
+            return sql
+        return apply_rls_to_sql(sql, dialect=self._dialect, rules=self._rls_rules)
+
     async def explain(self, sql: str) -> None:
-        rewritten = (
-            apply_rls_to_sql(sql, dialect=self._dialect, rules=self._rls_rules)
-            if self._rls_rules
-            else sql
-        )
-        await self._inner.explain(rewritten)
+        await self._inner.explain(self.rewrite_sql(sql))
 
     async def execute(
         self, sql: str, *, effective_limit: int, check_truncation: bool
     ) -> dict[str, Any]:
-        rewritten = (
-            apply_rls_to_sql(sql, dialect=self._dialect, rules=self._rls_rules)
-            if self._rls_rules
-            else sql
-        )
+        rewritten = self.rewrite_sql(sql)
         result = await self._inner.execute(
             rewritten,
             effective_limit=effective_limit,

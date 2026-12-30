@@ -164,6 +164,8 @@ async def get_current_user(
                     role=role_val,  # type: ignore[arg-type]
                     is_active=bool(user.is_active),
                     department_ids=dept_ids,
+                    auth_via="api_key",
+                    api_key_scopes=list(ak.scopes or []),
                 )
 
     if not auth_header.lower().startswith("bearer "):
@@ -221,7 +223,9 @@ async def get_current_user(
 def require_admin(
     current_user: Annotated[CurrentUser, Depends(get_current_user)],
 ) -> CurrentUser:
-    """Reject non-admin users with HTTP 403."""
+    """Reject non-admin users and API keys without explicit admin scope."""
     if not current_user.is_admin:
         raise HTTPException(status_code=403, detail="仅管理员可执行此操作")
+    if current_user.auth_via == "api_key" and not current_user.has_scope("admin"):
+        raise HTTPException(status_code=403, detail="当前 API Key 缺少 admin 权限范围，禁止访问管理接口")
     return current_user

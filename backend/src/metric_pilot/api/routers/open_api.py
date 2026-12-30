@@ -14,7 +14,7 @@ from typing import Annotated, Any, Literal
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from metric_pilot.agents.orchestrator import OrchestratorContext, OrchestratorState
 from metric_pilot.agents.orchestrator_prompts import format_user_preferences_prompt
@@ -32,10 +32,15 @@ from metric_pilot.api.dependencies import (
 from metric_pilot.config.logging import get_logger
 from metric_pilot.config.settings import Settings
 from metric_pilot.db.engine import DatabaseManager
-from metric_pilot.db.models import ApiKeyModel, UserModel
+from metric_pilot.db.models import ApiKeyModel, QueryAuditLogModel, UserModel
 from metric_pilot.db.repositories import MetadataRepository, can_access_kb
 from metric_pilot.mcp.client import McpClientManager
-from metric_pilot.observability.metrics import TokenUsageTracker, current_usage_tracker
+from metric_pilot.observability.metrics import (
+    TokenUsageTracker,
+    current_usage_tracker,
+    metrics_registry,
+)
+from metric_pilot.reports.scheduler import validate_webhook_url
 from metric_pilot.security.auth import CurrentUser
 
 open_api_router = APIRouter(tags=["open-api"])
@@ -115,6 +120,8 @@ async def list_api_keys(
     db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
 ) -> list[dict[str, Any]]:
     """List API keys owned by the current authenticated user."""
+    if current_user.auth_via == "api_key":
+        raise HTTPException(status_code=403, detail="API Key 管理接口仅允许登录会话调用")
     async with db_manager.session() as session:
         rows = (
             (
@@ -137,6 +144,8 @@ async def create_api_key(
     db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
 ) -> dict[str, Any]:
     """Generate a new mp_sk_... API key. Plaintext key is only returned once."""
+    if current_user.auth_via == "api_key":
+        raise HTTPException(status_code=403, detail="API Key 管理接口仅允许登录会话调用")
     plaintext = f"mp_sk_{secrets.token_hex(16)}"
     key_prefix = f"{plaintext[:12]}...{plaintext[-4:]}"
     expires_at = (
@@ -170,6 +179,8 @@ async def revoke_api_key(
     db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
 ) -> dict[str, str]:
     """Revoke and delete an API key owned by the current user (or any key for admin)."""
+    if current_user.auth_via == "api_key":
+        raise HTTPException(status_code=403, detail="API Key 管理接口仅允许登录会话调用")
     async with db_manager.session() as session:
         async with session.begin():
             row = await session.get(ApiKeyModel, key_id)
@@ -201,6 +212,8 @@ async def _run_sync_ask(
     mcp_client: McpClientManager,
     llm: Any,
     fast_llm: Any,
+    settings: Settings | None = None,
+    audit_mode: str = "open_api",
 ) -> dict[str, Any]:
     started = time.perf_counter()
     target_kb_id = (knowledge_base_id or "").strip()
@@ -237,6 +250,36 @@ async def _run_sync_ask(
                 user_prefs_text = format_user_preferences_prompt(
                     getattr(u_row, "preferences_json", None)
                 )
+            user_quota = getattr(u_row, "daily_token_quota", None) if u_row is not None else None
+            effective_quota = (
+                int(user_quota)
+                if user_quota is not None
+                else int(getattr(settings, "default_daily_token_quota", 0) or 0)
+            )
+            if effective_quota > 0:
+                today_start = datetime.now(timezone.utc).replace(
+                    hour=0, minute=0, second=0, microsecond=0
+                )
+                used_tokens = int(
+                    await u_session.scalar(
+                        select(func.coalesce(func.sum(QueryAuditLogModel.total_tokens), 0)).where(
+                            QueryAuditLogModel.user_id == current_user.id,
+                            QueryAuditLogModel.created_at >= today_start,
+                        )
+                    )
+                    or 0
+                )
+                if used_tokens >= effective_quota:
+                    metrics_registry.record_quota_rejection()
+                    raise HTTPException(
+                        status_code=429,
+                        detail=(
+                            f"今日 Token 配额已用尽（已用 {used_tokens:,} / 限额 {effective_quota:,}），"
+                            "请明日再试或联系管理员调整配额。"
+                        ),
+                    )
+    except HTTPException:
+        raise
     except Exception:
         user_prefs_text = ""
 
@@ -247,6 +290,8 @@ async def _run_sync_ask(
     chart: dict[str, Any] | None = None
     answer = ""
     follow_ups: list[str] = []
+    audit_status = "succeeded"
+    err_text: str | None = None
 
     try:
         graph_input = OrchestratorState(
@@ -300,8 +345,39 @@ async def _run_sync_ask(
                 answer = str(chunk["message"])
             elif etype == "suggestions" and isinstance(chunk.get("items"), list):
                 follow_ups = [str(i) for i in chunk["items"]]
+    except Exception as exc:
+        audit_status = "failed"
+        err_text = str(exc)
+        raise
     finally:
         current_usage_tracker.reset(tok)
+        elapsed_audit_ms = max(1, int((time.perf_counter() - started) * 1000))
+        try:
+            async with db_manager.session() as audit_session:
+                async with audit_session.begin():
+                    audit_session.add(
+                        QueryAuditLogModel(
+                            id=f"aud_{uuid.uuid4().hex[:16]}",
+                            user_id=current_user.id,
+                            username=current_user.username,
+                            knowledge_base_id=catalog["id"],
+                            session_id=f"open_{uuid.uuid4().hex[:12]}",
+                            mode=audit_mode,
+                            query_text=query.strip()[:1000],
+                            sql_count=len(sqls),
+                            sql_preview=(sqls[0][:500] if sqls else None),
+                            status=audit_status,
+                            error_message=err_text[:500] if err_text else None,
+                            elapsed_ms=elapsed_audit_ms,
+                            prompt_tokens=tracker.prompt_tokens,
+                            completion_tokens=tracker.completion_tokens,
+                            total_tokens=tracker.total_tokens,
+                            llm_calls=tracker.llm_calls,
+                            estimated_cost_cny=tracker.estimated_cost_cny,
+                        )
+                    )
+        except Exception:
+            pass
 
     return {
         "knowledge_base_id": catalog["id"],
@@ -322,6 +398,7 @@ async def open_ask_endpoint(
     current_user: Annotated[CurrentUser, Depends(get_current_user)],
     repo: Annotated[MetadataRepository, Depends(get_metadata_repository)],
     db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
+    settings: Annotated[Settings, Depends(get_app_settings)],
     orchestrator_graph: Annotated[Any, Depends(get_orchestrator_graph)],
     sql_runner: Annotated[Any, Depends(get_sql_runner)],
     mcp_client: Annotated[McpClientManager, Depends(get_mcp_client)],
@@ -329,6 +406,8 @@ async def open_ask_endpoint(
     fast_llm: Annotated[Any, Depends(get_fast_llm)],
 ) -> dict[str, Any]:
     """Synchronous Open API query endpoint authenticated via JWT or mp_sk_... API Key."""
+    if not (current_user.has_scope("chat") or current_user.has_scope("query")):
+        raise HTTPException(status_code=403, detail="当前 API Key 缺少问数权限范围")
     return await _run_sync_ask(
         query=body.query,
         knowledge_base_id=body.knowledge_base_id,
@@ -341,6 +420,8 @@ async def open_ask_endpoint(
         mcp_client=mcp_client,
         llm=llm,
         fast_llm=fast_llm,
+        settings=settings,
+        audit_mode="open_api",
     )
 
 
@@ -454,6 +535,8 @@ async def chatops_webhook_endpoint(
                 raise HTTPException(status_code=401, detail="钉钉 HMAC-SHA256 签名校验失败")
 
     current_user = await get_current_user(request, db_manager, settings)
+    if not (current_user.has_scope("chat") or current_user.has_scope("query")):
+        raise HTTPException(status_code=403, detail="当前 API Key 缺少问数权限范围")
     query_text = extract_chatops_query(platform, payload)
     if not query_text:
         raise HTTPException(status_code=400, detail="未能从回调消息中提取提问内容")
@@ -473,6 +556,8 @@ async def chatops_webhook_endpoint(
         mcp_client=mcp_client,
         llm=llm,
         fast_llm=fast_llm,
+        settings=settings,
+        audit_mode=f"chatops_{platform}",
     )
     reply_payload = format_chatops_reply(
         platform,
@@ -484,6 +569,10 @@ async def chatops_webhook_endpoint(
         feishu_hook = (getattr(settings, "chatops_feishu_reply_webhook", "") or "").strip()
         if feishu_hook:
             try:
+                validate_webhook_url(
+                    feishu_hook,
+                    allow_private_net=bool(getattr(settings, "webhook_allow_private_net", False)),
+                )
                 async with httpx.AsyncClient(timeout=10.0) as client:
                     await client.post(feishu_hook, json=reply_payload)
             except Exception as hook_exc:

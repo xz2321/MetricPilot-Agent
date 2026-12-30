@@ -59,7 +59,11 @@ from metric_pilot.db.models import (
     TableMetaModel,
 )
 from metric_pilot.db.repositories import KnowledgeBaseScope, MetadataRepository, can_access_kb
-from metric_pilot.reports.filters import apply_report_filters_to_sql, get_kb_filter_options
+from metric_pilot.reports.filters import (
+    apply_report_filters_to_sql,
+    get_kb_filter_options,
+    sanitize_filter_options_for_policies,
+)
 from metric_pilot.security.admin_audit import record_admin_audit
 from metric_pilot.security.auth import CurrentUser
 from metric_pilot.security.data_policy import (
@@ -388,9 +392,10 @@ async def save_report(
                 )
                 session.add(existing)
             else:
-                if existing.owner_id not in (None, current_user.id):
+                if existing.owner_id != current_user.id and not current_user.is_admin:
                     raise HTTPException(status_code=403, detail="无权覆盖他人的常用报表")
-                existing.owner_id = existing.owner_id or current_user.id
+                if existing.owner_id is None and current_user.is_admin:
+                    existing.owner_id = current_user.id
                 existing.knowledge_base_id = body.knowledge_base_id
                 existing.title = body.title.strip()
                 existing.subtitle = body.subtitle.strip()
@@ -460,7 +465,17 @@ async def get_report_filter_options(
             user_department_ids=current_user.department_ids,
         ):
             raise HTTPException(status_code=403, detail="无权访问该私有知识库")
-        return await get_kb_filter_options(session, kb_id)
+        rls_rules, mask_rules = await load_user_kb_policies(
+            session,
+            kb_id,
+            user_id=current_user.id,
+            is_admin=current_user.is_admin,
+            user_department_ids=current_user.department_ids,
+        )
+        opts = await get_kb_filter_options(session, kb_id)
+        return sanitize_filter_options_for_policies(
+            opts, rls_rules=rls_rules, mask_rules=mask_rules
+        )
 
 
 @reports_router.post("/filter")
@@ -753,8 +768,7 @@ async def pin_card_to_report(
             if body.saved_report_id:
                 report_row = await session.get(SavedReportModel, body.saved_report_id)
                 if report_row is None or (
-                    report_row.owner_id not in (None, current_user.id)
-                    and not current_user.is_admin
+                    report_row.owner_id != current_user.id and not current_user.is_admin
                 ):
                     raise HTTPException(status_code=404, detail="目标常用报表不存在")
                 if report_row.knowledge_base_id != body.knowledge_base_id:
@@ -818,7 +832,7 @@ async def update_report_sections(
         async with session.begin():
             row = await session.get(SavedReportModel, report_id)
             if row is None or (
-                row.owner_id not in (None, current_user.id) and not current_user.is_admin
+                row.owner_id != current_user.id and not current_user.is_admin
             ):
                 raise HTTPException(status_code=404, detail="常用报表不存在")
             payload = dict(row.report_json or {})

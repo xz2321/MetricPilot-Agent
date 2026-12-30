@@ -171,6 +171,8 @@ async def explain_custom_sql(
     current_user: Annotated[CurrentUser, Depends(get_current_user)],
 ) -> dict[str, Any]:
     """Run read-only EXPLAIN diagnostics for a validated SQL query in SQL Workbench."""
+    if not current_user.has_scope("query"):
+        raise HTTPException(status_code=403, detail="当前 API Key 缺少 query 权限范围")
     started = time.perf_counter()
     repo_cls = _dep("MetadataRepository", MetadataRepository)
     load_policies = _dep("load_user_kb_policies", load_user_kb_policies)
@@ -223,8 +225,8 @@ async def explain_custom_sql(
         )
         try:
             sql_to_explain = policy_exec.rewrite_sql(sql_to_explain)
-        except Exception:
-            pass
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"行级权限策略重写失败：{exc}") from exc
 
     explain_sql = (
         f"EXPLAIN (FORMAT JSON) {sql_to_explain}"
@@ -258,6 +260,8 @@ async def assist_custom_sql(
     current_user: Annotated[CurrentUser, Depends(get_current_user)],
 ) -> dict[str, Any]:
     """Use fast LLM to explain or optimize a read-only SQL query inside SQL Workbench."""
+    if not current_user.has_scope("query"):
+        raise HTTPException(status_code=403, detail="当前 API Key 缺少 query 权限范围")
     repo_cls = _dep("MetadataRepository", MetadataRepository)
     async with db_manager.session() as session:
         repo = repo_cls(session)
@@ -323,6 +327,8 @@ async def run_custom_sql(
     current_user: Annotated[CurrentUser, Depends(get_current_user)],
 ) -> dict[str, Any]:
     """Execute an analyst-tweaked read-only SQL query with AST guardrails, RLS, and masking."""
+    if not current_user.has_scope("query"):
+        raise HTTPException(status_code=403, detail="当前 API Key 缺少 query 权限范围")
     started = time.perf_counter()
     repo_cls = _dep("MetadataRepository", MetadataRepository)
     load_policies = _dep("load_user_kb_policies", load_user_kb_policies)
@@ -418,7 +424,7 @@ async def run_custom_sql(
             async with session.begin():
                 report_row = await session.get(SavedReportModel, body.saved_report_id)
                 if report_row is not None and (
-                    report_row.owner_id in (None, current_user.id) or current_user.is_admin
+                    report_row.owner_id == current_user.id or current_user.is_admin
                 ):
                     payload = dict(report_row.report_json or {})
                     new_secs: list[dict[str, Any]] = []
