@@ -1,10 +1,9 @@
 services:
   postgres:
     image: pgvector/pgvector:pg16
-    container_name: metricpilot-postgres
     restart: unless-stopped
     ports:
-      - "5433:5432"
+      - "${POSTGRES_PORT:-5433}:5432"
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-metricpilot}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-metricpilot123}
@@ -20,10 +19,9 @@ services:
 
   redis:
     image: redis:7-alpine
-    container_name: metricpilot-redis
     restart: unless-stopped
     ports:
-      - "6379:6379"
+      - "${REDIS_PORT:-6379}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -31,10 +29,10 @@ services:
       retries: 10
 
   backend:
+    image: metricpilot-backend:local
     build:
       context: ./backend
       dockerfile: Dockerfile
-    container_name: metricpilot-backend
     restart: unless-stopped
     env_file:
       - path: .env
@@ -43,7 +41,7 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-metricpilot}:${POSTGRES_PASSWORD:-metricpilot123}@postgres:5432/${POSTGRES_DB:-metricpilot}
       REDIS_URL: redis://redis:6379/0
     ports:
-      - "8000:8000"
+      - "${BACKEND_PORT:-8000}:8000"
     volumes:
       - metricpilot_uploads:/app/data/uploads
       - ./evals:/app/evals
@@ -60,13 +58,19 @@ services:
       start_period: 20s
 
   worker:
+    image: metricpilot-backend:local
     build:
       context: ./backend
       dockerfile: Dockerfile
-    container_name: metricpilot-worker
     profiles: ["ha"]
     restart: unless-stopped
     command: ["python", "-m", "metric_pilot.scripts.worker"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import pathlib; cmd = pathlib.Path('/proc/1/cmdline').read_text(); assert 'metric_pilot.scripts.worker' in cmd"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     env_file:
       - path: .env
         required: false
@@ -83,10 +87,9 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
-    container_name: metricpilot-frontend
     restart: unless-stopped
     ports:
-      - "5173:80"
+      - "${FRONTEND_PORT:-5173}:80"
     depends_on:
       backend:
         condition: service_healthy

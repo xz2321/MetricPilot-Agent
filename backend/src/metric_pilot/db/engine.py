@@ -61,6 +61,8 @@ class DatabaseManager:
     async def init_schema(self) -> None:
         """Idempotently initialize extensions, schemas, ORM tables, and vector/trigram indexes."""
         async with self.engine.begin() as conn:
+            # Serialize concurrent cold-start DDL across backend replicas & standalone workers
+            await conn.execute(text("SELECT pg_advisory_xact_lock(72491025)"))
             await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
             await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
             await conn.execute(text("CREATE SCHEMA IF NOT EXISTS app"))

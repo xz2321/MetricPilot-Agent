@@ -27,7 +27,7 @@ from metric_pilot.api.routers.reports import reports_router
 from metric_pilot.api.routers.sso import sso_router
 from metric_pilot.api.routers.subscriptions import subscriptions_router
 from metric_pilot.cache.query_cache import query_cache
-from metric_pilot.config.logging import configure_logging, request_id_var
+from metric_pilot.config.logging import configure_logging, get_logger, request_id_var
 from metric_pilot.config.settings import Settings, get_settings
 from metric_pilot.datasources.drift import SchemaDriftMonitor
 from metric_pilot.datasources.external_db import ExternalDbConnector
@@ -88,14 +88,15 @@ def create_app() -> FastAPI:
             settings.query_cache_ttl_seconds, settings.query_cache_max_entries
         )
 
+        logger = get_logger(__name__)
         db_manager = DatabaseManager(settings.database_url)
         db_manager.init()
         try:
             await db_manager.init_schema()
             await ensure_default_admin_and_backfill(db_manager, settings)
-        except Exception:
+        except Exception as exc:
             # Allow test environments without live PostgreSQL to still boot FastAPI TestClient
-            pass
+            logger.warning("startup_schema_or_bootstrap_failed", error=str(exc))
         embedding_provider = create_embedding_provider(settings)
         try:
             llm, fast_llm, active_llm_meta = await load_active_llm_pair(db_manager, settings)
